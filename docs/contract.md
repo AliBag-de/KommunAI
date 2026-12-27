@@ -785,6 +785,10 @@ class AgentDriver(Protocol):
    - `def run_process(spec: ProcessSpec) -> ProcessResult:`
    - Bölüm 6.2.2'deki 4 adımlı sırayı uygular: Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) -> `CREATE_SUSPENDED` -> `AssignProcessToJobObject` + `spec.on_start(ProcessStartInfo(pid, started_at_iso))` -> `ResumeThread` (herhangi bir ön adım başarısız olursa `ResumeThread` çağrılmaz ve süreç kapatılır).
    - `spec.cancel_event` set edilirse süreci ağaç olarak (`taskkill /F /T /PID` + Job Object) sonlandırır ve `termination_reason = "CANCELLED"` döndürür.
+   - **Başlatma hatası (kullanıcı onayı, 27.12.2026):** Süreç oluşturma, iç Job Object'e atama veya `spec.on_start` başarısız olursa `run_process` istisna fırlatmaz; `termination_reason = "CRASHED"`, `exit_code = -1` ve hata metni `stderr` içinde olan bir `ProcessResult` döndürür.
+   - `def enter_outer_job() -> JobHandle:` (kullanıcı onayı, 27.12.2026) Çağıran yürütücüyü `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` bayraklı dış Job Object'e alır. `review` ve `check`, ilk ajanı başlatmadan önce bunu bir kez çağırır ve dönen `JobHandle` değerini yürütücü süreci bitene kadar tutar; `close()` çağırmaz (yürütücünün kendisi de kapanır).
+   - **`AgentDriver.run_check` dönüşü (kullanıcı onayı, 27.12.2026):** Sözlük tam olarak şu dört anahtarı içerir: `connectivity` (`"OK"` | `"FAIL"`), `report_format` (`"OK"` | `"FAIL"`), `write_block` (`"VERIFIED"` | `"UNVERIFIED"` | `"BREACHED"`), `duration_ms` (`int`).
+   - **`AgentDriver.run_check` süre aşımı (kullanıcı onayı, 27.12.2026):** `timeout_sec` aşılırsa `run_check` sözlük döndürmez, Python'un yerleşik `TimeoutError` istisnasını fırlatır; `check` bunu yakalar ve süre aşımı çıkış kodunu (`9`) uygular (Bölüm 3.3).
 2. **`src/kommunai/reports.py` (`I10`):**
    - `def validate_review_report(raw_markdown: str, expected: ExpectedReviewMeta) -> ValidationResult:`
    - `def render_task_markdown(snapshot: TaskViewSnapshot) -> str:`
