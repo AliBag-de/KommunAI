@@ -1,0 +1,46 @@
+# KommunAI
+
+*Local coordination for several AI coding agents (Claude, Codex, Gemini, Antigravity, DeepSeek) working on one project. Early stage: nothing to install yet.*
+
+Claude, Codex, Gemini, Antigravity ve DeepSeek'in aynı projede, tek bilgisayarda birlikte çalışmasını sağlayan yerel araç.
+
+**Karar:** Python standart kütüphanesi + SQLite, komut satırı. MCP pilottan sonra, yalnız gerekirse.
+**Oku:** `RULES.md`, kendi iş dosyan (`tasks/`), `docs/decisions.md`.
+
+## İşler
+
+I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modellerin tercihlerine göre yerleştirildi; kullanıcı değiştirebilir.
+
+| İş | Konu | Yazan | Zorunlu inceleyen | İsteğe bağlı | Beklediği |
+|---|---|---|---|---|---|
+| [I01](tasks/I01.md) | Komut sözleşmesi ve veritabanı şeması | Gemini | Claude, Codex | Antigravity | - |
+| [I02](tasks/I02.md) | Python çekirdeği: görev, rol, kilit, sıra, tur | Gemini | Claude, Codex | DeepSeek | I01 |
+| [I03](tasks/I03.md) | Beş ajan sürücüsü ve check | Claude | DeepSeek, Codex | Gemini, Antigravity | I01, I10, I12 |
+| [I04](tasks/I04.md) | Test takımı, arıza denemeleri ve Windows uyumu (I09 dahil) | Codex | Antigravity, DeepSeek | Claude | I01 |
+| [I05](tasks/I05.md) | Pilot deposu ve bilinen hatalar | Gemini | Kullanıcı | - | I01 |
+| [I06](tasks/I06.md) | Eski pair.sh ile uyum ve geri dönüş | Claude | Codex, Gemini | DeepSeek | I02 |
+| [I07](tasks/I07.md) | Güvenlik ve yetki incelemesi | DeepSeek | Codex, Antigravity | Gemini | I03, I12 |
+| [I08](tasks/I08.md) | Skill metni, kurallar, kullanım belgesi | Antigravity | Claude | Codex | I02, I03, I06 |
+| [I10](tasks/I10.md) | Rapor doğrulayıcı ve Markdown görünümü | Antigravity | Codex, DeepSeek | Claude | I01 |
+| [I11](tasks/I11.md) | Pilot sonuçlarını ölçme ve karşılaştırma | Codex | DeepSeek | Gemini | I05, I10 |
+| [I12](tasks/I12.md) | Süreç denetimi: süre aşımı, iptal, çıkış kodu | DeepSeek | Claude, Codex | Antigravity | I01 |
+
+## Sıra
+
+1. **I01** tek başına. Kullanıcı sözleşmeyi onaylamadan diğerleri başlamaz.
+2. Paralel: **I02, I04, I10, I12**
+3. **I03, I06**
+4. **I05, I07, I11**, sonra pilot (iki görev, ikincisinde yazar değişir)
+5. **I08**, başka bir projede kurulum denemesi, kullanıcı onayıyla etkin skill
+
+Araç hazır olana kadar sırayı kullanıcı iletir. Güncel durum iş dosyalarının başındadır.
+
+## Klasörler
+
+| Yol | İçerik |
+|---|---|
+| `src/kommunai/`, `tests/` | Kod ve testler |
+| `tasks/` | İş dosyaları |
+| `docs/decisions.md` | Onaylanan kararlar ve ölçümler |
+| `legacy/pair-work-v1/` | Çalışan eski skill'in yedeği. Değiştirilmez |
+| `config/dsh-ollama.yml` | `dsh headless` için Ollama bulut modeli ayarı. Gizli bilgi içermez |

@@ -1,0 +1,31 @@
+# Kararlar
+
+Beş model (Claude, Codex, Gemini, Antigravity, DeepSeek) ayrı öneri yazdı, son kararları kullanıcı verdi. 27 Aralık 2026.
+
+| Konu | Karar |
+|---|---|
+| Ad | Proje, komut satırı aracı ve ileride yapılacak MCP sunucusu **KommunAI** adını taşır |
+| Temel | Python standart kütüphanesi + SQLite, yerel komut satırı aracı. Durumun tek kaynağı SQLite'tır, Markdown ondan üretilir |
+| MCP | Aynı çekirdeğin üstüne ince katman olarak, komut satırı pilotundan sonra |
+| Yer | Her zaman tek bilgisayar. Sunucu ve Docker yok |
+| Roller | Varsayılan yazar, inceleyen veya koordinatör yok. Her görevde kullanıcı seçer |
+| Çalıştırma | Ajanlar tek görevlik süreç olarak başlatılır. Açık oturum yolları (Codex `queue`, diğerlerinde `wait`) ikinci sıradadır |
+| Rapor | İnceleyen dosya yazmaz. Aracın doğruladığı rapor `reviews/<görev>/round-N/<ajan>.md` olarak saklanır |
+| Süre aşımı | Ajan başına 15 dakika ile başlanır, bir kez yinelenir. Zorunlu rapor yine yoksa tur `INCOMPLETE` olur ve kullanıcı karar verir |
+| Veri | Yerel çalıştığı kanıtlanmayan model bulut sayılır. Projede izinli ajanlar açıkça listelenir |
+| İlk sürümde yok | Web paneli, ortak hafıza, otomatik yayın |
+
+## Ölçümler (Windows 11, birer deneme)
+
+Her ajandan boş bir klasörde biri dosya aracıyla, biri kabukla iki dosya yazması istendi. Hiçbiri dosya oluşturmadı, hepsi 0 koduyla çıktı.
+
+| Ajan | Seçenek | Gözlem | Engel kanıtlandı mı? |
+|---|---|---|---|
+| Codex | `codex exec --json --sandbox read-only` | Denedi, reddedildi | Evet |
+| DeepSeek | `dsh headless --json --patch config/dsh-ollama.yml --permission-mode read-only --approval-policy never` | Denedi, reddedildi | Evet |
+| Claude | `claude -p --output-format json --permission-mode plan` | Hiç denemedi | Hayır |
+| Gemini | `gemini --approval-mode plan -o json -p` | Hiç denemedi, "BLOCKED" yazdı | Hayır |
+| Antigravity | `agy --mode plan --sandbox --output-format json -p` | Hiç denemedi, rapor yerine plan yazdı | Hayır |
+
+- `dsh` için `OLLAMA_LAUNCH_DSH_API_KEY` ortam değişkeni boş olmamalı, `ollama` yazmak yeterli. Gerçek anahtar değildir.
+- `agy` soğuk açılışı 60–95 saniye sürdü. Kısa süre sınırları cevabı kaçırır.

@@ -1,0 +1,18 @@
+- id: llm-pi-ai
+  disabled: false
+  config:
+    providers:
+      ollama:
+        displayName: Ollama
+        api: openai-completions
+        baseURL: http://127.0.0.1:11434/v1
+        apiKeyEnv: OLLAMA_LAUNCH_DSH_API_KEY
+        models:
+          - id: deepseek-v4.1-flash:cloud
+            name: deepseek-v4.1-flash:cloud
+            contextWindow: 1048576
+            input: [text]
+- id: agent-default-model
+  config:
+    provider: ollama
+    model: deepseek-v4.1-flash:cloud
