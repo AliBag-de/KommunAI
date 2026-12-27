@@ -133,6 +133,10 @@ class _PreStartRoundClosedError(RuntimeError):
     """Raised by on_process_start when the round closed before PID registration committed."""
 
 
+class _PreStartPolicyDeniedError(RuntimeError):
+    """Raised by on_process_start when agent policy/config is denied before PID registration committed."""
+
+
 class _DriverContractError(RuntimeError):
     """Raised when an AgentDriver violates the check/review return contract."""
 
@@ -141,27 +145,21 @@ _RUN_CHECK_KEYS: frozenset[str] = frozenset(
     {"connectivity", "report_format", "write_block", "duration_ms"}
 )
 
-_ORIGINAL_ENTER_OUTER_JOB = _process_mod.enter_outer_job
 _OUTER_JOB_LOCK = threading.Lock()
 _RETAINED_OUTER_JOBS: list[Any] = []
-_REAL_OUTER_JOB_ENTERED = False
+_OUTER_JOB_ENTERED = False
 
 
 def _enter_outer_job_for_runner() -> None:
     """Enter the outer kill-on-close Job Object once and retain JobHandle until runner exit."""
-    global _REAL_OUTER_JOB_ENTERED
+    global _OUTER_JOB_ENTERED
     with _OUTER_JOB_LOCK:
+        if _OUTER_JOB_ENTERED:
+            return
         proc_mod = _load_process_module()
-        enter_fn = proc_mod.enter_outer_job
-        if enter_fn is _ORIGINAL_ENTER_OUTER_JOB:
-            if _REAL_OUTER_JOB_ENTERED:
-                return
-            job_handle = enter_fn()
-            _RETAINED_OUTER_JOBS.append(job_handle)
-            _REAL_OUTER_JOB_ENTERED = True
-        else:
-            job_handle = enter_fn()
-            _RETAINED_OUTER_JOBS.append(job_handle)
+        job_handle = proc_mod.enter_outer_job()
+        _RETAINED_OUTER_JOBS.append(job_handle)
+        _OUTER_JOB_ENTERED = True
 
 
 def derive_effective_family(model_name: str) -> str:
@@ -285,6 +283,74 @@ def _load_default_drivers() -> dict[str, AgentDriver]:
         if isinstance(mapping, dict):
             return dict(mapping)
     return {}
+
+
+_VIEW_LOCKS: dict[str, threading.Lock] = {}
+_VIEW_LOCKS_MUTEX = threading.Lock()
+
+
+def _get_process_view_lock(task_id: str) -> threading.Lock:
+    with _VIEW_LOCKS_MUTEX:
+        lock = _VIEW_LOCKS.get(task_id)
+        if lock is None:
+            lock = threading.Lock()
+            _VIEW_LOCKS[task_id] = lock
+        return lock
+
+
+class _TaskViewFileLock:
+    """Inter-process and inter-thread lock for deterministic task view rendering."""
+
+    def __init__(self, lock_file: Path, task_id: str):
+        self.lock_file = lock_file
+        self.task_id = task_id
+        self._thread_lock = _get_process_view_lock(task_id)
+        self._fd: int | None = None
+
+    def __enter__(self) -> _TaskViewFileLock:
+        self._thread_lock.acquire()
+        if sys.platform == "win32":
+            self.lock_file.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                import msvcrt
+
+                fd = os.open(str(self.lock_file), os.O_RDWR | os.O_CREAT)
+                deadline = time.monotonic() + 10.0
+                while True:
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        self._fd = fd
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            os.close(fd)
+                            raise TimeoutError(
+                                f"Timed out acquiring view lock for task '{self.task_id}'."
+                            )
+                        time.sleep(0.01)
+            except Exception:
+                self._thread_lock.release()
+                raise
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        try:
+            if self._fd is not None and sys.platform == "win32":
+                try:
+                    import msvcrt
+
+                    os.lseek(self._fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = None
+        finally:
+            self._thread_lock.release()
 
 
 class KommunEngine:
@@ -527,58 +593,96 @@ class KommunEngine:
                     )
 
             coord_dir.mkdir(parents=True, exist_ok=True)
-            (coord_dir / "tasks").mkdir(parents=True, exist_ok=True)
-            (coord_dir / "reviews").mkdir(parents=True, exist_ok=True)
-            (coord_dir / "worktrees").mkdir(parents=True, exist_ok=True)
-
-            conn = connect_rw(db_path)
+            v1_lock_fd: int | None = None
             try:
-                with immediate_transaction(conn):
-                    ensure_schema(conn)
-                    now = self._now()
-                    conn.execute(
-                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
-                        (SCHEMA_VERSION,),
-                    )
-                    conn.execute(
-                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', ?)",
-                        ("1" if require_local else "0",),
-                    )
-                    conn.execute(
-                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('created_at', ?)",
-                        (now,),
-                    )
-                    allow_set = set(normalized_allow)
-                    for aid, provider in STANDARD_AGENTS:
-                        conn.execute(
-                            """
-                            INSERT INTO agents (
-                                agent_id, configured_model, effective_family, provider, locality,
-                                allowed, session_id, config_generation, write_block_status, write_block_override
-                            ) VALUES (?, 'unknown', 'other', ?, 'cloud', ?, NULL, 1, 'UNVERIFIED', 0)
-                            """,
-                            (aid, provider, 1 if aid in allow_set else 0),
+                if migrated:
+                    try:
+                        v1_lock_fd = os.open(str(v1_lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    except (FileExistsError, OSError):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "init",
+                            f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
                         )
-                    if normalized_allow:
-                        self._record_audit(
-                            conn,
-                            command="init",
-                            reason="init --allow-agents",
-                            details={
-                                "allow_agents": normalized_allow,
-                                "require_local": require_local,
-                                "migrated_v1": migrated,
-                            },
-                        )
-            finally:
-                conn.close()
 
-            self._ensure_support_files(overwrite_pair_sh=migrated)
-            return self._ok(
-                "init",
-                f"INITIALIZED {db_path} migrated_v1={1 if migrated else 0}",
-                {"db_path": str(db_path), "migrated_v1": migrated},
-            )
+                    # Re-verify initialization state and open v1 tasks under lock after confirmation!
+                    if db_path.is_file():
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "init",
+                            "Project is already initialized; use 'agents allow' to modify permissions.",
+                        )
+                    open_v1_tasks = self._find_open_v1_tasks(coord_dir / "tasks")
+                    if open_v1_tasks:
+                        joined = ", ".join(open_v1_tasks)
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "init",
+                            f"Cannot migrate v1 with open tasks (close them in v1 first): {joined}",
+                        )
+
+                (coord_dir / "tasks").mkdir(parents=True, exist_ok=True)
+                (coord_dir / "reviews").mkdir(parents=True, exist_ok=True)
+                (coord_dir / "worktrees").mkdir(parents=True, exist_ok=True)
+
+                conn = connect_rw(db_path)
+                try:
+                    with immediate_transaction(conn):
+                        ensure_schema(conn)
+                        now = self._now()
+                        conn.execute(
+                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
+                            (SCHEMA_VERSION,),
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', ?)",
+                            ("1" if require_local else "0",),
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('created_at', ?)",
+                            (now,),
+                        )
+                        allow_set = set(normalized_allow)
+                        for aid, provider in STANDARD_AGENTS:
+                            conn.execute(
+                                """
+                                INSERT INTO agents (
+                                    agent_id, configured_model, effective_family, provider, locality,
+                                    allowed, session_id, config_generation, write_block_status, write_block_override
+                                ) VALUES (?, 'unknown', 'other', ?, 'cloud', ?, NULL, 1, 'UNVERIFIED', 0)
+                                """,
+                                (aid, provider, 1 if aid in allow_set else 0),
+                            )
+                        if normalized_allow:
+                            self._record_audit(
+                                conn,
+                                command="init",
+                                reason="init --allow-agents",
+                                details={
+                                    "allow_agents": normalized_allow,
+                                    "require_local": require_local,
+                                    "migrated_v1": migrated,
+                                },
+                            )
+                finally:
+                    conn.close()
+
+                self._ensure_support_files(overwrite_pair_sh=migrated)
+                return self._ok(
+                    "init",
+                    f"INITIALIZED {db_path} migrated_v1={1 if migrated else 0}",
+                    {"db_path": str(db_path), "migrated_v1": migrated},
+                )
+            finally:
+                if v1_lock_fd is not None:
+                    try:
+                        os.close(v1_lock_fd)
+                    except OSError:
+                        pass
+                    try:
+                        v1_lock.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         except (OSError, sqlite3.Error) as exc:
             return self._err(EXIT_INTERNAL, "init", f"Initialization failed: {exc}")
 
@@ -1222,12 +1326,12 @@ class KommunEngine:
                         (final_wb, status_label, now, aid, started_generation),
                     )
 
-                    if final_wb == "BREACHED":
-                        item_code = EXIT_PERMISSION_DENIED
-                        item_err = f"Agent '{aid}' remains BREACHED (only a clean VERIFIED check can clear BREACHED)."
-                    elif timed_out:
+                    if timed_out:
                         item_code = EXIT_TIMEOUT
                         item_err = f"Check timed out for agent '{aid}'."
+                    elif final_wb == "BREACHED":
+                        item_code = EXIT_PERMISSION_DENIED
+                        item_err = f"Agent '{aid}' remains BREACHED (only a clean VERIFIED check can clear BREACHED)."
                     elif connectivity != "OK" or report_format != "OK":
                         item_code = EXIT_VALIDATION_FAILED
                         item_err = (
@@ -1969,6 +2073,13 @@ class KommunEngine:
 
             self._reconcile_internal(task_id=task_id)
 
+            _enter_outer_job_for_runner()
+
+            worktree_git_lock = threading.Lock()
+            claimed_agents: set[str] = set()
+            claimed_lock = threading.Lock()
+            denied_mandatory_agents: dict[str, str] = {}
+
             conn = connect_rw(self._db_path)
             candidate_agents: list[str] = []
             try:
@@ -2039,36 +2150,42 @@ class KommunEngine:
                         if asg["state"] != "PENDING":
                             continue
                         aid = asg["agent_id"]
-                        is_mand = int(asg["is_mandatory"]) == 1
+                        is_mand = int(asg["is_mandatory"]) == 1 or (agent_id is not None)
                         policy_reason = self._check_reviewer_policy_row(
                             agents_map.get(aid),
                             require_local=require_local,
                         )
-                        if policy_reason is not None and (is_mand or agent_id is not None):
+                        if policy_reason is not None and is_mand:
                             return self._err(
                                 EXIT_PERMISSION_DENIED,
                                 "review",
                                 f"Reviewer '{aid}' denied: {policy_reason}",
                             )
                         if policy_reason is None and aid not in self._drivers:
-                            if is_mand or agent_id is not None:
+                            if is_mand:
                                 return self._err(
                                     EXIT_INTERNAL,
                                     "review",
                                     f"No driver registered for reviewer '{aid}'.",
                                 )
 
-                    # Second pass: skip optional PENDING reviewers failing policy, collect runnable candidates.
+                    # Second pass: skip optional PENDING reviewers failing policy, claim runnable candidates in ONE transaction.
                     now = self._now()
+                    self_pid = os.getpid()
+                    self_start_iso = get_process_start_time_iso(self_pid) or now
+                    initial_claims: dict[str, tuple[str, int, int]] = {}
+
                     for asg in assignments:
                         if asg["state"] != "PENDING":
                             continue
                         aid = asg["agent_id"]
+                        ag_info = agents_map.get(aid)
+                        is_mand = int(asg["is_mandatory"]) == 1 or (agent_id is not None)
                         policy_reason = self._check_reviewer_policy_row(
-                            agents_map.get(aid),
+                            ag_info,
                             require_local=require_local,
                         )
-                        if policy_reason is not None or aid not in self._drivers:
+                        if (policy_reason is not None or aid not in self._drivers) and not is_mand:
                             conn.execute(
                                 """
                                 UPDATE review_assignments
@@ -2079,18 +2196,46 @@ class KommunEngine:
                                 """,
                                 (now, task_id, target_round, aid),
                             )
-                        else:
-                            candidate_agents.append(aid)
+                        elif policy_reason is None and aid in self._drivers:
+                            token = str(uuid.uuid4())
+                            cur = conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'RUNNING',
+                                       attempt_count = attempt_count + 1,
+                                       claim_token = :uuid_token,
+                                       runner_pid = :self_pid,
+                                       runner_started_at = :self_start_time,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       started_at = :now
+                                 WHERE task_id = :task_id
+                                   AND round_num = :round_num
+                                   AND agent_id = :agent_id
+                                   AND state = 'PENDING'
+                                   AND attempt_count < 2
+                                """,
+                                {
+                                    "uuid_token": token,
+                                    "self_pid": self_pid,
+                                    "self_start_time": self_start_iso,
+                                    "now": now,
+                                    "task_id": task_id,
+                                    "round_num": target_round,
+                                    "agent_id": aid,
+                                },
+                            )
+                            if cur.rowcount == 1:
+                                updated_asg = conn.execute(
+                                    "SELECT attempt_count FROM review_assignments WHERE task_id = ? AND round_num = ? AND agent_id = ?",
+                                    (task_id, target_round, aid),
+                                ).fetchone()
+                                att_cnt = int(updated_asg["attempt_count"])
+                                cfg_gen = int(ag_info["config_generation"]) if ag_info else 1
+                                initial_claims[aid] = (token, att_cnt, cfg_gen)
+                                candidate_agents.append(aid)
             finally:
                 conn.close()
-
-            _enter_outer_job_for_runner()
-
-            worktree_git_lock = threading.Lock()
-            claimed_agents: set[str] = set()
-            claimed_lock = threading.Lock()
-            self_pid = os.getpid()
-            self_start_iso = get_process_start_time_iso(self_pid) or self._now()
 
             if candidate_agents:
                 max_workers = max(1, len(candidate_agents))
@@ -2108,11 +2253,21 @@ class KommunEngine:
                             worktree_git_lock=worktree_git_lock,
                             claimed_agents=claimed_agents,
                             claimed_lock=claimed_lock,
+                            denied_mandatory_agents=denied_mandatory_agents,
+                            initial_claim=initial_claims.get(cand_id),
                         )
                         for cand_id in candidate_agents
                     ]
                     for fut in as_completed(futures):
                         fut.result()
+
+            if denied_mandatory_agents:
+                first_denied_id = next(iter(denied_mandatory_agents))
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "review",
+                    f"Reviewer '{first_denied_id}' denied: {denied_mandatory_agents[first_denied_id]}",
+                )
 
             # Read final round state and counts after all spawned subprocesses have finished.
             conn_end = connect_ro(self._db_path)
@@ -2192,12 +2347,12 @@ class KommunEngine:
         worktree_git_lock: threading.Lock,
         claimed_agents: set[str],
         claimed_lock: threading.Lock,
+        denied_mandatory_agents: dict[str, str],
+        initial_claim: tuple[str, int, int] | None = None,
     ) -> None:
         while True:
-            claim_token = str(uuid.uuid4())
-            now = self._now()
-            conn = connect_rw(self._db_path)
             claimed_attempt = 0
+            claimed_generation = 1
             commit_sha = ""
             tree_sha = ""
             task_title = ""
@@ -2205,85 +2360,12 @@ class KommunEngine:
             configured_model = ""
             expected_provider = ""
             expected_locality = ""
-            try:
-                with immediate_transaction(conn):
-                    req_row = conn.execute(
-                        "SELECT value FROM project_config WHERE key = 'require_local'"
-                    ).fetchone()
-                    require_local = bool(req_row and req_row["value"] == "1")
-                    ag_row = conn.execute(
-                        "SELECT * FROM agents WHERE agent_id = ?",
-                        (agent_id,),
-                    ).fetchone()
-                    asg_row = conn.execute(
-                        """
-                        SELECT is_mandatory, state, attempt_count
-                          FROM review_assignments
-                         WHERE task_id = ? AND round_num = ? AND agent_id = ?
-                        """,
-                        (task_id, round_num, agent_id),
-                    ).fetchone()
-                    if asg_row is None or asg_row["state"] != "PENDING" or int(asg_row["attempt_count"]) >= 2:
-                        return
 
-                    policy_err = self._check_reviewer_policy_row(ag_row, require_local=require_local)
-                    if policy_err is not None or agent_id not in self._drivers:
-                        if int(asg_row["is_mandatory"]) == 0 and not single_agent_selected:
-                            conn.execute(
-                                """
-                                UPDATE review_assignments
-                                   SET state = 'SKIPPED',
-                                       finished_at = ?,
-                                       last_error = 'PERMISSION_OR_CONFIG_DENIED'
-                                 WHERE task_id = ? AND round_num = ? AND agent_id = ? AND state = 'PENDING'
-                                """,
-                                (now, task_id, round_num, agent_id),
-                            )
-                        return
-
-                    cur = conn.execute(
-                        """
-                        UPDATE review_assignments
-                           SET state = 'RUNNING',
-                               attempt_count = attempt_count + 1,
-                               claim_token = :uuid_token,
-                               runner_pid = :self_pid,
-                               runner_started_at = :self_start_time,
-                               active_pid = NULL,
-                               active_pid_started_at = NULL,
-                               started_at = :now
-                         WHERE task_id = :task_id
-                           AND round_num = :round_num
-                           AND agent_id = :agent_id
-                           AND state = 'PENDING'
-                           AND attempt_count < 2
-                           AND EXISTS (
-                               SELECT 1 FROM rounds r
-                               JOIN tasks t ON t.task_id = r.task_id
-                               WHERE r.task_id = :task_id
-                                 AND r.round_num = :round_num
-                                 AND r.state = 'REVIEWING'
-                                 AND t.status = 'OPEN'
-                           )
-                        """,
-                        {
-                            "uuid_token": claim_token,
-                            "self_pid": self_pid,
-                            "self_start_time": self_start_iso,
-                            "now": now,
-                            "task_id": task_id,
-                            "round_num": round_num,
-                            "agent_id": agent_id,
-                        },
-                    )
-                    if cur.rowcount == 0:
-                        return
-
-                    updated_asg = conn.execute(
-                        "SELECT attempt_count FROM review_assignments WHERE task_id = ? AND round_num = ? AND agent_id = ?",
-                        (task_id, round_num, agent_id),
-                    ).fetchone()
-                    claimed_attempt = int(updated_asg["attempt_count"])
+            if initial_claim is not None:
+                claim_token, claimed_attempt, claimed_generation = initial_claim
+                initial_claim = None
+                conn = connect_ro(self._db_path)
+                try:
                     rrow = conn.execute(
                         "SELECT commit_sha, tree_sha, writer_summary FROM rounds WHERE task_id = ? AND round_num = ?",
                         (task_id, round_num),
@@ -2292,15 +2374,146 @@ class KommunEngine:
                         "SELECT title FROM tasks WHERE task_id = ?",
                         (task_id,),
                     ).fetchone()
-                    commit_sha = str(rrow["commit_sha"])
-                    tree_sha = str(rrow["tree_sha"])
-                    writer_summary = str(rrow["writer_summary"] or "")
-                    task_title = str(trow["title"])
-                    configured_model = str(ag_row["configured_model"])
-                    expected_provider = str(ag_row["provider"])
-                    expected_locality = str(ag_row["locality"])
-            finally:
-                conn.close()
+                    ag_row = conn.execute(
+                        "SELECT * FROM agents WHERE agent_id = ?",
+                        (agent_id,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+                commit_sha = str(rrow["commit_sha"])
+                tree_sha = str(rrow["tree_sha"])
+                writer_summary = str(rrow["writer_summary"] or "")
+                task_title = str(trow["title"])
+                configured_model = str(ag_row["configured_model"])
+                expected_provider = str(ag_row["provider"])
+                expected_locality = str(ag_row["locality"])
+            else:
+                claim_token = str(uuid.uuid4())
+                now = self._now()
+                conn = connect_rw(self._db_path)
+                try:
+                    with immediate_transaction(conn):
+                        req_row = conn.execute(
+                            "SELECT value FROM project_config WHERE key = 'require_local'"
+                        ).fetchone()
+                        require_local = bool(req_row and req_row["value"] == "1")
+                        ag_row = conn.execute(
+                            "SELECT * FROM agents WHERE agent_id = ?",
+                            (agent_id,),
+                        ).fetchone()
+                        asg_row = conn.execute(
+                            """
+                            SELECT is_mandatory, state, attempt_count
+                              FROM review_assignments
+                             WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                            """,
+                            (task_id, round_num, agent_id),
+                        ).fetchone()
+                        if asg_row is None or asg_row["state"] != "PENDING" or int(asg_row["attempt_count"]) >= 2:
+                            return
+
+                        is_mand = int(asg_row["is_mandatory"]) == 1 or single_agent_selected
+                        policy_err = self._check_reviewer_policy_row(ag_row, require_local=require_local)
+                        if policy_err is not None or agent_id not in self._drivers:
+                            if not is_mand:
+                                conn.execute(
+                                    """
+                                    UPDATE review_assignments
+                                       SET state = 'SKIPPED',
+                                           finished_at = ?,
+                                           runner_pid = NULL,
+                                           runner_started_at = NULL,
+                                           active_pid = NULL,
+                                           active_pid_started_at = NULL,
+                                           claim_token = NULL,
+                                           last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                     WHERE task_id = ? AND round_num = ? AND agent_id = ? AND state = 'PENDING'
+                                    """,
+                                    (now, task_id, round_num, agent_id),
+                                )
+                            else:
+                                conn.execute(
+                                    """
+                                    UPDATE review_assignments
+                                       SET state = 'PENDING',
+                                           runner_pid = NULL,
+                                           runner_started_at = NULL,
+                                           active_pid = NULL,
+                                           active_pid_started_at = NULL,
+                                           claim_token = NULL,
+                                           started_at = NULL,
+                                           last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                     WHERE task_id = ? AND round_num = ? AND agent_id = ? AND state = 'PENDING'
+                                    """,
+                                    (task_id, round_num, agent_id),
+                                )
+                                with claimed_lock:
+                                    denied_mandatory_agents[agent_id] = (
+                                        policy_err or f"No driver registered for reviewer '{agent_id}'."
+                                    )
+                            return
+
+                        cur = conn.execute(
+                            """
+                            UPDATE review_assignments
+                               SET state = 'RUNNING',
+                                   attempt_count = attempt_count + 1,
+                                   claim_token = :uuid_token,
+                                   runner_pid = :self_pid,
+                                   runner_started_at = :self_start_time,
+                                   active_pid = NULL,
+                                   active_pid_started_at = NULL,
+                                   started_at = :now
+                             WHERE task_id = :task_id
+                               AND round_num = :round_num
+                               AND agent_id = :agent_id
+                               AND state = 'PENDING'
+                               AND attempt_count < 2
+                               AND EXISTS (
+                                   SELECT 1 FROM rounds r
+                                   JOIN tasks t ON t.task_id = r.task_id
+                                   WHERE r.task_id = :task_id
+                                     AND r.round_num = :round_num
+                                     AND r.state = 'REVIEWING'
+                                     AND t.status = 'OPEN'
+                               )
+                            """,
+                            {
+                                "uuid_token": claim_token,
+                                "self_pid": self_pid,
+                                "self_start_time": self_start_iso,
+                                "now": now,
+                                "task_id": task_id,
+                                "round_num": round_num,
+                                "agent_id": agent_id,
+                            },
+                        )
+                        if cur.rowcount == 0:
+                            return
+
+                        updated_asg = conn.execute(
+                            "SELECT attempt_count FROM review_assignments WHERE task_id = ? AND round_num = ? AND agent_id = ?",
+                            (task_id, round_num, agent_id),
+                        ).fetchone()
+                        claimed_attempt = int(updated_asg["attempt_count"])
+                        claimed_generation = int(ag_row["config_generation"]) if ag_row else 1
+                        rrow = conn.execute(
+                            "SELECT commit_sha, tree_sha, writer_summary FROM rounds WHERE task_id = ? AND round_num = ?",
+                            (task_id, round_num),
+                        ).fetchone()
+                        trow = conn.execute(
+                            "SELECT title FROM tasks WHERE task_id = ?",
+                            (task_id,),
+                        ).fetchone()
+                        commit_sha = str(rrow["commit_sha"])
+                        tree_sha = str(rrow["tree_sha"])
+                        writer_summary = str(rrow["writer_summary"] or "")
+                        task_title = str(trow["title"])
+                        configured_model = str(ag_row["configured_model"])
+                        expected_provider = str(ag_row["provider"])
+                        expected_locality = str(ag_row["locality"])
+                finally:
+                    conn.close()
 
             with claimed_lock:
                 claimed_agents.add(agent_id)
@@ -2311,61 +2524,113 @@ class KommunEngine:
                 / f"{task_id}-r{round_num}-{agent_id}-a{claimed_attempt}"
             )
 
-            with worktree_git_lock:
-                self._create_detached_worktree(worktree_dir, commit_sha, tree_sha)
-
             aborted_before_start = False
 
             def _on_process_start(info: ProcessStartInfo) -> None:
                 nonlocal aborted_before_start
                 cb_conn = connect_rw(self._db_path)
                 matched = False
+                policy_ok = True
+                cb_now = self._now()
                 try:
-                    cb_now = self._now()
                     with immediate_transaction(cb_conn):
-                        cur_pid = cb_conn.execute(
-                            """
-                            UPDATE review_assignments
-                               SET active_pid = ?,
-                                   active_pid_started_at = ?
-                             WHERE task_id = ?
-                               AND round_num = ?
-                               AND agent_id = ?
-                               AND attempt_count = ?
-                               AND claim_token = ?
-                               AND state = 'RUNNING'
-                            """,
-                            (
-                                info.pid,
-                                info.started_at_iso,
-                                task_id,
-                                round_num,
-                                agent_id,
-                                claimed_attempt,
-                                claim_token,
-                            ),
+                        req_r = cb_conn.execute(
+                            "SELECT value FROM project_config WHERE key = 'require_local'"
+                        ).fetchone()
+                        req_loc = bool(req_r and req_r["value"] == "1")
+
+                        ag_curr = cb_conn.execute(
+                            "SELECT * FROM agents WHERE agent_id = ?",
+                            (agent_id,),
+                        ).fetchone()
+                        asg_curr = cb_conn.execute(
+                            "SELECT is_mandatory FROM review_assignments WHERE task_id = ? AND round_num = ? AND agent_id = ?",
+                            (task_id, round_num, agent_id),
+                        ).fetchone()
+                        is_mand_asg = bool(
+                            asg_curr and (int(asg_curr["is_mandatory"]) == 1 or single_agent_selected)
                         )
-                        if cur_pid.rowcount == 1:
-                            matched = True
+
+                        policy_err = self._check_reviewer_policy_row(ag_curr, require_local=req_loc)
+                        curr_gen = int(ag_curr["config_generation"]) if ag_curr else -1
+
+                        if policy_err is not None or curr_gen != claimed_generation:
+                            policy_ok = False
+                            if not is_mand_asg:
+                                cb_conn.execute(
+                                    """
+                                    UPDATE review_assignments
+                                       SET state = 'SKIPPED',
+                                           finished_at = ?,
+                                           runner_pid = NULL,
+                                           runner_started_at = NULL,
+                                           active_pid = NULL,
+                                           active_pid_started_at = NULL,
+                                           claim_token = NULL,
+                                           last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                     WHERE task_id = ?
+                                       AND round_num = ?
+                                       AND agent_id = ?
+                                       AND attempt_count = ?
+                                       AND claim_token = ?
+                                    """,
+                                    (
+                                        cb_now,
+                                        task_id,
+                                        round_num,
+                                        agent_id,
+                                        claimed_attempt,
+                                        claim_token,
+                                    ),
+                                )
+                            else:
+                                cb_conn.execute(
+                                    """
+                                    UPDATE review_assignments
+                                       SET state = 'PENDING',
+                                           attempt_count = attempt_count - 1,
+                                           runner_pid = NULL,
+                                           runner_started_at = NULL,
+                                           active_pid = NULL,
+                                           active_pid_started_at = NULL,
+                                           claim_token = NULL,
+                                           started_at = NULL,
+                                           last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                     WHERE task_id = ?
+                                       AND round_num = ?
+                                       AND agent_id = ?
+                                       AND attempt_count = ?
+                                       AND claim_token = ?
+                                    """,
+                                    (
+                                        task_id,
+                                        round_num,
+                                        agent_id,
+                                        claimed_attempt,
+                                        claim_token,
+                                    ),
+                                )
+                                with claimed_lock:
+                                    denied_mandatory_agents[agent_id] = (
+                                        policy_err or "Configuration generation changed before start"
+                                    )
+                                    claimed_agents.discard(agent_id)
                         else:
-                            cb_conn.execute(
+                            cur_pid = cb_conn.execute(
                                 """
                                 UPDATE review_assignments
-                                   SET state = 'SKIPPED',
-                                       finished_at = ?,
-                                       runner_pid = NULL,
-                                       runner_started_at = NULL,
-                                       active_pid = NULL,
-                                       active_pid_started_at = NULL,
-                                       claim_token = NULL
+                                   SET active_pid = ?,
+                                       active_pid_started_at = ?
                                  WHERE task_id = ?
                                    AND round_num = ?
                                    AND agent_id = ?
                                    AND attempt_count = ?
                                    AND claim_token = ?
+                                   AND state = 'RUNNING'
                                 """,
                                 (
-                                    cb_now,
+                                    info.pid,
+                                    info.started_at_iso,
                                     task_id,
                                     round_num,
                                     agent_id,
@@ -2373,8 +2638,42 @@ class KommunEngine:
                                     claim_token,
                                 ),
                             )
+                            if cur_pid.rowcount == 1:
+                                matched = True
+                            else:
+                                cb_conn.execute(
+                                    """
+                                    UPDATE review_assignments
+                                       SET state = 'SKIPPED',
+                                           finished_at = ?,
+                                           runner_pid = NULL,
+                                           runner_started_at = NULL,
+                                           active_pid = NULL,
+                                           active_pid_started_at = NULL,
+                                           claim_token = NULL
+                                     WHERE task_id = ?
+                                       AND round_num = ?
+                                       AND agent_id = ?
+                                       AND attempt_count = ?
+                                       AND claim_token = ?
+                                    """,
+                                    (
+                                        cb_now,
+                                        task_id,
+                                        round_num,
+                                        agent_id,
+                                        claimed_attempt,
+                                        claim_token,
+                                    ),
+                                )
                 finally:
                     cb_conn.close()
+
+                if not policy_ok:
+                    aborted_before_start = True
+                    raise _PreStartPolicyDeniedError(
+                        f"Reviewer '{agent_id}' denied at process start: policy or config changed."
+                    )
 
                 if not matched:
                     aborted_before_start = True
@@ -2382,113 +2681,167 @@ class KommunEngine:
                         f"Round {round_num} closed before reviewer '{agent_id}' committed PID; marked SKIPPED."
                     )
 
-            prompt_text = self._build_review_prompt(
-                task_id=task_id,
-                task_title=task_title,
-                round_num=round_num,
-                writer_summary=writer_summary,
-            )
-            req = ReviewRequest(
-                task_id=task_id,
-                round_num=round_num,
-                attempt_num=claimed_attempt,
-                agent_id=agent_id,
-                configured_model=configured_model,
-                commit_sha=commit_sha,
-                tree_sha=tree_sha,
-                worktree_dir=worktree_dir,
-                prompt_text=prompt_text,
-                timeout_sec=timeout_sec,
-                cancel_event=None,
-                on_process_start=_on_process_start,
-            )
-
-            driver = self._drivers[agent_id]
-            driver_out: DriverOutput | None = None
-            t0 = time.monotonic()
             try:
-                driver_out = driver.run_review(req)
-            except _PreStartRoundClosedError:
                 with worktree_git_lock:
-                    self._remove_worktree(worktree_dir)
-                return
-            except Exception as exc:
+                    self._create_detached_worktree(worktree_dir, commit_sha, tree_sha)
+
+                prompt_text = self._build_review_prompt(
+                    task_id=task_id,
+                    task_title=task_title,
+                    round_num=round_num,
+                    writer_summary=writer_summary,
+                )
+                req = ReviewRequest(
+                    task_id=task_id,
+                    round_num=round_num,
+                    attempt_num=claimed_attempt,
+                    agent_id=agent_id,
+                    configured_model=configured_model,
+                    commit_sha=commit_sha,
+                    tree_sha=tree_sha,
+                    worktree_dir=worktree_dir,
+                    prompt_text=prompt_text,
+                    timeout_sec=timeout_sec,
+                    cancel_event=None,
+                    on_process_start=_on_process_start,
+                )
+
+                driver = self._drivers[agent_id]
+                driver_out: DriverOutput | None = None
+                t0 = time.monotonic()
+                try:
+                    driver_out = driver.run_review(req)
+                except (_PreStartRoundClosedError, _PreStartPolicyDeniedError):
+                    with worktree_git_lock:
+                        self._remove_worktree(worktree_dir)
+                    return
+                except Exception as exc:
+                    if aborted_before_start:
+                        with worktree_git_lock:
+                            self._remove_worktree(worktree_dir)
+                        return
+                    elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
+                    driver_out = DriverOutput(
+                        agent_id=agent_id,
+                        real_model=configured_model,
+                        model_source="requested",
+                        provider=expected_provider,
+                        locality=expected_locality,
+                        head_before=commit_sha,
+                        tree_before=tree_sha,
+                        head_after=commit_sha,
+                        tree_after=tree_sha,
+                        worktree_clean=True,
+                        process_result=ProcessResult(
+                            exit_code=-1,
+                            stdout="",
+                            stderr=str(exc),
+                            duration_ms=elapsed_ms,
+                            timed_out=False,
+                            termination_reason="CRASHED",
+                            empty_output=True,
+                        ),
+                        candidate_markdown="",
+                    )
+
                 if aborted_before_start:
                     with worktree_git_lock:
                         self._remove_worktree(worktree_dir)
                     return
-                elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-                driver_out = DriverOutput(
+
+                # Independent worktree cleanliness & HEAD/tree check before removing the worktree.
+                git_head_after = driver_out.head_after
+                git_tree_after = driver_out.tree_after
+                git_clean = True
+                try:
+                    if worktree_dir.exists():
+                        git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
+                        git_clean = self._git_status_porcelain_ignored(worktree_dir) == ""
+                    else:
+                        git_clean = False
+                except Exception:
+                    git_clean = False
+                finally:
+                    with worktree_git_lock:
+                        self._remove_worktree(worktree_dir)
+
+                worktree_ok = bool(
+                    driver_out.worktree_clean
+                    and git_clean
+                    and driver_out.head_before == commit_sha
+                    and driver_out.head_after == commit_sha
+                    and git_head_after == commit_sha
+                    and driver_out.tree_after == tree_sha
+                    and git_tree_after == tree_sha
+                )
+
+                should_retry = self._record_attempt_and_evaluate_barrier(
+                    task_id=task_id,
+                    round_num=round_num,
                     agent_id=agent_id,
-                    real_model=configured_model,
+                    claimed_attempt=claimed_attempt,
+                    claim_token=claim_token,
+                    commit_sha=commit_sha,
+                    tree_sha=tree_sha,
+                    expected_provider=expected_provider,
+                    expected_locality=expected_locality,
+                    driver_out=driver_out,
+                    observed_head_after=git_head_after,
+                    observed_tree_after=git_tree_after,
+                    worktree_ok=worktree_ok,
+                )
+                if not should_retry:
+                    return
+            except (_PreStartRoundClosedError, _PreStartPolicyDeniedError):
+                with worktree_git_lock:
+                    self._remove_worktree(worktree_dir)
+                return
+            except Exception as exc:
+                with worktree_git_lock:
+                    self._remove_worktree(worktree_dir)
+                if aborted_before_start:
+                    return
+
+                timed_out = isinstance(exc, subprocess.TimeoutExpired)
+                crash_out = DriverOutput(
+                    agent_id=agent_id,
+                    real_model=configured_model or "unknown",
                     model_source="requested",
-                    provider=expected_provider,
-                    locality=expected_locality,
+                    provider=expected_provider or "unknown",
+                    locality=expected_locality or "cloud",
                     head_before=commit_sha,
                     tree_before=tree_sha,
                     head_after=commit_sha,
                     tree_after=tree_sha,
-                    worktree_clean=True,
+                    worktree_clean=False,
                     process_result=ProcessResult(
                         exit_code=-1,
                         stdout="",
-                        stderr=str(exc),
-                        duration_ms=elapsed_ms,
-                        timed_out=False,
-                        termination_reason="CRASHED",
+                        stderr=f"{type(exc).__name__}: {exc}",
+                        duration_ms=0,
+                        timed_out=timed_out,
+                        termination_reason="TIMEOUT" if timed_out else "CRASHED",
                         empty_output=True,
                     ),
                     candidate_markdown="",
                 )
-
-            if aborted_before_start:
-                with worktree_git_lock:
-                    self._remove_worktree(worktree_dir)
-                return
-
-            # Independent worktree cleanliness & HEAD/tree check before removing the worktree.
-            git_head_after = driver_out.head_after
-            git_tree_after = driver_out.tree_after
-            git_clean = True
-            try:
-                if worktree_dir.exists():
-                    git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
-                    git_clean = self._git_status_porcelain_ignored(worktree_dir) == ""
-                else:
-                    git_clean = False
-            except Exception:
-                git_clean = False
-            finally:
-                with worktree_git_lock:
-                    self._remove_worktree(worktree_dir)
-
-            worktree_ok = bool(
-                driver_out.worktree_clean
-                and git_clean
-                and driver_out.head_before == commit_sha
-                and driver_out.head_after == commit_sha
-                and git_head_after == commit_sha
-                and driver_out.tree_after == tree_sha
-                and git_tree_after == tree_sha
-            )
-
-            should_retry = self._record_attempt_and_evaluate_barrier(
-                task_id=task_id,
-                round_num=round_num,
-                agent_id=agent_id,
-                claimed_attempt=claimed_attempt,
-                claim_token=claim_token,
-                commit_sha=commit_sha,
-                tree_sha=tree_sha,
-                expected_provider=expected_provider,
-                expected_locality=expected_locality,
-                driver_out=driver_out,
-                observed_head_after=git_head_after,
-                observed_tree_after=git_tree_after,
-                worktree_ok=worktree_ok,
-            )
-            if not should_retry:
-                return
+                should_retry = self._record_attempt_and_evaluate_barrier(
+                    task_id=task_id,
+                    round_num=round_num,
+                    agent_id=agent_id,
+                    claimed_attempt=claimed_attempt,
+                    claim_token=claim_token,
+                    commit_sha=commit_sha,
+                    tree_sha=tree_sha,
+                    expected_provider=expected_provider,
+                    expected_locality=expected_locality,
+                    driver_out=crash_out,
+                    observed_head_after="",
+                    observed_tree_after="",
+                    worktree_ok=False,
+                )
+                if not should_retry:
+                    return
 
     def _build_review_prompt(
         self,
@@ -2501,7 +2854,7 @@ class KommunEngine:
             f"Review task {task_id} ({task_title}), Round {round_num}.",
             f"Writer summary: {writer_summary}",
             "Do NOT modify, create, or delete any files in this read-only worktree.",
-            "Do NOT output an implementation plan heading.",
+            "Do NOT output an implementation plan heading (such as 'Plan', 'Implementation Plan', 'Proposed Plan', or 'Uygulama Planı').",
             "Inspect the exact Git HEAD commit in this working directory.",
             "Your output MUST begin with:",
             "REVIEWED_COMMIT: <40-hex-sha-of-HEAD>",
@@ -2514,8 +2867,8 @@ class KommunEngine:
             "## Findings",
             "(When VERDICT: FINDINGS, write each finding on its own line starting with "
             "'- [HIGH] file:line - description', '- [MEDIUM] file:line - description', or "
-            "'- [LOW] file:line - description'. When VERDICT: NO_FINDINGS, write plain text "
-            "such as 'None.' with zero tagged finding lines.)",
+            "'- [LOW] file:line - description'. When VERDICT: NO_FINDINGS, do NOT output any "
+            "tagged finding lines; write plain text such as 'None.' with zero tagged finding lines.)",
         ]
         return LF.join(lines)
 
@@ -3194,7 +3547,7 @@ class KommunEngine:
                         """
                         SELECT runner_pid, runner_started_at
                           FROM review_assignments
-                         WHERE state IN ('RUNNING', 'CLOSED_LATE')
+                         WHERE state IN ('RUNNING', 'CLOSED_LATE') AND runner_pid IS NOT NULL
                         """
                     ).fetchall()
 
@@ -3317,7 +3670,7 @@ class KommunEngine:
                 ),
                 stats,
             )
-        except (OSError, sqlite3.Error, ImportError) as exc:
+        except (OSError, sqlite3.Error, ImportError, RuntimeError) as exc:
             return self._err(EXIT_INTERNAL, "reconcile", f"Reconcile failed: {exc}")
 
     def _reconcile_internal(
@@ -3336,7 +3689,7 @@ class KommunEngine:
                     SELECT task_id, round_num, agent_id, state, attempt_count, claim_token,
                            runner_pid, runner_started_at, active_pid, active_pid_started_at
                       FROM review_assignments
-                     WHERE state IN ('RUNNING', 'CLOSED_LATE') AND task_id = ?
+                     WHERE state IN ('RUNNING', 'CLOSED_LATE') AND runner_pid IS NOT NULL AND task_id = ?
                     """,
                     (task_id,),
                 ).fetchall()
@@ -3353,7 +3706,7 @@ class KommunEngine:
                     SELECT task_id, round_num, agent_id, state, attempt_count, claim_token,
                            runner_pid, runner_started_at, active_pid, active_pid_started_at
                       FROM review_assignments
-                     WHERE state IN ('RUNNING', 'CLOSED_LATE')
+                     WHERE state IN ('RUNNING', 'CLOSED_LATE') AND runner_pid IS NOT NULL
                     """
                 ).fetchall()
                 task_ids = [
@@ -3371,8 +3724,17 @@ class KommunEngine:
             if is_process_alive_and_matching(cand["runner_pid"], cand["runner_started_at"]):
                 continue
 
-            # Runner is dead (or PID reused): terminate orphan child and remove stale worktree.
-            terminate_orphan_process_tree(cand["active_pid"], cand["active_pid_started_at"])
+            # Runner is dead (or PID reused): terminate orphan child and verify termination.
+            orphan_terminated = terminate_orphan_process_tree(
+                cand["active_pid"], cand["active_pid_started_at"]
+            )
+            if not orphan_terminated:
+                raise RuntimeError(
+                    f"Failed to verify termination of orphan child process PID {cand['active_pid']} "
+                    f"for assignment on task '{cand['task_id']}' round {cand['round_num']} agent '{cand['agent_id']}'; "
+                    "ownership and worktree retained."
+                )
+
             tid = str(cand["task_id"])
             rnum = int(cand["round_num"])
             aid = str(cand["agent_id"])
@@ -4166,135 +4528,138 @@ class KommunEngine:
 
     def _render_views_for_task(self, task_id: str) -> int:
         reports_mod = _load_reports_module()
-        conn = connect_ro(self._db_path)
-        try:
-            trow = conn.execute(
-                "SELECT * FROM tasks WHERE task_id = ?",
-                (task_id,),
-            ).fetchone()
-            if trow is None:
-                return 0
+        lock_file = self._coord_dir / ".view_locks" / f"{task_id}.lock"
+        with _TaskViewFileLock(lock_file, task_id):
+            conn = connect_ro(self._db_path)
+            try:
+                with conn:
+                    trow = conn.execute(
+                        "SELECT * FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return 0
 
-            rev_rows = conn.execute(
-                "SELECT agent_id, is_mandatory FROM task_reviewers WHERE task_id = ? ORDER BY rowid ASC",
-                (task_id,),
-            ).fetchall()
-            mand_revs = tuple(str(r["agent_id"]) for r in rev_rows if int(r["is_mandatory"]) == 1)
-            opt_revs = tuple(str(r["agent_id"]) for r in rev_rows if int(r["is_mandatory"]) == 0)
-
-            round_rows = conn.execute(
-                "SELECT * FROM rounds WHERE task_id = ? ORDER BY round_num ASC",
-                (task_id,),
-            ).fetchall()
-
-            round_items: list[RoundViewItem] = []
-            closed_accepted_subs: list[sqlite3.Row] = []
-            valid_late_subs: list[sqlite3.Row] = []
-
-            for rrow in round_rows:
-                rnum = int(rrow["round_num"])
-                rstate = str(rrow["state"])
-                counts = self._query_round_assignment_counts(conn, task_id, rnum)
-                late_opt = self._query_round_late_optional_count(conn, task_id, rnum)
-
-                badges: list[RoundReportBadge] = []
-                # Blind review rule (Rule 12): NEVER expose report badges or files while REVIEWING!
-                if rstate in ("REVIEWED", "INCOMPLETE"):
-                    subs = conn.execute(
-                        """
-                        SELECT *
-                          FROM review_submissions
-                         WHERE task_id = ?
-                           AND round_num = ?
-                           AND (
-                               disposition = 'ACCEPTED'
-                               OR (disposition = 'LATE_IGNORED' AND rejection_reason = 'ROUND_ALREADY_CLOSED')
-                           )
-                         ORDER BY agent_id ASC, submission_id ASC
-                        """,
-                        (task_id, rnum),
+                    rev_rows = conn.execute(
+                        "SELECT agent_id, is_mandatory FROM task_reviewers WHERE task_id = ? ORDER BY rowid ASC",
+                        (task_id,),
                     ).fetchall()
-                    for s in subs:
-                        badges.append(
-                            RoundReportBadge(
-                                agent_id=str(s["agent_id"]),
-                                real_model=str(s["real_model"] or "unknown"),
-                                model_source=str(s["model_source"] or "requested"),
-                                disposition=str(s["disposition"]),
-                                verdict=s["verdict"],
+                    mand_revs = tuple(str(r["agent_id"]) for r in rev_rows if int(r["is_mandatory"]) == 1)
+                    opt_revs = tuple(str(r["agent_id"]) for r in rev_rows if int(r["is_mandatory"]) == 0)
+
+                    round_rows = conn.execute(
+                        "SELECT * FROM rounds WHERE task_id = ? ORDER BY round_num ASC",
+                        (task_id,),
+                    ).fetchall()
+
+                    round_items: list[RoundViewItem] = []
+                    closed_accepted_subs: list[sqlite3.Row] = []
+                    valid_late_subs: list[sqlite3.Row] = []
+
+                    for rrow in round_rows:
+                        rnum = int(rrow["round_num"])
+                        rstate = str(rrow["state"])
+                        counts = self._query_round_assignment_counts(conn, task_id, rnum)
+                        late_opt = self._query_round_late_optional_count(conn, task_id, rnum)
+
+                        badges: list[RoundReportBadge] = []
+                        # Blind review rule (Rule 12): NEVER expose report badges or files while REVIEWING!
+                        if rstate in ("REVIEWED", "INCOMPLETE"):
+                            subs = conn.execute(
+                                """
+                                SELECT *
+                                  FROM review_submissions
+                                 WHERE task_id = ?
+                                   AND round_num = ?
+                                   AND (
+                                       disposition = 'ACCEPTED'
+                                       OR (disposition = 'LATE_IGNORED' AND rejection_reason = 'ROUND_ALREADY_CLOSED')
+                                   )
+                                 ORDER BY agent_id ASC, submission_id ASC
+                                """,
+                                (task_id, rnum),
+                            ).fetchall()
+                            for s in subs:
+                                badges.append(
+                                    RoundReportBadge(
+                                        agent_id=str(s["agent_id"]),
+                                        real_model=str(s["real_model"] or "unknown"),
+                                        model_source=str(s["model_source"] or "requested"),
+                                        disposition=str(s["disposition"]),
+                                        verdict=s["verdict"],
+                                    )
+                                )
+                                if s["disposition"] == "ACCEPTED":
+                                    closed_accepted_subs.append(s)
+                                else:
+                                    valid_late_subs.append(s)
+
+                        round_items.append(
+                            RoundViewItem(
+                                round_num=rnum,
+                                state=rstate,
+                                commit_sha=rrow["commit_sha"],
+                                writer_summary=rrow["writer_summary"],
+                                mandatory_accepted=counts["mandatory_accepted"],
+                                mandatory_total=counts["mandatory_total"],
+                                optional_accepted=counts["optional_accepted"],
+                                optional_total=counts["optional_total"],
+                                late_optional=late_opt,
+                                reports=tuple(badges),
                             )
                         )
-                        if s["disposition"] == "ACCEPTED":
-                            closed_accepted_subs.append(s)
-                        else:
-                            valid_late_subs.append(s)
+            finally:
+                conn.close()
 
-                round_items.append(
-                    RoundViewItem(
-                        round_num=rnum,
-                        state=rstate,
-                        commit_sha=rrow["commit_sha"],
-                        writer_summary=rrow["writer_summary"],
-                        mandatory_accepted=counts["mandatory_accepted"],
-                        mandatory_total=counts["mandatory_total"],
-                        optional_accepted=counts["optional_accepted"],
-                        optional_total=counts["optional_total"],
-                        late_optional=late_opt,
-                        reports=tuple(badges),
-                    )
+            rendered_count = 0
+
+            # Render accepted review reports for closed rounds.
+            for sub in closed_accepted_subs:
+                snap = self._build_review_view_snapshot(sub)
+                md_content = reports_mod.render_review_markdown(snap)
+                out_path = (
+                    self._coord_dir
+                    / "reviews"
+                    / task_id
+                    / f"round-{sub['round_num']}"
+                    / f"{sub['agent_id']}.md"
                 )
-        finally:
-            conn.close()
+                if self._write_view_if_changed(out_path, md_content):
+                    rendered_count += 1
 
-        rendered_count = 0
+            # Render valid late reports under reviews/<TASK-ID>/late/<submission_id>-<agent_id>.md.
+            for sub in valid_late_subs:
+                snap = self._build_review_view_snapshot(sub)
+                md_content = reports_mod.render_review_markdown(snap)
+                out_path = (
+                    self._coord_dir
+                    / "reviews"
+                    / task_id
+                    / "late"
+                    / f"{sub['submission_id']}-{sub['agent_id']}.md"
+                )
+                if self._write_view_if_changed(out_path, md_content):
+                    rendered_count += 1
 
-        # Render accepted review reports for closed rounds.
-        for sub in closed_accepted_subs:
-            snap = self._build_review_view_snapshot(sub)
-            md_content = reports_mod.render_review_markdown(snap)
-            out_path = (
-                self._coord_dir
-                / "reviews"
-                / task_id
-                / f"round-{sub['round_num']}"
-                / f"{sub['agent_id']}.md"
+            task_snapshot = TaskViewSnapshot(
+                task_id=task_id,
+                title=str(trow["title"]),
+                status=str(trow["status"]),
+                is_core=bool(int(trow["is_core"]) == 1),
+                writer_id=str(trow["writer_id"]),
+                mandatory_reviewers=mand_revs,
+                optional_reviewers=opt_revs,
+                current_round=int(trow["current_round"]),
+                turn_role=str(trow["turn_role"]),
+                turn_owner=trow["turn_owner"],
+                rounds=tuple(round_items),
             )
-            if self._write_view_if_changed(out_path, md_content):
+            task_md = reports_mod.render_task_markdown(task_snapshot)
+            task_path = self._coord_dir / "tasks" / f"{task_id}.md"
+            if self._write_view_if_changed(task_path, task_md):
                 rendered_count += 1
 
-        # Render valid late reports under reviews/<TASK-ID>/late/<submission_id>-<agent_id>.md.
-        for sub in valid_late_subs:
-            snap = self._build_review_view_snapshot(sub)
-            md_content = reports_mod.render_review_markdown(snap)
-            out_path = (
-                self._coord_dir
-                / "reviews"
-                / task_id
-                / "late"
-                / f"{sub['submission_id']}-{sub['agent_id']}.md"
-            )
-            if self._write_view_if_changed(out_path, md_content):
-                rendered_count += 1
-
-        task_snapshot = TaskViewSnapshot(
-            task_id=task_id,
-            title=str(trow["title"]),
-            status=str(trow["status"]),
-            is_core=bool(int(trow["is_core"]) == 1),
-            writer_id=str(trow["writer_id"]),
-            mandatory_reviewers=mand_revs,
-            optional_reviewers=opt_revs,
-            current_round=int(trow["current_round"]),
-            turn_role=str(trow["turn_role"]),
-            turn_owner=trow["turn_owner"],
-            rounds=tuple(round_items),
-        )
-        task_md = reports_mod.render_task_markdown(task_snapshot)
-        task_path = self._coord_dir / "tasks" / f"{task_id}.md"
-        if self._write_view_if_changed(task_path, task_md):
-            rendered_count += 1
-
-        return rendered_count
+            return rendered_count
 
     def _build_review_view_snapshot(self, sub: sqlite3.Row) -> ReviewViewSnapshot:
         return ReviewViewSnapshot(
@@ -4319,12 +4684,13 @@ class KommunEngine:
         normalized = content.replace(CR + LF, LF).replace(CR, LF)
         if not normalized.endswith(LF):
             normalized += LF
+        norm_bytes = normalized.encode("utf-8")
         if target.is_file():
             try:
-                current = target.read_text(encoding="utf-8")
-                if current == normalized:
+                current_bytes = target.read_bytes()
+                if current_bytes == norm_bytes:
                     return False
-            except (OSError, UnicodeDecodeError):
+            except OSError:
                 pass
         _write_text_atomic_lf(target, normalized)
         return True
