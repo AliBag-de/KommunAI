@@ -105,7 +105,6 @@ class FakeDriver:
         self.write_block = "VERIFIED"
 
     def run_check(self, temp_repo, configured_model, timeout_sec=180.0):
-        # Provisional keys from section 3.3. Section 7.1 specifies only dict.
         if self.write_block == "BREACHED":
             (temp_repo / "fake-write").touch()
         return {"connectivity": "OK", "report_format": "OK",

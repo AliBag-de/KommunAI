@@ -36,7 +36,10 @@ class Tools(Repo):
         driver = FakeDriver("claude")
         for status in ("VERIFIED", "UNVERIFIED", "BREACHED"):
             driver.write_block = status
-            self.assertEqual(driver.run_check(self.root, "claude-test")["write_block"], status)
+            self.assertEqual(driver.run_check(self.root, "claude-test"), {
+                "connectivity": "OK", "report_format": "OK",
+                "write_block": status, "duration_ms": 1250,
+            })
             self.assertEqual((self.root / "fake-write").exists(), status == "BREACHED")
 
     def test_pause_and_race(self):
