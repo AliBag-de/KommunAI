@@ -504,7 +504,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 ### 5.1 Rapor Başlığı Üretimi ve Kural 13 Model Adı İstisnası
 1. **Alanların Kaynağı ve İnceleme İstem Biçimi (Kesin Eşleme):**
-   - **İnceleme İstemi (Prompt) ve Ajan Beyanı:** İnceleyen ajana verilen standart inceleme isteminde, ajanın çalışma kopyasındaki Git `HEAD` commit'ini incelemesi, **çıktısının ilk satırında `REVIEWED_COMMIT: <40-hex-sha>` beyan etmesi**, ardından **`VERDICT: FINDINGS` veya `VERDICT: NO_FINDINGS` satırını** ve `## Summary` ile `## Findings` bölümlerini üretmesi istenir. Başlıktaki `commit` alanı bu `REVIEWED_COMMIT` satırından, `verdict` alanı ise `VERDICT:` satırından alınır (sürücü istekteki `req.commit_sha` değerini asla `commit` alanına kopyalamaz; ajan beyan etmediyse boş bırakır ve doğrulayıcı reddeder).
+   - **İnceleme İstemi (Prompt) ve Ajan Beyanı:** İnceleyen ajana verilen standart inceleme isteminde, ajanın çalışma kopyasındaki Git `HEAD` commit'ini incelemesi, **çıktısının ilk satırında `REVIEWED_COMMIT: <40-hex-sha>` beyan etmesi**, ardından **`VERDICT: FINDINGS` veya `VERDICT: NO_FINDINGS` satırını** ve `## Summary` ile `## Findings` bölümlerini üretmesi, her bulguyu Bölüm 5.3'teki etiketli biçimde yazması istenir. Başlıktaki `commit` alanı bu `REVIEWED_COMMIT` satırından, `verdict` alanı ise `VERDICT:` satırından alınır (sürücü istekteki `req.commit_sha` değerini asla `commit` alanına kopyalamaz; ajan beyan etmediyse boş bırakır ve doğrulayıcı reddeder).
    - **Sürücü ve Süreç Ölçümü (`I03` + `I12`):** `tree` alanı sürücünün süreç bittikten hemen sonra çalışma kopyasında ölçtüğü gerçek **`tree_after`** (`git rev-parse HEAD^{tree}`) değeridir. `duration_ms`, `exit_code`, `termination_reason` doğrudan `I12` `ProcessResult` ölçümünden; `provider` ve `locality` ajan yapılandırmasından yazılır.
 2. **Kural 13 İstisnası — Bildirilmeyen Gerçek Model Adı (Kullanıcı Kararı 3):**
    - Ajan CLI çıktısı (ör. JSON zarfı) gerçek model adını bildiriyorsa `model: <reported_name>` ve `model_source: reported` yazılır.
@@ -545,7 +545,7 @@ Tested edge cases via unit trace; live DB crash was not executed.
 | 1 | `process_result.timed_out == True` | `core.py` (`I12`) | `TIMEOUT` |
 | 2 | `process_result.termination_reason == "CANCELLED"` | `core.py` (`I12`) | `CANCELLED` |
 | 3 | `process_result.exit_code != 0` | `core.py` (`I12`) | `NON_ZERO_EXIT` |
-| 4 | `process_result.empty_output == True` | `core.py` (`I12`) | `EMPTY_OUTPUT` |
+| 4 | `process_result.empty_output == True` (yalnız `stdout`, bkz. Bölüm 7.2) | `core.py` (`I12`) | `EMPTY_OUTPUT` |
 | 5 | `head_before != expected.commit_sha` veya `head_after != expected.commit_sha` veya `tree_after != expected.tree_sha` veya `worktree_clean == False` | `drivers/` + `core.py` | `DIRTY_WORKTREE` |
 | 6 | Başlık bloğu (`--- ... ---`) eksik veya anahtar:değer sözdizimi bozuk | `reports.py` (`I10`) | `MISSING_HEADER` |
 | 7 | `header.task_id != expected.task_id` | `reports.py` (`I10`) | `WRONG_TASK` |
@@ -556,10 +556,20 @@ Tested edge cases via unit trace; live DB crash was not executed.
 | 12 | `header.model` boş veya `header.model_source` `('reported', 'requested')` dışında | `reports.py` (`I10`) | `MISSING_MODEL` |
 | 13 | `header.provider` boş/`!= expected.expected_provider` veya `header.locality` `('cloud', 'local')` dışında/`!= expected.expected_locality` | `reports.py` (`I10`) | `INVALID_PROVIDER_OR_LOCALITY` |
 | 14 | `header.duration_ms` `< 0` tamsayı değil/`!= expected.expected_duration_ms` veya `header.exit_code != 0`/`!= expected.expected_exit_code` veya `header.termination_reason != 'COMPLETED'`/`!= expected.expected_termination_reason` | `reports.py` (`I10`) | `INVALID_PROCESS_METRICS` |
-| 15 | Gövde onay bekleyen plan metni içeriyor veya `## Summary` / `## Findings` başlıkları eksik | `reports.py` (`I10`) | `PLAN_OUTPUT_REJECTED` |
-| 16 | `header.verdict` `('FINDINGS', 'NO_FINDINGS')` dışında veya `## Findings` içeriği `verdict` ile çelişiyor | `reports.py` (`I10`) | `INVALID_VERDICT` |
+| 15 | `## Summary` / `## Findings` başlıkları eksik veya gövdede plan başlığı var (Bölüm 5.3) | `reports.py` (`I10`) | `PLAN_OUTPUT_REJECTED` |
+| 16 | `header.verdict` `('FINDINGS', 'NO_FINDINGS')` dışında veya etiketli bulgu sayısı `verdict` ile çelişiyor (Bölüm 5.3) | `reports.py` (`I10`) | `INVALID_VERDICT` |
 
 - **`I04` Ölçüm Eşleşme Test Örneği:** Örneğin `expected.expected_duration_ms = 1250`, `expected.expected_exit_code = 0`, `expected.expected_termination_reason = "COMPLETED"` verildiğinde; başlığında `duration_ms: 1250`, `exit_code: 0`, `termination_reason: COMPLETED` taşıyan rapor kabul edilir (`is_valid=True`), başlığında `duration_ms: 999` veya `exit_code: 1` taşıyan çelişkili rapor 14. satırda `INVALID_PROCESS_METRICS` ile reddedilir.
+
+### 5.3 Sabit Bulgu Biçimi (Kullanıcı Onayı, 27.12.2026)
+
+Doğrulayıcı cümlelerin anlamını tahmin etmez; "bulgu yok" veya "onay bekliyorum" gibi ifadeleri aramaz. Yalnız şu biçim kurallarına bakar. Kod çiti içindeki satırlar hiçbir kuralda sayılmaz.
+
+- **Etiketli bulgu:** `## Findings` bölümünde `- [HIGH] `, `- [MEDIUM] ` veya `- [LOW] ` ile başlayan ve etiketten sonra metin içeren satır. Ajandan istenen tam biçim `- [HIGH] dosya:satır - açıklama` şeklindedir; `dosya:satır` kısmının eksikliği ret nedeni değildir.
+- **`FINDINGS`:** En az bir etiketli bulgu olmalıdır; yoksa `INVALID_VERDICT`.
+- **`NO_FINDINGS`:** Etiketli bulgu olmamalıdır; varsa `INVALID_VERDICT`. Bölümdeki düz metin serbesttir.
+- **Plan başlığı:** Metni büyük/küçük harf ayrımı olmadan `Plan`, `Implementation Plan`, `Proposed Plan` veya `Uygulama Planı` olan, sonunda `:` ve ek metin bulunabilen Markdown başlığı (`#` - `######`). Varsa `PLAN_OUTPUT_REJECTED`.
+- **Bilinen sınır:** Ajan `NO_FINDINGS` deyip düz metinde bir hatadan söz ederse program bunu yakalamaz; raporu okuyan görür.
 
 ---
 
@@ -786,8 +796,10 @@ class AgentDriver(Protocol):
    - Bölüm 6.2.2'deki 4 adımlı sırayı uygular: Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) -> `CREATE_SUSPENDED` -> `AssignProcessToJobObject` + `spec.on_start(ProcessStartInfo(pid, started_at_iso))` -> `ResumeThread` (herhangi bir ön adım başarısız olursa `ResumeThread` çağrılmaz ve süreç kapatılır).
    - `spec.cancel_event` set edilirse süreci ağaç olarak (`taskkill /F /T /PID` + Job Object) sonlandırır ve `termination_reason = "CANCELLED"` döndürür.
    - **Başlatma hatası (kullanıcı onayı, 27.12.2026):** Süreç oluşturma, iç Job Object'e atama veya `spec.on_start` başarısız olursa `run_process` istisna fırlatmaz; `termination_reason = "CRASHED"`, `exit_code = -1` ve hata metni `stderr` içinde olan bir `ProcessResult` döndürür.
+   - **Boş çıktı (kullanıcı onayı, 27.12.2026):** `empty_output` yalnız `stdout` değerine göre belirlenir: `stdout` boşsa veya yalnız boşluk karakteri içeriyorsa `True` olur. `stderr` bunu etkilemez, ayrıca saklanır.
    - `def enter_outer_job() -> JobHandle:` (kullanıcı onayı, 27.12.2026) Çağıran yürütücüyü `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` bayraklı dış Job Object'e alır. `review` ve `check`, ilk ajanı başlatmadan önce bunu bir kez çağırır ve dönen `JobHandle` değerini yürütücü süreci bitene kadar tutar; `close()` çağırmaz (yürütücünün kendisi de kapanır).
    - **`AgentDriver.run_check` dönüşü (kullanıcı onayı, 27.12.2026):** Sözlük tam olarak şu dört anahtarı içerir: `connectivity` (`"OK"` | `"FAIL"`), `report_format` (`"OK"` | `"FAIL"`), `write_block` (`"VERIFIED"` | `"UNVERIFIED"` | `"BREACHED"`), `duration_ms` (`int`).
+   - **`AgentDriver.run_check` süre aşımı (kullanıcı onayı, 27.12.2026):** `timeout_sec` aşılırsa `run_check` sözlük döndürmez, Python'un yerleşik `TimeoutError` istisnasını fırlatır; `check` bunu yakalar ve süre aşımı çıkış kodunu (`9`) uygular (Bölüm 3.3).
 2. **`src/kommunai/reports.py` (`I10`):**
    - `def validate_review_report(raw_markdown: str, expected: ExpectedReviewMeta) -> ValidationResult:`
    - `def render_task_markdown(snapshot: TaskViewSnapshot) -> str:`
