@@ -4,7 +4,7 @@
 
 [English](README.md) · [Kararlar](docs/decisions.md) · [İş planı](docs/plan.md) · [Kurallar](RULES.md)
 
-> **Durum:** Planlama bitti, komut sözleşmesi yazılıyor. Henüz kurulacak bir şey yok.
+> **Durum:** Komut sözleşmesi onaylandı ([docs/contract.md](docs/contract.md)), kod yazılıyor. Henüz kurulacak bir şey yok.
 
 ## Ne olacak
 

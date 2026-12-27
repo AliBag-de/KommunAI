@@ -4,7 +4,7 @@
 
 [Türkçe](README.tr.md) · [Decisions](docs/decisions.md) · [Work plan](docs/plan.md) · [Rules](RULES.md) (project documents are in Turkish)
 
-> **Status:** planning is done, the command contract is being written. There is nothing to install yet.
+> **Status:** the command contract is approved ([docs/contract.md](docs/contract.md)), the code is being written. There is nothing to install yet.
 
 ## What it will be
 
