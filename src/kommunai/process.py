@@ -36,12 +36,14 @@ _IS_WINDOWS = sys.platform == "win32"
 
 # Win32 constants used by this module.
 CREATE_SUSPENDED = 0x00000004
+EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 CREATE_UNICODE_ENVIRONMENT = 0x00000400
 CREATE_NO_WINDOW = 0x08000000
 STARTF_USESTDHANDLES = 0x00000100
 HANDLE_FLAG_INHERIT = 0x00000001
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 WAIT_OBJECT_0 = 0x00000000
 WAIT_TIMEOUT = 0x00000102
 WAIT_FAILED = 0xFFFFFFFF
@@ -100,6 +102,13 @@ class _PROCESS_INFORMATION(ctypes.Structure):
         ("hThread", _HANDLE),
         ("dwProcessId", _DWORD),
         ("dwThreadId", _DWORD),
+    ]
+
+
+class _STARTUPINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("StartupInfo", _STARTUPINFOW),
+        ("lpAttributeList", ctypes.c_void_p),
     ]
 
 
@@ -188,10 +197,32 @@ def _configure_kernel32() -> None:
         _DWORD,
         ctypes.c_void_p,
         ctypes.c_wchar_p,
-        ctypes.POINTER(_STARTUPINFOW),
+        ctypes.POINTER(_STARTUPINFOEXW),
         ctypes.POINTER(_PROCESS_INFORMATION),
     ]
     kernel32.CreateProcessW.restype = _BOOL
+
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p,
+        _DWORD,
+        _DWORD,
+        ctypes.POINTER(_SIZE_T),
+    ]
+    kernel32.InitializeProcThreadAttributeList.restype = _BOOL
+
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p,
+        _DWORD,
+        _ULONG_PTR,
+        ctypes.c_void_p,
+        _SIZE_T,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = _BOOL
+
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.DeleteProcThreadAttributeList.restype = None
 
     kernel32.ResumeThread.argtypes = [_HANDLE]
     kernel32.ResumeThread.restype = _DWORD
@@ -304,6 +335,76 @@ def enter_outer_job() -> JobHandle:
     return JobHandle(job)
 
 
+class _HandleList:
+    """``PROC_THREAD_ATTRIBUTE_HANDLE_LIST`` guard for ``CreateProcessW``.
+
+    ``bInheritHandles`` copies every inheritable handle of the calling
+    process.  When two ``run_process`` calls overlap, the second child would
+    otherwise inherit the first child's pipe ends and keep its readers from
+    seeing EOF until the longer child exits.  Listing the three child ends
+    narrows inheritance to exactly those handles.
+
+    Args:
+        handles: Values of the handles the child is allowed to inherit.  They
+            must already be marked inheritable.
+
+    Raises:
+        OSError: if the attribute list cannot be built.
+    """
+
+    def __init__(self, handles: list[int]) -> None:
+        self._buffer: ctypes.Array | None = None
+        self._handles: ctypes.Array | None = None
+        self._initialized = False
+
+        size = _SIZE_T(0)
+        # The first call only reports the size the opaque buffer needs.
+        _kernel32.InitializeProcThreadAttributeList(
+            None, 1, 0, ctypes.byref(size)
+        )
+        if not size.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        buffer = ctypes.create_string_buffer(size.value)
+        if not _kernel32.InitializeProcThreadAttributeList(
+            ctypes.cast(buffer, ctypes.c_void_p), 1, 0, ctypes.byref(size)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._buffer = buffer
+        self._initialized = True
+
+        handle_array = (_HANDLE * len(handles))(*handles)
+        self._handles = handle_array
+        if not _kernel32.UpdateProcThreadAttribute(
+            ctypes.cast(buffer, ctypes.c_void_p),
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            ctypes.cast(handle_array, ctypes.c_void_p),
+            ctypes.sizeof(handle_array),
+            None,
+            None,
+        ):
+            error = ctypes.get_last_error()
+            self.close()
+            raise ctypes.WinError(error)
+
+    @property
+    def address(self) -> int:
+        """Raw pointer usable as ``STARTUPINFOEXW.lpAttributeList``."""
+
+        assert self._buffer is not None
+        return int(ctypes.cast(self._buffer, ctypes.c_void_p).value or 0)
+
+    def close(self) -> None:
+        """Release the attribute list (safe to call more than once)."""
+
+        if self._initialized and self._buffer is not None:
+            _kernel32.DeleteProcThreadAttributeList(
+                ctypes.cast(self._buffer, ctypes.c_void_p)
+            )
+            self._initialized = False
+
+
 def run_process(spec: ProcessSpec) -> ProcessResult:
     """Run one child process tree under the contract's four-step sequence.
 
@@ -318,13 +419,20 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
         ``exit_code == -1``.
 
     The child environment is ``os.environ`` updated case-insensitively with
-    ``spec.env``.  ``empty_output`` is true only when both stdout and stderr
-    are blank.
+    ``spec.env``.  ``empty_output`` is true only when **stdout** is blank;
+    stderr is still decoded, stored and reported, but a warning written there
+    does not hide an empty answer (contract §5.2 reads the answer from
+    stdout).
 
     Raises:
         RuntimeError: on a non-Windows platform.
-        ValueError: if ``spec.argv`` is empty or an environment entry cannot be
-            represented in a Windows environment block.
+        ValueError: if ``spec.argv`` is empty.  This is the only validation
+            performed before the launch sequence.  An environment entry that
+            cannot be represented in a Windows environment block (empty name,
+            ``=`` in the name, NUL in name or value) does **not** raise here:
+            it aborts the launch and returns
+            ``termination_reason == "CRASHED"``, ``exit_code == -1`` and the
+            ``ValueError`` text in ``stderr``.
     """
 
     _require_windows()
@@ -349,12 +457,12 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
 
         state.job = _create_kill_on_close_job()
 
-        startup = _STARTUPINFOW()
-        startup.cb = ctypes.sizeof(_STARTUPINFOW)
-        startup.dwFlags = STARTF_USESTDHANDLES
-        startup.hStdInput = state.stdin_read
-        startup.hStdOutput = state.stdout_write
-        startup.hStdError = state.stderr_write
+        startup = _STARTUPINFOEXW()
+        startup.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        startup.StartupInfo.hStdInput = state.stdin_read
+        startup.StartupInfo.hStdOutput = state.stdout_write
+        startup.StartupInfo.hStdError = state.stderr_write
 
         command_line = ctypes.create_unicode_buffer(
             subprocess.list2cmdline([str(part) for part in spec.argv])
@@ -362,20 +470,38 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
         environment = _build_environment_block(spec.env)
         process_info = _PROCESS_INFORMATION()
 
-        # Step 2: create the child suspended.
-        if not _kernel32.CreateProcessW(
-            None,
-            ctypes.cast(command_line, ctypes.c_wchar_p),
-            None,
-            None,
-            True,
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-            ctypes.cast(environment, ctypes.c_void_p),
-            str(Path(spec.cwd)),
-            ctypes.byref(startup),
-            ctypes.byref(process_info),
-        ):
-            raise ctypes.WinError(ctypes.get_last_error())
+        # Only the three child pipe ends may be inherited.  Without this list
+        # a concurrently created child would also inherit the pipe ends of a
+        # sibling run and delay that run's readers until the longer child
+        # exits.
+        attribute_list = _HandleList(
+            [state.stdin_read, state.stdout_write, state.stderr_write]
+        )
+        create_error = 0
+        try:
+            startup.lpAttributeList = attribute_list.address
+
+            # Step 2: create the child suspended.
+            created = _kernel32.CreateProcessW(
+                None,
+                ctypes.cast(command_line, ctypes.c_wchar_p),
+                None,
+                None,
+                True,
+                CREATE_SUSPENDED
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT,
+                ctypes.cast(environment, ctypes.c_void_p),
+                str(Path(spec.cwd)),
+                ctypes.byref(startup),
+                ctypes.byref(process_info),
+            )
+            if not created:
+                create_error = ctypes.get_last_error()
+        finally:
+            attribute_list.close()
+        if not created:
+            raise ctypes.WinError(create_error)
 
         state.process = _handle_value(process_info.hProcess)
         state.thread = _handle_value(process_info.hThread)
@@ -414,8 +540,11 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
             name="kommunai-stderr",
             daemon=True,
         )
-        state.stdout_thread.start()
-        state.stderr_thread.start()
+        # A thread that never started must never be joined, and a failure to
+        # start one still has to close every handle: cleanup() only joins the
+        # threads recorded here.
+        state.start_thread(state.stdout_thread)
+        state.start_thread(state.stderr_thread)
 
         if spec.stdin_text is None:
             _close_handle(state.stdin_write)
@@ -428,7 +557,7 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
                 name="kommunai-stdin",
                 daemon=True,
             )
-            state.stdin_thread.start()
+            state.start_thread(state.stdin_thread)
             # The writer thread owns and closes the handle.
             state.stdin_write = 0
 
@@ -505,7 +634,9 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
         duration_ms=duration_ms,
         timed_out=state.timed_out,
         termination_reason=termination_reason,
-        empty_output=(stdout.strip() == "" and stderr.strip() == ""),
+        # The review report is read from stdout, so a warning on stderr must
+        # not turn an empty answer into a non-empty one (contract §5.2).
+        empty_output=(stdout.strip() == ""),
         pid=state.pid,
         started_at_iso=state.started_at_iso,
     )
@@ -538,55 +669,105 @@ class _RunState:
         self.stdout_thread: threading.Thread | None = None
         self.stderr_thread: threading.Thread | None = None
         self.stdin_thread: threading.Thread | None = None
+        self.threads_started: list[threading.Thread] = []
+
+    def start_thread(self, thread: threading.Thread) -> None:
+        """Start ``thread`` and remember that it may be joined later.
+
+        Only threads recorded here are joined during cleanup; a thread whose
+        ``start()`` raised cannot be joined at all.
+        """
+
+        thread.start()
+        self.threads_started.append(thread)
 
     def cleanup(self) -> None:
         """Terminate leftovers, close handles and drain the output readers."""
 
-        # 1. Make sure the direct child is dead.  On a normal exit this is a
-        #    no-op; on a failed launch the child is still suspended and is
-        #    killed here without ever having run.
-        if self.process:
-            if _kernel32.WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT:
-                _kernel32.TerminateProcess(self.process, 1)
-                _kernel32.WaitForSingleObject(self.process, _CLEANUP_WAIT_MS)
+        # Every step runs even if an earlier one fails, so a broken launch
+        # still releases all handles instead of leaking them.
+        for step in (
+            self._terminate_child,
+            self._terminate_job,
+            self._close_child_pipe_ends,
+            self._drain_readers,
+            self._release_stdin,
+            self._release_process_handles,
+        ):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - cleanup never raises
+                self.read_errors.append(
+                    f"cleanup step {step.__name__} failed: "
+                    f"{_describe_exception(exc)}"
+                )
 
-        # 2. Kill every remaining process associated with the inner job, then
-        #    close the job.  Closing first would have the same effect, but an
-        #    explicit TerminateJobObject makes the guarantee independent of
-        #    handle ordering.
-        if self.job:
-            _kernel32.TerminateJobObject(self.job, 1)
-            _close_handle(self.job)
-            self.job = 0
+    def _terminate_child(self) -> None:
+        """Make sure the direct child is dead.
 
-        # 3. Close parent copies of the child's pipe ends on failure paths.
+        On a normal exit this is a no-op; on a failed launch the child is
+        still suspended and is killed here without ever having run.
+        """
+
+        if not self.process:
+            return
+        if _kernel32.WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT:
+            _kernel32.TerminateProcess(self.process, 1)
+            _kernel32.WaitForSingleObject(self.process, _CLEANUP_WAIT_MS)
+
+    def _terminate_job(self) -> None:
+        """Kill every remaining process of the inner job, then close it."""
+
+        if not self.job:
+            return
+        _kernel32.TerminateJobObject(self.job, 1)
+        _close_handle(self.job)
+        self.job = 0
+
+    def _close_child_pipe_ends(self) -> None:
+        """Close the parent copies of the child's pipe ends."""
+
         for attribute in ("stdin_read", "stdout_write", "stderr_write"):
             handle = getattr(self, attribute)
             if handle:
                 _close_handle(handle)
                 setattr(self, attribute, 0)
 
-        # 4. Wait for the readers (job termination closed any inherited
-        #    write ends, so they see EOF).  A still-blocked reader keeps its
-        #    handle; the operating system closes it when this process exits.
+    def _drain_readers(self) -> None:
+        """Close or join the stdout/stderr readers.
+
+        Job termination closed every inherited write end, so a started reader
+        sees EOF and its handle can be closed.  A reader that never started
+        holds no handle of its own, so its read end is simply closed here.
+        """
+
         self._join_reader(self.stdout_thread, "stdout_read")
         self._join_reader(self.stderr_thread, "stderr_read")
 
-        # 5. The stdin writer owns its handle.  If no writer was started the
-        #    write end is still ours and must be closed.
+    def _release_stdin(self) -> None:
+        """Close our stdin write end unless the writer thread owns it."""
+
         if self.stdin_write:
             _close_handle(self.stdin_write)
             self.stdin_write = 0
-        if self.stdin_thread is not None:
-            self.stdin_thread.join(timeout=_CLEANUP_WAIT_MS / 1000.0)
+        self._join_thread(self.stdin_thread)
 
-        # 6. Release the process and (unused) primary thread handles.
+    def _release_process_handles(self) -> None:
+        """Release the process and (unused) primary thread handles."""
+
         if self.thread:
             _close_handle(self.thread)
             self.thread = 0
         if self.process:
             _close_handle(self.process)
             self.process = 0
+
+    def _join_thread(self, thread: threading.Thread | None) -> None:
+        """Join ``thread`` only if it was actually started."""
+
+        if thread is None or thread not in self.threads_started:
+            return
+        thread.join(timeout=_CLEANUP_WAIT_MS / 1000.0)
 
     def _join_reader(
         self,
@@ -596,7 +777,7 @@ class _RunState:
         handle = getattr(self, handle_attribute)
         if handle == 0:
             return
-        if thread is not None:
+        if thread is not None and thread in self.threads_started:
             thread.join(timeout=_CLEANUP_WAIT_MS / 1000.0)
             if thread.is_alive():
                 # Do not close a handle that a blocked ReadFile still uses.
@@ -790,9 +971,12 @@ def _kill_tree(pid: int, job: int, process_handle: int) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            timeout=5,
             creationflags=CREATE_NO_WINDOW,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
+        # A hung taskkill must not hang the caller: the Job Object termination
+        # below still kills the whole tree.
         pass
 
     if job:
