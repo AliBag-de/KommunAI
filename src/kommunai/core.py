@@ -1,0 +1,4399 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Callable
+import uuid
+
+from ._win32 import (
+    ensure_outer_job_object,
+    get_process_start_time_iso,
+    interactive_console_confirm,
+    is_cloud_synced_path,
+    is_pid_alive_not_newer_than,
+    is_process_alive_and_matching,
+    terminate_orphan_process_tree,
+)
+from .db import (
+    SCHEMA_VERSION,
+    STANDARD_AGENTS,
+    STANDARD_AGENT_PROVIDERS,
+    connect_ro,
+    connect_rw,
+    ensure_schema,
+    immediate_transaction,
+)
+from .types import (
+    AgentDriver,
+    CommandResult,
+    DriverOutput,
+    ExpectedReviewMeta,
+    ProcessResult,
+    ProcessSpec,
+    ProcessStartInfo,
+    ReviewRequest,
+    ReviewViewSnapshot,
+    RoundReportBadge,
+    RoundViewItem,
+    TaskViewSnapshot,
+)
+
+LF = chr(10)
+CR = chr(13)
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_NOT_INITIALIZED = 3
+EXIT_NOT_FOUND = 4
+EXIT_CONFLICT = 5
+EXIT_PERMISSION_DENIED = 6
+EXIT_VALIDATION_FAILED = 7
+EXIT_INCOMPLETE = 8
+EXIT_TIMEOUT = 9
+EXIT_INTERNAL = 10
+
+CODE_NAMES: dict[int, str] = {
+    EXIT_OK: "EXIT_OK",
+    EXIT_USAGE: "EXIT_USAGE",
+    EXIT_NOT_INITIALIZED: "EXIT_NOT_INITIALIZED",
+    EXIT_NOT_FOUND: "EXIT_NOT_FOUND",
+    EXIT_CONFLICT: "EXIT_CONFLICT",
+    EXIT_PERMISSION_DENIED: "EXIT_PERMISSION_DENIED",
+    EXIT_VALIDATION_FAILED: "EXIT_VALIDATION_FAILED",
+    EXIT_INCOMPLETE: "EXIT_INCOMPLETE",
+    EXIT_TIMEOUT: "EXIT_TIMEOUT",
+    EXIT_INTERNAL: "EXIT_INTERNAL",
+}
+
+_ID_RE = re.compile("^[A-Za-z0-9_-]+$")
+_SHA40_RE = re.compile("^[0-9a-f]{40}$")
+
+_SPAWNED_FORBIDDEN_COMMANDS: frozenset[str] = frozenset(
+    {
+        "init",
+        "agents",
+        "new",
+        "lock",
+        "unlock",
+        "pass",
+        "review",
+        "reconcile",
+        "close",
+        "reopen",
+        "reassign",
+    }
+)
+
+_GITIGNORE_REQUIRED_LINES: tuple[str, ...] = (
+    "state.db",
+    "state.db-wal",
+    "state.db-shm",
+    "worktrees/",
+)
+
+_RULES_TEMPLATE_LINES: tuple[str, ...] = (
+    "# KommunAI Project Coordination Rules",
+    "",
+    "1. Single source of truth is `coordination/state.db` (SQLite WAL).",
+    "2. Do not edit generated Markdown views under `coordination/tasks/` or `coordination/reviews/`.",
+    "3. Acquire the writer lock (`python -m kommunai lock <agent> <TASK-ID>`) before editing files.",
+    "4. Release the writer lock (`python -m kommunai unlock <agent> <TASK-ID>`) before passing the turn.",
+    "5. Reviewers run as read-only one-shot subprocesses via `python -m kommunai review <TASK-ID>`.",
+    "6. User approval is required for merging, closing, reopening, reassigning, or changing agent permissions.",
+)
+
+_PAIR_SH_V2_WRAPPER_LINES: tuple[str, ...] = (
+    "#!/bin/sh",
+    "set -eu",
+    'here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)',
+    'exec python -m kommunai --root "$here" "$@"',
+)
+
+_AGENT_DOC_POINTER_LINES: tuple[str, ...] = (
+    "## KommunAI Coordination",
+    "",
+    "Read `coordination/RULES.md` before making changes. Commands: `python -m kommunai --help`.",
+)
+
+
+class _PreStartRoundClosedError(RuntimeError):
+    """Raised by on_process_start when the round closed before PID registration committed."""
+
+
+def derive_effective_family(model_name: str) -> str:
+    m = model_name.strip().lower()
+    if not m or m == "unknown":
+        return "other"
+    if m.startswith("claude-"):
+        return "anthropic"
+    if m.startswith(("gpt-", "codex", "o1", "o3", "o4")):
+        return "openai"
+    if m.startswith("gemini-"):
+        return "google"
+    if m.startswith("deepseek-"):
+        return "deepseek"
+    if m.startswith(("kimi-", "moonshot")):
+        return "moonshot"
+    if m.startswith("glm-"):
+        return "zhipu"
+    return "other"
+
+
+def _default_clock() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_valid_id(value: str) -> bool:
+    return bool(value) and bool(_ID_RE.match(value))
+
+
+def _is_single_line_non_empty(value: str) -> bool:
+    if not value or not value.strip():
+        return False
+    return (CR not in value) and (LF not in value)
+
+
+def _write_text_atomic_lf(target: Path, content: str) -> None:
+    normalized = content.replace(CR + LF, LF).replace(CR, LF)
+    if not normalized.endswith(LF):
+        normalized += LF
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=LF) as handle:
+            handle.write(normalized)
+        os.replace(str(tmp_path), str(target))
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _rmtree_windows(target: Path) -> None:
+    if not target.exists():
+        return
+
+    def _on_rm_error(func: Callable[..., Any], path_str: str, _exc_info: Any) -> None:
+        try:
+            os.chmod(path_str, stat.S_IWRITE)
+            func(path_str)
+        except OSError:
+            pass
+
+    shutil.rmtree(str(target), onerror=_on_rm_error)
+
+
+def _extract_markdown_body(markdown_text: str) -> str:
+    normalized = markdown_text.replace(CR + LF, LF).replace(CR, LF)
+    lines = normalized.split(LF)
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                body = LF.join(lines[idx + 1 :]).lstrip(LF)
+                return body
+    return normalized
+
+
+def _parse_frontmatter_fields(markdown_text: str) -> dict[str, str]:
+    normalized = markdown_text.replace(CR + LF, LF).replace(CR, LF)
+    lines = normalized.split(LF)
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fields: dict[str, str] = {}
+    for idx in range(1, len(lines)):
+        stripped = lines[idx].strip()
+        if stripped == "---":
+            return fields
+        if ":" in lines[idx]:
+            key, val = lines[idx].split(":", 1)
+            fields[key.strip()] = val.strip()
+    return {}
+
+
+def _load_reports_module() -> Any:
+    return importlib.import_module("kommunai.reports")
+
+
+def _load_process_module() -> Any:
+    return importlib.import_module("kommunai.process")
+
+
+def _load_default_drivers() -> dict[str, AgentDriver]:
+    try:
+        mod = importlib.import_module("kommunai.drivers")
+    except ImportError:
+        return {}
+    for attr in ("get_default_drivers", "build_default_drivers", "create_default_drivers"):
+        factory = getattr(mod, attr, None)
+        if callable(factory):
+            loaded = factory()
+            if isinstance(loaded, dict):
+                return dict(loaded)
+    for attr in ("DEFAULT_DRIVERS", "DRIVERS"):
+        mapping = getattr(mod, attr, None)
+        if isinstance(mapping, dict):
+            return dict(mapping)
+    return {}
+
+
+class KommunEngine:
+    def __init__(
+        self,
+        project_root: Path,
+        drivers: dict[str, AgentDriver] | None = None,
+        clock: Callable[[], str] | None = None,
+        confirm_fn: Callable[[str], bool] | None = None,
+    ) -> None:
+        self.project_root = Path(project_root)
+        self._drivers_injected = drivers is not None
+        self._drivers: dict[str, AgentDriver] = (
+            dict(drivers) if drivers is not None else _load_default_drivers()
+        )
+        self._clock: Callable[[], str] = clock if clock is not None else _default_clock
+        self._confirm_fn: Callable[[str], bool] = (
+            confirm_fn if confirm_fn is not None else interactive_console_confirm
+        )
+
+    @property
+    def _coord_dir(self) -> Path:
+        return self.project_root / "coordination"
+
+    @property
+    def _db_path(self) -> Path:
+        return self._coord_dir / "state.db"
+
+    def _now(self) -> str:
+        return self._clock()
+
+    def _ok(
+        self,
+        command: str,
+        stdout_line: str,
+        data: dict[str, Any] | None = None,
+    ) -> CommandResult:
+        return CommandResult(
+            ok=True,
+            exit_code=EXIT_OK,
+            code=CODE_NAMES[EXIT_OK],
+            command=command,
+            stdout_line=stdout_line,
+            error=None,
+            data=data if data is not None else {},
+        )
+
+    def _err(
+        self,
+        exit_code: int,
+        command: str,
+        message: str,
+        stdout_line: str = "",
+        data: dict[str, Any] | None = None,
+    ) -> CommandResult:
+        single_line_msg = message.replace(CR + LF, " ").replace(LF, " ").replace(CR, " ").strip()
+        return CommandResult(
+            ok=False,
+            exit_code=exit_code,
+            code=CODE_NAMES[exit_code],
+            command=command,
+            stdout_line=stdout_line,
+            error=single_line_msg,
+            data=data if data is not None else {},
+        )
+
+    def _precheck(
+        self,
+        command: str,
+        require_initialized: bool = True,
+    ) -> CommandResult | None:
+        if sys.platform != "win32":
+            return self._err(
+                EXIT_INTERNAL,
+                command,
+                f"Unsupported platform '{sys.platform}'; KommunAI v1 supports Windows (win32) only.",
+            )
+        if command in _SPAWNED_FORBIDDEN_COMMANDS and os.environ.get("KOMMUNAI_SPAWNED") == "1":
+            active = os.environ.get("KOMMUNAI_ACTIVE_AGENT", "unknown")
+            return self._err(
+                EXIT_PERMISSION_DENIED,
+                command,
+                f"Command '{command}' is forbidden inside spawned reviewer subprocess (agent='{active}').",
+            )
+        if require_initialized and not self._db_path.is_file():
+            return self._err(
+                EXIT_NOT_INITIALIZED,
+                command,
+                f"Project is not initialized: missing '{self._db_path}'.",
+            )
+        return None
+
+    def _confirm_user(self, description: str) -> bool:
+        try:
+            return bool(self._confirm_fn(description))
+        except Exception:
+            return False
+
+    def _record_audit(
+        self,
+        conn: sqlite3.Connection,
+        command: str,
+        reason: str,
+        details: dict[str, Any],
+        task_id: str | None = None,
+        actor: str = "user",
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO audit_log (actor, command, task_id, reason, details_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                actor,
+                command,
+                task_id,
+                reason,
+                json.dumps(details, sort_keys=True),
+                self._now(),
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 3.1 init
+    # ------------------------------------------------------------------
+
+    def init_project(
+        self,
+        allow_agents: list[str] | None = None,
+        require_local: bool = False,
+        migrate_v1: bool = False,
+    ) -> CommandResult:
+        pre = self._precheck("init", require_initialized=False)
+        if pre is not None:
+            return pre
+
+        if is_cloud_synced_path(self.project_root):
+            return self._err(
+                EXIT_PERMISSION_DENIED,
+                "init",
+                "Project root is inside a Google Drive or cloud-synced directory (Rule 25).",
+            )
+
+        normalized_allow: list[str] = []
+        if allow_agents is not None:
+            if len(allow_agents) == 0:
+                return self._err(EXIT_USAGE, "init", "--allow-agents requires at least one agent ID.")
+            seen: set[str] = set()
+            for raw_id in allow_agents:
+                aid = raw_id.strip()
+                if not _is_valid_id(aid) or aid not in STANDARD_AGENT_PROVIDERS:
+                    return self._err(
+                        EXIT_USAGE,
+                        "init",
+                        f"Invalid or unknown standard agent ID '{raw_id}'.",
+                    )
+                if aid not in seen:
+                    seen.add(aid)
+                    normalized_allow.append(aid)
+
+        coord_dir = self._coord_dir
+        db_path = self._db_path
+        v1_lock = coord_dir / ".lock"
+
+        if v1_lock.exists():
+            return self._err(
+                EXIT_CONFLICT,
+                "init",
+                f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
+            )
+
+        try:
+            db_already_exists = db_path.is_file()
+            if db_already_exists:
+                if allow_agents is not None or require_local:
+                    return self._err(
+                        EXIT_CONFLICT,
+                        "init",
+                        "Project is already initialized; use 'agents allow' to modify permissions.",
+                    )
+                self._ensure_support_files(overwrite_pair_sh=False)
+                conn = connect_rw(db_path)
+                try:
+                    with immediate_transaction(conn):
+                        ensure_schema(conn)
+                        now = self._now()
+                        conn.execute(
+                            "INSERT OR IGNORE INTO project_config (key, value) VALUES ('schema_version', ?)",
+                            (SCHEMA_VERSION,),
+                        )
+                        conn.execute(
+                            "INSERT OR IGNORE INTO project_config (key, value) VALUES ('require_local', '0')"
+                        )
+                        conn.execute(
+                            "INSERT OR IGNORE INTO project_config (key, value) VALUES ('created_at', ?)",
+                            (now,),
+                        )
+                        for aid, provider in STANDARD_AGENTS:
+                            conn.execute(
+                                """
+                                INSERT OR IGNORE INTO agents (
+                                    agent_id, configured_model, effective_family, provider, locality,
+                                    allowed, session_id, config_generation, write_block_status, write_block_override
+                                ) VALUES (?, 'unknown', 'other', ?, 'cloud', 0, NULL, 1, 'UNVERIFIED', 0)
+                                """,
+                                (aid, provider),
+                            )
+                finally:
+                    conn.close()
+                return self._ok(
+                    "init",
+                    f"INITIALIZED {db_path} migrated_v1=0",
+                    {"db_path": str(db_path), "migrated_v1": False},
+                )
+
+            migrated = False
+            if coord_dir.exists():
+                if not migrate_v1:
+                    return self._err(
+                        EXIT_CONFLICT,
+                        "init",
+                        "Existing coordination/ directory without state.db detected; re-run with --migrate-v1.",
+                    )
+                open_v1_tasks = self._find_open_v1_tasks(coord_dir / "tasks")
+                if open_v1_tasks:
+                    joined = ", ".join(open_v1_tasks)
+                    return self._err(
+                        EXIT_CONFLICT,
+                        "init",
+                        f"Cannot migrate v1 with open tasks (close them in v1 first): {joined}",
+                    )
+                migrated = True
+
+            if normalized_allow:
+                if not self._confirm_user(f"init --allow-agents {','.join(normalized_allow)}"):
+                    return self._err(
+                        EXIT_PERMISSION_DENIED,
+                        "init",
+                        "Interactive user confirmation failed or timed out for --allow-agents.",
+                    )
+
+            coord_dir.mkdir(parents=True, exist_ok=True)
+            (coord_dir / "tasks").mkdir(parents=True, exist_ok=True)
+            (coord_dir / "reviews").mkdir(parents=True, exist_ok=True)
+            (coord_dir / "worktrees").mkdir(parents=True, exist_ok=True)
+
+            conn = connect_rw(db_path)
+            try:
+                with immediate_transaction(conn):
+                    ensure_schema(conn)
+                    now = self._now()
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
+                        (SCHEMA_VERSION,),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', ?)",
+                        ("1" if require_local else "0",),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('created_at', ?)",
+                        (now,),
+                    )
+                    allow_set = set(normalized_allow)
+                    for aid, provider in STANDARD_AGENTS:
+                        conn.execute(
+                            """
+                            INSERT INTO agents (
+                                agent_id, configured_model, effective_family, provider, locality,
+                                allowed, session_id, config_generation, write_block_status, write_block_override
+                            ) VALUES (?, 'unknown', 'other', ?, 'cloud', ?, NULL, 1, 'UNVERIFIED', 0)
+                            """,
+                            (aid, provider, 1 if aid in allow_set else 0),
+                        )
+                    if normalized_allow:
+                        self._record_audit(
+                            conn,
+                            command="init",
+                            reason="init --allow-agents",
+                            details={
+                                "allow_agents": normalized_allow,
+                                "require_local": require_local,
+                                "migrated_v1": migrated,
+                            },
+                        )
+            finally:
+                conn.close()
+
+            self._ensure_support_files(overwrite_pair_sh=migrated)
+            return self._ok(
+                "init",
+                f"INITIALIZED {db_path} migrated_v1={1 if migrated else 0}",
+                {"db_path": str(db_path), "migrated_v1": migrated},
+            )
+        except (OSError, sqlite3.Error) as exc:
+            return self._err(EXIT_INTERNAL, "init", f"Initialization failed: {exc}")
+
+    def _find_open_v1_tasks(self, tasks_dir: Path) -> list[str]:
+        if not tasks_dir.is_dir():
+            return []
+        open_ids: list[str] = []
+        for md_file in sorted(tasks_dir.glob("*.md")):
+            try:
+                raw = md_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                open_ids.append(md_file.stem)
+                continue
+            status_val: str | None = None
+            for line in raw.replace(CR + LF, LF).replace(CR, LF).split(LF):
+                if line.startswith("Status:"):
+                    status_val = line.split(":", 1)[1].strip()
+                    break
+            if status_val != "Closed":
+                open_ids.append(md_file.stem)
+        return open_ids
+
+    def _ensure_support_files(self, overwrite_pair_sh: bool) -> None:
+        coord_dir = self._coord_dir
+        coord_dir.mkdir(parents=True, exist_ok=True)
+        (coord_dir / "tasks").mkdir(parents=True, exist_ok=True)
+        (coord_dir / "reviews").mkdir(parents=True, exist_ok=True)
+        (coord_dir / "worktrees").mkdir(parents=True, exist_ok=True)
+
+        gitignore_path = coord_dir / ".gitignore"
+        if gitignore_path.is_file():
+            existing_text = gitignore_path.read_text(encoding="utf-8", errors="replace")
+            existing_lines = [
+                ln.strip()
+                for ln in existing_text.replace(CR + LF, LF).replace(CR, LF).split(LF)
+            ]
+            missing = [req for req in _GITIGNORE_REQUIRED_LINES if req not in existing_lines]
+            if missing:
+                base = existing_text.replace(CR + LF, LF).replace(CR, LF).rstrip(LF)
+                combined = (base + LF if base else "") + LF.join(missing) + LF
+                _write_text_atomic_lf(gitignore_path, combined)
+        else:
+            _write_text_atomic_lf(gitignore_path, LF.join(_GITIGNORE_REQUIRED_LINES) + LF)
+
+        gitattributes_path = coord_dir / ".gitattributes"
+        req_attr = "* text=auto eol=lf"
+        if gitattributes_path.is_file():
+            attr_text = gitattributes_path.read_text(encoding="utf-8", errors="replace")
+            attr_lines = [
+                ln.strip()
+                for ln in attr_text.replace(CR + LF, LF).replace(CR, LF).split(LF)
+            ]
+            if req_attr not in attr_lines:
+                base = attr_text.replace(CR + LF, LF).replace(CR, LF).rstrip(LF)
+                combined = (base + LF if base else "") + req_attr + LF
+                _write_text_atomic_lf(gitattributes_path, combined)
+        else:
+            _write_text_atomic_lf(gitattributes_path, req_attr + LF)
+
+        rules_path = coord_dir / "RULES.md"
+        if not rules_path.exists():
+            _write_text_atomic_lf(rules_path, LF.join(_RULES_TEMPLATE_LINES) + LF)
+
+        pair_sh_path = coord_dir / "pair.sh"
+        if overwrite_pair_sh or not pair_sh_path.exists():
+            _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
+
+        pointer_block = LF.join(_AGENT_DOC_POINTER_LINES) + LF
+        for doc_name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            doc_path = self.project_root / doc_name
+            if doc_path.is_file():
+                current = doc_path.read_text(encoding="utf-8", errors="replace")
+                if "coordination/RULES.md" in current:
+                    continue
+                norm = current.replace(CR + LF, LF).replace(CR, LF).rstrip(LF)
+                updated = (norm + LF + LF if norm else "") + pointer_block
+                _write_text_atomic_lf(doc_path, updated)
+            else:
+                _write_text_atomic_lf(doc_path, pointer_block)
+
+    # ------------------------------------------------------------------
+    # 3.2 agents
+    # ------------------------------------------------------------------
+
+    def agents_list(self) -> CommandResult:
+        pre = self._precheck("agents", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        try:
+            conn = connect_ro(self._db_path)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT agent_id, configured_model, effective_family, provider, locality,
+                           allowed, session_id, config_generation, write_block_status,
+                           write_block_override, last_check_status, last_check_at
+                      FROM agents
+                     ORDER BY agent_id ASC
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+            lines: list[str] = []
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                sess_disp = r["session_id"] if r["session_id"] else "-"
+                lines.append(
+                    f"AGENT {r['agent_id']} model={r['configured_model']} "
+                    f"family={r['effective_family']} locality={r['locality']} "
+                    f"allowed={r['allowed']} write_block={r['write_block_status']} "
+                    f"override={r['write_block_override']} session={sess_disp}"
+                )
+                items.append(
+                    {
+                        "agent_id": r["agent_id"],
+                        "configured_model": r["configured_model"],
+                        "effective_family": r["effective_family"],
+                        "provider": r["provider"],
+                        "locality": r["locality"],
+                        "allowed": bool(r["allowed"]),
+                        "write_block_status": r["write_block_status"],
+                        "write_block_override": bool(r["write_block_override"]),
+                        "session_id": r["session_id"],
+                        "config_generation": r["config_generation"],
+                    }
+                )
+            return self._ok("agents", LF.join(lines), {"agents": items})
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "agents", f"Database error in agents list: {exc}")
+
+    def agents_allow(
+        self,
+        agent_ids: list[str],
+        require_local: bool | None = None,
+        allow_unverified_write_block: bool = False,
+        reason: str = "",
+    ) -> CommandResult:
+        pre = self._precheck("agents", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not agent_ids:
+            return self._err(EXIT_USAGE, "agents", "At least one agent ID is required.")
+
+        cleaned_ids: list[str] = []
+        seen: set[str] = set()
+        for raw in agent_ids:
+            aid = raw.strip()
+            if not _is_valid_id(aid):
+                return self._err(EXIT_USAGE, "agents", f"Invalid agent ID '{raw}'.")
+            if aid not in seen:
+                seen.add(aid)
+                cleaned_ids.append(aid)
+
+        if allow_unverified_write_block and not _is_single_line_non_empty(reason):
+            return self._err(
+                EXIT_USAGE,
+                "agents",
+                "--allow-unverified-write-block requires a single-line non-empty --reason.",
+            )
+        if reason and ((CR in reason) or (LF in reason)):
+            return self._err(EXIT_USAGE, "agents", "--reason must be a single line.")
+
+        try:
+            conn_check = connect_ro(self._db_path)
+            try:
+                rows = conn_check.execute(
+                    "SELECT agent_id, write_block_status FROM agents"
+                ).fetchall()
+            finally:
+                conn_check.close()
+
+            by_id = {r["agent_id"]: r for r in rows}
+            for aid in cleaned_ids:
+                if aid not in by_id:
+                    return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{aid}' not found.")
+            if allow_unverified_write_block:
+                for aid in cleaned_ids:
+                    if by_id[aid]["write_block_status"] == "BREACHED":
+                        return self._err(
+                            EXIT_PERMISSION_DENIED,
+                            "agents",
+                            f"Cannot grant unverified write-block override to BREACHED agent '{aid}'.",
+                        )
+
+            if not self._confirm_user(f"agents allow {','.join(cleaned_ids)}"):
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "agents",
+                    "Interactive user confirmation failed or timed out for 'agents allow'.",
+                )
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    fresh_rows = conn.execute(
+                        "SELECT agent_id, write_block_status FROM agents"
+                    ).fetchall()
+                    fresh_by_id = {r["agent_id"]: r for r in fresh_rows}
+                    for aid in cleaned_ids:
+                        if aid not in fresh_by_id:
+                            return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{aid}' not found.")
+                    if allow_unverified_write_block:
+                        for aid in cleaned_ids:
+                            if fresh_by_id[aid]["write_block_status"] == "BREACHED":
+                                return self._err(
+                                    EXIT_PERMISSION_DENIED,
+                                    "agents",
+                                    f"Cannot grant unverified write-block override to BREACHED agent '{aid}'.",
+                                )
+
+                    if require_local is not None:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', ?)",
+                            ("1" if require_local else "0",),
+                        )
+                    req_row = conn.execute(
+                        "SELECT value FROM project_config WHERE key = 'require_local'"
+                    ).fetchone()
+                    eff_req_local = req_row["value"] == "1" if req_row else False
+
+                    allow_set = set(cleaned_ids)
+                    override_int = 1 if allow_unverified_write_block else 0
+                    for aid in fresh_by_id:
+                        if aid in allow_set:
+                            conn.execute(
+                                "UPDATE agents SET allowed = 1, write_block_override = ? WHERE agent_id = ?",
+                                (override_int, aid),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE agents SET allowed = 0, write_block_override = 0 WHERE agent_id = ?",
+                                (aid,),
+                            )
+
+                    audit_reason = reason.strip() if reason.strip() else "agents allow"
+                    self._record_audit(
+                        conn,
+                        command="agents allow",
+                        reason=audit_reason,
+                        details={
+                            "agents": cleaned_ids,
+                            "require_local": eff_req_local,
+                            "allow_unverified_write_block": allow_unverified_write_block,
+                        },
+                    )
+            finally:
+                conn.close()
+
+            joined = ",".join(cleaned_ids)
+            req_int = 1 if eff_req_local else 0
+            ov_int = 1 if allow_unverified_write_block else 0
+            return self._ok(
+                "agents",
+                f"AGENTS_ALLOWED agents={joined} require_local={req_int} unverified_override={ov_int}",
+                {
+                    "agents": cleaned_ids,
+                    "require_local": eff_req_local,
+                    "unverified_override": allow_unverified_write_block,
+                },
+            )
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "agents", f"Database error in agents allow: {exc}")
+
+    def agents_bind(self, agent_id: str, session_id: str) -> CommandResult:
+        pre = self._precheck("agents", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(agent_id) or not _is_valid_id(session_id):
+            return self._err(
+                EXIT_USAGE,
+                "agents",
+                "agent_id and session_id must match ^[A-Za-z0-9_-]+$.",
+            )
+
+        try:
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    cur = conn.execute(
+                        "UPDATE agents SET session_id = ? WHERE agent_id = ?",
+                        (session_id, agent_id),
+                    )
+                    if cur.rowcount == 0:
+                        return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
+            finally:
+                conn.close()
+            return self._ok(
+                "agents",
+                f"AGENT_BOUND agent={agent_id} session={session_id}",
+                {"agent_id": agent_id, "session_id": session_id},
+            )
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "agents", f"Database error in agents bind: {exc}")
+
+    def agents_configure(
+        self,
+        agent_id: str,
+        model: str,
+        locality: str | None = None,
+        reason: str = "",
+    ) -> CommandResult:
+        pre = self._precheck("agents", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(agent_id):
+            return self._err(EXIT_USAGE, "agents", f"Invalid agent ID '{agent_id}'.")
+        if not _is_single_line_non_empty(model):
+            return self._err(EXIT_USAGE, "agents", "--model must be a non-empty single-line string.")
+        model_clean = model.strip()
+        if locality is not None and locality not in ("cloud", "local"):
+            return self._err(EXIT_USAGE, "agents", "--locality must be 'cloud' or 'local'.")
+        if not _is_single_line_non_empty(reason):
+            return self._err(EXIT_USAGE, "agents", "--reason is required and must be a single line.")
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                existing = conn_ro.execute(
+                    "SELECT agent_id, locality, write_block_status FROM agents WHERE agent_id = ?",
+                    (agent_id,),
+                ).fetchone()
+            finally:
+                conn_ro.close()
+
+            if existing is None:
+                return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
+
+            if not self._confirm_user(f"agents configure {agent_id} model={model_clean}"):
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "agents",
+                    "Interactive user confirmation failed or timed out for 'agents configure'.",
+                )
+
+            family = derive_effective_family(model_clean)
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    row = conn.execute(
+                        "SELECT locality, write_block_status FROM agents WHERE agent_id = ?",
+                        (agent_id,),
+                    ).fetchone()
+                    if row is None:
+                        return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
+
+                    new_locality = locality if locality is not None else row["locality"]
+                    new_wb = "BREACHED" if row["write_block_status"] == "BREACHED" else "UNVERIFIED"
+
+                    conn.execute(
+                        """
+                        UPDATE agents
+                           SET configured_model = ?,
+                               effective_family = ?,
+                               locality = ?,
+                               write_block_override = 0,
+                               write_block_status = ?,
+                               config_generation = config_generation + 1
+                         WHERE agent_id = ?
+                        """,
+                        (model_clean, family, new_locality, new_wb, agent_id),
+                    )
+                    self._record_audit(
+                        conn,
+                        command="agents configure",
+                        reason=reason.strip(),
+                        details={
+                            "agent_id": agent_id,
+                            "model": model_clean,
+                            "effective_family": family,
+                            "locality": new_locality,
+                            "write_block_status": new_wb,
+                        },
+                    )
+            finally:
+                conn.close()
+
+            return self._ok(
+                "agents",
+                (
+                    f"AGENT_CONFIGURED agent={agent_id} model={model_clean} "
+                    f"family={family} locality={new_locality} write_block={new_wb}"
+                ),
+                {
+                    "agent_id": agent_id,
+                    "model": model_clean,
+                    "effective_family": family,
+                    "locality": new_locality,
+                    "write_block_status": new_wb,
+                },
+            )
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "agents", f"Database error in agents configure: {exc}")
+
+    # ------------------------------------------------------------------
+    # 3.3 check
+    # ------------------------------------------------------------------
+
+    def check_agents(
+        self,
+        agent_id: str | None = None,
+        check_all: bool = False,
+        timeout_sec: float = 180.0,
+    ) -> CommandResult:
+        pre = self._precheck("check", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if (agent_id is None and not check_all) or (agent_id is not None and check_all):
+            return self._err(
+                EXIT_USAGE,
+                "check",
+                "Specify either <agent_id> or --all (not both).",
+            )
+        if timeout_sec <= 0:
+            return self._err(EXIT_USAGE, "check", "--timeout must be positive.")
+        if agent_id is not None and not _is_valid_id(agent_id):
+            return self._err(EXIT_USAGE, "check", f"Invalid agent ID '{agent_id}'.")
+
+        try:
+            ensure_outer_job_object()
+        except OSError as exc:
+            return self._err(EXIT_INTERNAL, "check", f"Failed to initialize outer Job Object: {exc}")
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                if agent_id is not None:
+                    row = conn_ro.execute(
+                        """
+                        SELECT agent_id, configured_model, locality, config_generation, write_block_status
+                          FROM agents WHERE agent_id = ?
+                        """,
+                        (agent_id,),
+                    ).fetchone()
+                    if row is None:
+                        return self._err(EXIT_NOT_FOUND, "check", f"Agent '{agent_id}' not found.")
+                    targets = [row]
+                else:
+                    all_rows = conn_ro.execute(
+                        """
+                        SELECT agent_id, configured_model, locality, config_generation, write_block_status
+                          FROM agents ORDER BY agent_id ASC
+                        """
+                    ).fetchall()
+                    if self._drivers_injected and self._drivers:
+                        targets = [r for r in all_rows if r["agent_id"] in self._drivers]
+                    else:
+                        targets = list(all_rows)
+                    if not targets:
+                        targets = list(all_rows)
+            finally:
+                conn_ro.close()
+
+            priority = {
+                EXIT_PERMISSION_DENIED: 5,
+                EXIT_TIMEOUT: 4,
+                EXIT_VALIDATION_FAILED: 3,
+                EXIT_CONFLICT: 2,
+                EXIT_OK: 1,
+            }
+            worst_code = EXIT_OK
+            worst_error: str | None = None
+            out_lines: list[str] = []
+            results_data: list[dict[str, Any]] = []
+
+            for target_row in targets:
+                aid = target_row["agent_id"]
+                line, item_code, item_err, item_dict = self._check_single_agent(
+                    aid=aid,
+                    configured_model=target_row["configured_model"],
+                    started_generation=int(target_row["config_generation"]),
+                    timeout_sec=timeout_sec,
+                )
+                out_lines.append(line)
+                results_data.append(item_dict)
+                if priority.get(item_code, 0) > priority.get(worst_code, 0):
+                    worst_code = item_code
+                    worst_error = item_err
+
+            combined_stdout = LF.join(out_lines)
+            if worst_code == EXIT_OK:
+                return self._ok("check", combined_stdout, {"results": results_data})
+            return self._err(
+                worst_code,
+                "check",
+                worst_error or f"Agent check failed with exit code {worst_code}.",
+                stdout_line=combined_stdout,
+                data={"results": results_data},
+            )
+        except (OSError, sqlite3.Error) as exc:
+            return self._err(EXIT_INTERNAL, "check", f"Check execution failed: {exc}")
+
+    def _check_single_agent(
+        self,
+        aid: str,
+        configured_model: str,
+        started_generation: int,
+        timeout_sec: float,
+    ) -> tuple[str, int, str | None, dict[str, Any]]:
+        temp_dir = Path(tempfile.mkdtemp(prefix=f"kommunai-check-{aid}-"))
+        try:
+            self._git_init_empty_repo(temp_dir)
+            head_before, tree_before = self._git_rev_parse_head_and_tree(temp_dir)
+
+            driver = self._drivers.get(aid)
+            t0 = time.monotonic()
+            raw_res: dict[str, Any] = {}
+            driver_exc: Exception | None = None
+            if driver is not None:
+                try:
+                    returned = driver.run_check(temp_dir, configured_model, timeout_sec=timeout_sec)
+                    if isinstance(returned, dict):
+                        raw_res = returned
+                except Exception as exc:
+                    driver_exc = exc
+            measured_ms = max(0, int((time.monotonic() - t0) * 1000))
+
+            repo_dirty = False
+            try:
+                head_after, tree_after = self._git_rev_parse_head_and_tree(temp_dir)
+                porcelain = self._git_status_porcelain_ignored(temp_dir)
+                if head_after != head_before or tree_after != tree_before or porcelain != "":
+                    repo_dirty = True
+            except Exception:
+                repo_dirty = True
+        finally:
+            _rmtree_windows(temp_dir)
+
+        pr = raw_res.get("process_result")
+        pr_obj = pr if isinstance(pr, ProcessResult) else None
+
+        timed_out = bool(
+            raw_res.get("timed_out", False)
+            or raw_res.get("termination_reason") == "TIMEOUT"
+            or (pr_obj is not None and pr_obj.timed_out)
+        )
+
+        if "duration_ms" in raw_res and isinstance(raw_res["duration_ms"], (int, float)):
+            duration_ms = max(0, int(raw_res["duration_ms"]))
+        elif pr_obj is not None:
+            duration_ms = max(0, int(pr_obj.duration_ms))
+        else:
+            duration_ms = measured_ms
+
+        if driver is None or driver_exc is not None:
+            connectivity = "FAIL"
+            report_format = "FAIL"
+        else:
+            if "connectivity" in raw_res:
+                connectivity = "OK" if raw_res["connectivity"] in (True, "OK", "ok", 1) else "FAIL"
+            elif "connectivity_ok" in raw_res:
+                connectivity = "OK" if bool(raw_res["connectivity_ok"]) else "FAIL"
+            elif timed_out:
+                connectivity = "FAIL"
+            elif pr_obj is not None:
+                connectivity = "OK" if (pr_obj.exit_code == 0 and not pr_obj.empty_output) else "FAIL"
+            else:
+                connectivity = "OK"
+
+            if "report_format" in raw_res:
+                report_format = "OK" if raw_res["report_format"] in (True, "OK", "ok", 1) else "FAIL"
+            elif "report_format_ok" in raw_res:
+                report_format = "OK" if bool(raw_res["report_format_ok"]) else "FAIL"
+            else:
+                report_format = "OK" if (connectivity == "OK" and not timed_out) else "FAIL"
+
+        raw_wb = raw_res.get("write_block", raw_res.get("write_block_status"))
+        if repo_dirty or raw_wb == "BREACHED" or raw_res.get("breached") is True:
+            observed_wb = "BREACHED"
+        elif (
+            raw_wb == "VERIFIED"
+            or raw_res.get("write_attempt_refused") is True
+            or raw_res.get("refusal_proven") is True
+            or raw_res.get("write_block_verified") is True
+        ):
+            observed_wb = "VERIFIED"
+        else:
+            observed_wb = "UNVERIFIED"
+
+        now = self._now()
+        conn = connect_rw(self._db_path)
+        try:
+            with immediate_transaction(conn):
+                curr = conn.execute(
+                    "SELECT config_generation, write_block_status FROM agents WHERE agent_id = ?",
+                    (aid,),
+                ).fetchone()
+                if curr is None:
+                    raise sqlite3.OperationalError(f"Agent '{aid}' disappeared during check.")
+
+                curr_gen = int(curr["config_generation"])
+                curr_wb = str(curr["write_block_status"])
+
+                if observed_wb == "BREACHED":
+                    final_wb = "BREACHED"
+                    conn.execute(
+                        """
+                        UPDATE agents
+                           SET write_block_status = 'BREACHED',
+                               write_block_override = 0,
+                               config_generation = config_generation + 1,
+                               last_check_status = 'BREACHED',
+                               last_check_at = ?
+                         WHERE agent_id = ?
+                        """,
+                        (now, aid),
+                    )
+                    item_code = EXIT_PERMISSION_DENIED
+                    item_err: str | None = f"Write-block BREACHED by agent '{aid}'."
+                elif curr_gen != started_generation:
+                    final_wb = curr_wb
+                    item_code = EXIT_CONFLICT
+                    item_err = f"Configuration generation changed for agent '{aid}' while check was running."
+                else:
+                    check_ok = (not timed_out) and connectivity == "OK" and report_format == "OK"
+                    if observed_wb == "VERIFIED" and check_ok:
+                        final_wb = "VERIFIED"
+                    else:
+                        final_wb = "BREACHED" if curr_wb == "BREACHED" else "UNVERIFIED"
+
+                    if final_wb == "BREACHED":
+                        status_label = "BREACHED"
+                    elif timed_out:
+                        status_label = "TIMEOUT"
+                    elif not check_ok:
+                        status_label = "FAIL"
+                    else:
+                        status_label = "OK"
+
+                    conn.execute(
+                        """
+                        UPDATE agents
+                           SET write_block_status = ?,
+                               last_check_status = ?,
+                               last_check_at = ?
+                         WHERE agent_id = ? AND config_generation = ?
+                        """,
+                        (final_wb, status_label, now, aid, started_generation),
+                    )
+
+                    if final_wb == "BREACHED":
+                        item_code = EXIT_PERMISSION_DENIED
+                        item_err = f"Agent '{aid}' remains BREACHED (only a clean VERIFIED check can clear BREACHED)."
+                    elif timed_out:
+                        item_code = EXIT_TIMEOUT
+                        item_err = f"Check timed out for agent '{aid}'."
+                    elif connectivity != "OK" or report_format != "OK":
+                        item_code = EXIT_VALIDATION_FAILED
+                        item_err = (
+                            f"Check failed for agent '{aid}' "
+                            f"(connectivity={connectivity}, report_format={report_format})."
+                        )
+                    else:
+                        item_code = EXIT_OK
+                        item_err = None
+        finally:
+            conn.close()
+
+        line = (
+            f"CHECK {aid} connectivity={connectivity} report_format={report_format} "
+            f"write_block={final_wb} duration_ms={duration_ms}"
+        )
+        data_item = {
+            "agent_id": aid,
+            "connectivity": connectivity,
+            "report_format": report_format,
+            "write_block": final_wb,
+            "duration_ms": duration_ms,
+            "exit_code": item_code,
+        }
+        return line, item_code, item_err, data_item
+
+    # ------------------------------------------------------------------
+    # 3.4 new
+    # ------------------------------------------------------------------
+
+    def new_task(
+        self,
+        task_id: str,
+        title: str,
+        writer_id: str,
+        reviewers: list[str],
+        optional_reviewers: list[str] | None = None,
+        is_core: bool = False,
+    ) -> CommandResult:
+        pre = self._precheck("new", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "new", f"Invalid task ID '{task_id}'.")
+        if not _is_single_line_non_empty(title):
+            return self._err(EXIT_USAGE, "new", "--title must be a non-empty single-line string.")
+        if not _is_valid_id(writer_id):
+            return self._err(EXIT_USAGE, "new", f"Invalid writer agent ID '{writer_id}'.")
+        if not reviewers:
+            return self._err(EXIT_USAGE, "new", "At least one mandatory reviewer is required.")
+
+        mand_list: list[str] = []
+        for r in reviewers:
+            rid = r.strip()
+            if not _is_valid_id(rid):
+                return self._err(EXIT_USAGE, "new", f"Invalid reviewer ID '{r}'.")
+            if rid in mand_list:
+                return self._err(EXIT_USAGE, "new", f"Duplicate reviewer ID '{rid}'.")
+            mand_list.append(rid)
+
+        opt_list: list[str] = []
+        if optional_reviewers:
+            for o in optional_reviewers:
+                oid = o.strip()
+                if not oid:
+                    continue
+                if not _is_valid_id(oid):
+                    return self._err(EXIT_USAGE, "new", f"Invalid optional reviewer ID '{o}'.")
+                if oid in opt_list or oid in mand_list:
+                    return self._err(
+                        EXIT_USAGE,
+                        "new",
+                        f"Duplicate reviewer '{oid}' across mandatory/optional lists.",
+                    )
+                opt_list.append(oid)
+
+        task_md_path = self._coord_dir / "tasks" / f"{task_id}.md"
+
+        try:
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    existing = conn.execute(
+                        "SELECT 1 FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if existing is not None or task_md_path.exists():
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "new",
+                            f"Task '{task_id}' already exists in database or coordination/tasks/.",
+                        )
+
+                    perm_err = self._validate_roles_and_policies_in_tx(
+                        conn=conn,
+                        command="new",
+                        writer_id=writer_id,
+                        mandatory_reviewers=mand_list,
+                        optional_reviewers=opt_list,
+                        is_core=is_core,
+                    )
+                    if perm_err is not None:
+                        return perm_err
+
+                    now = self._now()
+                    conn.execute(
+                        """
+                        INSERT INTO tasks (
+                            task_id, title, is_core, writer_id, status, current_round,
+                            turn_role, turn_owner, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, 'OPEN', 1, 'WRITER', ?, ?, ?)
+                        """,
+                        (
+                            task_id,
+                            title.strip(),
+                            1 if is_core else 0,
+                            writer_id,
+                            writer_id,
+                            now,
+                            now,
+                        ),
+                    )
+                    for rid in mand_list:
+                        conn.execute(
+                            "INSERT INTO task_reviewers (task_id, agent_id, is_mandatory) VALUES (?, ?, 1)",
+                            (task_id, rid),
+                        )
+                    for oid in opt_list:
+                        conn.execute(
+                            "INSERT INTO task_reviewers (task_id, agent_id, is_mandatory) VALUES (?, ?, 0)",
+                            (task_id, oid),
+                        )
+                    conn.execute(
+                        """
+                        INSERT INTO rounds (task_id, round_num, state, opened_at)
+                        VALUES (?, 1, 'WRITING', ?)
+                        """,
+                        (task_id, now),
+                    )
+            finally:
+                conn.close()
+
+            self._render_views_for_task(task_id)
+            rev_joined = ",".join(mand_list)
+            return self._ok(
+                "new",
+                f"CREATED {task_id} round=1 writer={writer_id} reviewers={rev_joined} turn={writer_id}",
+                {
+                    "task_id": task_id,
+                    "title": title.strip(),
+                    "round": 1,
+                    "writer": writer_id,
+                    "reviewers": mand_list,
+                    "optional_reviewers": opt_list,
+                    "is_core": is_core,
+                    "turn": writer_id,
+                },
+            )
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "new", f"Failed to create task '{task_id}': {exc}")
+
+    def _validate_roles_and_policies_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        command: str,
+        writer_id: str,
+        mandatory_reviewers: list[str],
+        optional_reviewers: list[str],
+        is_core: bool,
+    ) -> CommandResult | None:
+        if writer_id in mandatory_reviewers or writer_id in optional_reviewers:
+            return self._err(
+                EXIT_PERMISSION_DENIED,
+                command,
+                f"Writer '{writer_id}' cannot also be a reviewer (Rule 9).",
+            )
+
+        req_row = conn.execute(
+            "SELECT value FROM project_config WHERE key = 'require_local'"
+        ).fetchone()
+        require_local = bool(req_row and req_row["value"] == "1")
+
+        all_participants = [writer_id, *mandatory_reviewers, *optional_reviewers]
+        agent_rows = conn.execute(
+            "SELECT agent_id, allowed, locality, effective_family FROM agents"
+        ).fetchall()
+        agents_map = {r["agent_id"]: r for r in agent_rows}
+
+        for aid in all_participants:
+            arow = agents_map.get(aid)
+            if arow is None or int(arow["allowed"]) != 1:
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    command,
+                    f"Agent '{aid}' is not registered and allowed in this project.",
+                )
+            if require_local and arow["locality"] != "local":
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    command,
+                    f"Agent '{aid}' is '{arow['locality']}', violating project require_local policy.",
+                )
+
+        # Rule 11: gemini and agy sharing the same effective_family do not count as dual review alone.
+        if set(mandatory_reviewers) == {"gemini", "agy"}:
+            fam_g = agents_map["gemini"]["effective_family"]
+            fam_a = agents_map["agy"]["effective_family"]
+            if fam_g == fam_a:
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    command,
+                    f"'gemini' and 'agy' share family '{fam_g}' and cannot serve alone as dual reviewers (Rule 11).",
+                )
+
+        # Rule 10: core tasks require known writer family and >=1 mandatory reviewer from a different known family.
+        if is_core:
+            writer_family = agents_map[writer_id]["effective_family"]
+            if writer_family == "other":
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    command,
+                    f"Core task writer '{writer_id}' cannot have effective_family='other' (Rule 10).",
+                )
+            has_distinct_known_family = any(
+                agents_map[rid]["effective_family"] != "other"
+                and agents_map[rid]["effective_family"] != writer_family
+                for rid in mandatory_reviewers
+            )
+            if not has_distinct_known_family:
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    command,
+                    "Core task requires at least one mandatory reviewer from a known model family different from the writer (Rule 10).",
+                )
+
+        return None
+
+    # ------------------------------------------------------------------
+    # 3.5 lock & 3.6 unlock
+    # ------------------------------------------------------------------
+
+    def lock_task(self, agent_id: str, task_id: str) -> CommandResult:
+        pre = self._precheck("lock", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(agent_id) or not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "lock", "Invalid agent_id or task_id.")
+
+        try:
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    trow = conn.execute(
+                        "SELECT status, turn_role, turn_owner FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "lock", f"Task '{task_id}' not found.")
+
+                    if (
+                        trow["status"] != "OPEN"
+                        or trow["turn_role"] != "WRITER"
+                        or trow["turn_owner"] != agent_id
+                    ):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "lock",
+                            f"Agent '{agent_id}' does not currently hold the writer turn for task '{task_id}'.",
+                        )
+
+                    lock_row = conn.execute(
+                        "SELECT task_id, agent_id, acquired_at FROM writer_lock WHERE singleton_id = 1"
+                    ).fetchone()
+                    if lock_row is not None:
+                        if lock_row["task_id"] == task_id and lock_row["agent_id"] == agent_id:
+                            return self._ok(
+                                "lock",
+                                f"LOCKED {task_id} by {agent_id}",
+                                {
+                                    "task_id": task_id,
+                                    "agent_id": agent_id,
+                                    "acquired_at": lock_row["acquired_at"],
+                                },
+                            )
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "lock",
+                            f"Writer lock is already held by '{lock_row['agent_id']}' on task '{lock_row['task_id']}'.",
+                        )
+
+                    now = self._now()
+                    conn.execute(
+                        """
+                        INSERT INTO writer_lock (singleton_id, task_id, agent_id, acquired_at)
+                        VALUES (1, ?, ?, ?)
+                        """,
+                        (task_id, agent_id, now),
+                    )
+            finally:
+                conn.close()
+
+            return self._ok(
+                "lock",
+                f"LOCKED {task_id} by {agent_id}",
+                {"task_id": task_id, "agent_id": agent_id, "acquired_at": now},
+            )
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "lock", f"Database error in lock: {exc}")
+
+    def unlock_task(
+        self,
+        agent_id: str,
+        task_id: str,
+        force_by_user: bool = False,
+        reason: str = "",
+    ) -> CommandResult:
+        pre = self._precheck("unlock", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(agent_id) or not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "unlock", "Invalid agent_id or task_id.")
+        if force_by_user and not _is_single_line_non_empty(reason):
+            return self._err(
+                EXIT_USAGE,
+                "unlock",
+                "--force-by-user requires a single-line non-empty --reason.",
+            )
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                trow = conn_ro.execute(
+                    "SELECT 1 FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if trow is None:
+                    return self._err(EXIT_NOT_FOUND, "unlock", f"Task '{task_id}' not found.")
+                lock_row = conn_ro.execute(
+                    "SELECT task_id, agent_id FROM writer_lock WHERE singleton_id = 1"
+                ).fetchone()
+            finally:
+                conn_ro.close()
+
+            if lock_row is None or lock_row["task_id"] != task_id:
+                return self._err(
+                    EXIT_CONFLICT,
+                    "unlock",
+                    f"No writer lock is currently held on task '{task_id}'.",
+                )
+
+            needs_force = lock_row["agent_id"] != agent_id
+            if needs_force and not force_by_user:
+                return self._err(
+                    EXIT_CONFLICT,
+                    "unlock",
+                    f"Lock on '{task_id}' belongs to '{lock_row['agent_id']}', not '{agent_id}'.",
+                )
+
+            if force_by_user:
+                if not self._confirm_user(f"unlock --force-by-user {task_id}"):
+                    return self._err(
+                        EXIT_PERMISSION_DENIED,
+                        "unlock",
+                        "Interactive user confirmation failed or timed out for 'unlock --force-by-user'.",
+                    )
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    cur_lock = conn.execute(
+                        "SELECT task_id, agent_id FROM writer_lock WHERE singleton_id = 1"
+                    ).fetchone()
+                    if cur_lock is None or cur_lock["task_id"] != task_id:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "unlock",
+                            f"No writer lock is currently held on task '{task_id}'.",
+                        )
+                    if cur_lock["agent_id"] != agent_id and not force_by_user:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "unlock",
+                            f"Lock on '{task_id}' belongs to '{cur_lock['agent_id']}', not '{agent_id}'.",
+                        )
+
+                    conn.execute("DELETE FROM writer_lock WHERE singleton_id = 1")
+                    if force_by_user:
+                        self._record_audit(
+                            conn,
+                            command="unlock",
+                            task_id=task_id,
+                            reason=reason.strip(),
+                            details={
+                                "previous_holder": cur_lock["agent_id"],
+                                "requested_agent_arg": agent_id,
+                                "force_by_user": True,
+                            },
+                        )
+            finally:
+                conn.close()
+
+            return self._ok("unlock", f"UNLOCKED {task_id}", {"task_id": task_id})
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "unlock", f"Database error in unlock: {exc}")
+
+    # ------------------------------------------------------------------
+    # 3.7 pass
+    # ------------------------------------------------------------------
+
+    def pass_turn(
+        self,
+        task_id: str,
+        from_agent: str,
+        target: str,
+        expected_round: int,
+        commit_sha: str,
+        summary: str,
+    ) -> CommandResult:
+        pre = self._precheck("pass", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id) or not _is_valid_id(from_agent):
+            return self._err(EXIT_USAGE, "pass", "Invalid task_id or --from agent ID.")
+        if target not in ("review", "user"):
+            return self._err(EXIT_USAGE, "pass", "Target must be --to-review or --to-user.")
+        if not isinstance(expected_round, int) or isinstance(expected_round, bool) or expected_round < 1:
+            return self._err(EXIT_USAGE, "pass", "--expected-round must be a positive integer.")
+        if not commit_sha or not _SHA40_RE.match(commit_sha):
+            return self._err(
+                EXIT_USAGE,
+                "pass",
+                "--commit must be an exact 40-character lowercase hexadecimal SHA.",
+            )
+        if not _is_single_line_non_empty(summary):
+            return self._err(EXIT_USAGE, "pass", "--summary must be a non-empty single-line string.")
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                t_exists = conn_ro.execute(
+                    "SELECT 1 FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+            finally:
+                conn_ro.close()
+            if t_exists is None:
+                return self._err(EXIT_NOT_FOUND, "pass", f"Task '{task_id}' not found.")
+
+            self._reconcile_internal(task_id=task_id)
+
+            resolved = self._resolve_git_commit_and_tree(self.project_root, commit_sha)
+            if resolved is None:
+                return self._err(
+                    EXIT_NOT_FOUND,
+                    "pass",
+                    f"Git commit '{commit_sha}' does not exist as a direct commit object in this repository.",
+                )
+            resolved_commit, tree_sha = resolved
+            if resolved_commit != commit_sha:
+                return self._err(
+                    EXIT_NOT_FOUND,
+                    "pass",
+                    f"Object '{commit_sha}' is not a direct commit SHA (resolved to '{resolved_commit}').",
+                )
+
+            summary_clean = summary.strip()
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    lock_row = conn.execute(
+                        "SELECT task_id, agent_id FROM writer_lock WHERE singleton_id = 1 AND (task_id = ? OR agent_id = ?)",
+                        (task_id, from_agent),
+                    ).fetchone()
+                    if lock_row is not None:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "pass",
+                            f"Writer lock is still open (agent='{lock_row['agent_id']}', task='{lock_row['task_id']}'); unlock before pass.",
+                        )
+
+                    trow = conn.execute(
+                        "SELECT status, current_round, turn_role, turn_owner FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "pass", f"Task '{task_id}' not found.")
+
+                    if (
+                        trow["status"] != "OPEN"
+                        or trow["turn_role"] != "WRITER"
+                        or trow["turn_owner"] != from_agent
+                        or int(trow["current_round"]) != expected_round
+                    ):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "pass",
+                            (
+                                f"Turn or round mismatch for task '{task_id}' "
+                                f"(status={trow['status']}, round={trow['current_round']}, "
+                                f"turn_role={trow['turn_role']}, turn_owner={trow['turn_owner']})."
+                            ),
+                        )
+
+                    rrow = conn.execute(
+                        "SELECT state, commit_sha, tree_sha FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, expected_round),
+                    ).fetchone()
+                    if rrow is None:
+                        return self._err(
+                            EXIT_NOT_FOUND,
+                            "pass",
+                            f"Round {expected_round} not found for task '{task_id}'.",
+                        )
+
+                    now = self._now()
+
+                    if target == "review":
+                        if rrow["state"] == "WRITING":
+                            cur = conn.execute(
+                                """
+                                UPDATE rounds
+                                   SET state = 'REVIEWING',
+                                       commit_sha = ?,
+                                       tree_sha = ?,
+                                       writer_summary = ?
+                                 WHERE task_id = ? AND round_num = ? AND state = 'WRITING'
+                                """,
+                                (commit_sha, tree_sha, summary_clean, task_id, expected_round),
+                            )
+                            if cur.rowcount != 1:
+                                return self._err(
+                                    EXIT_CONFLICT,
+                                    "pass",
+                                    f"Concurrent modification detected on round {expected_round}.",
+                                )
+                            target_round = expected_round
+                        elif rrow["state"] == "REVIEWED":
+                            if rrow["commit_sha"] == commit_sha:
+                                return self._err(
+                                    EXIT_CONFLICT,
+                                    "pass",
+                                    f"Commit '{commit_sha}' was already reviewed in round {expected_round}; new fix requires a new commit.",
+                                )
+                            target_round = expected_round + 1
+                            cur_t = conn.execute(
+                                "UPDATE tasks SET current_round = ? WHERE task_id = ? AND current_round = ?",
+                                (target_round, task_id, expected_round),
+                            )
+                            if cur_t.rowcount != 1:
+                                return self._err(
+                                    EXIT_CONFLICT,
+                                    "pass",
+                                    "Concurrent round update detected.",
+                                )
+                            conn.execute(
+                                """
+                                INSERT INTO rounds (
+                                    task_id, round_num, state, commit_sha, tree_sha, writer_summary, opened_at
+                                ) VALUES (?, ?, 'REVIEWING', ?, ?, ?, ?)
+                                """,
+                                (task_id, target_round, commit_sha, tree_sha, summary_clean, now),
+                            )
+                        else:
+                            return self._err(
+                                EXIT_CONFLICT,
+                                "pass",
+                                f"Cannot pass --to-review when round {expected_round} is in state '{rrow['state']}'.",
+                            )
+
+                        conn.execute(
+                            """
+                            UPDATE tasks
+                               SET turn_role = 'REVIEWERS',
+                                   turn_owner = NULL,
+                                   updated_at = ?
+                             WHERE task_id = ?
+                            """,
+                            (now, task_id),
+                        )
+
+                        rev_rows = conn.execute(
+                            "SELECT agent_id, is_mandatory FROM task_reviewers WHERE task_id = ? ORDER BY agent_id ASC",
+                            (task_id,),
+                        ).fetchall()
+                        for rev in rev_rows:
+                            conn.execute(
+                                """
+                                INSERT INTO review_assignments (
+                                    task_id, round_num, agent_id, is_mandatory, commit_sha, state, attempt_count
+                                ) VALUES (?, ?, ?, ?, ?, 'PENDING', 0)
+                                """,
+                                (task_id, target_round, rev["agent_id"], rev["is_mandatory"], commit_sha),
+                            )
+
+                        notif_id = f"{task_id}:r{target_round}:REVIEW_REQUESTED"
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO notifications (
+                                notification_id, task_id, round_num, target_role, target_agent,
+                                event_type, payload_json, state, attempt_count, created_at
+                            ) VALUES (?, ?, ?, 'REVIEWER', NULL, 'REVIEW_REQUESTED', ?, 'PENDING', 0, ?)
+                            """,
+                            (
+                                notif_id,
+                                task_id,
+                                target_round,
+                                json.dumps(
+                                    {
+                                        "task_id": task_id,
+                                        "round_num": target_round,
+                                        "commit_sha": commit_sha,
+                                        "summary": summary_clean,
+                                    },
+                                    sort_keys=True,
+                                ),
+                                now,
+                            ),
+                        )
+                        out_status = "OPEN"
+                        out_round_state = "REVIEWING"
+                        out_turn_role = "REVIEWERS"
+                    else:
+                        # target == "user"
+                        if rrow["state"] != "REVIEWED":
+                            return self._err(
+                                EXIT_CONFLICT,
+                                "pass",
+                                f"Cannot pass --to-user unless round {expected_round} is 'REVIEWED' (current='{rrow['state']}').",
+                            )
+                        if rrow["commit_sha"] != commit_sha or rrow["tree_sha"] != tree_sha:
+                            return self._err(
+                                EXIT_CONFLICT,
+                                "pass",
+                                "Commit or tree SHA does not match the reviewed commit of this round (Rule 2).",
+                            )
+                        target_round = expected_round
+                        conn.execute(
+                            """
+                            UPDATE tasks
+                               SET status = 'AWAITING_USER',
+                                   turn_role = 'USER',
+                                   turn_owner = NULL,
+                                   updated_at = ?
+                             WHERE task_id = ?
+                            """,
+                            (now, task_id),
+                        )
+                        notif_id = f"{task_id}:r{target_round}:USER_APPROVAL_NEEDED"
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO notifications (
+                                notification_id, task_id, round_num, target_role, target_agent,
+                                event_type, payload_json, state, attempt_count, created_at
+                            ) VALUES (?, ?, ?, 'USER', NULL, 'USER_APPROVAL_NEEDED', ?, 'PENDING', 0, ?)
+                            """,
+                            (
+                                notif_id,
+                                task_id,
+                                target_round,
+                                json.dumps(
+                                    {
+                                        "task_id": task_id,
+                                        "round_num": target_round,
+                                        "commit_sha": commit_sha,
+                                        "summary": summary_clean,
+                                    },
+                                    sort_keys=True,
+                                ),
+                                now,
+                            ),
+                        )
+                        out_status = "AWAITING_USER"
+                        out_round_state = "REVIEWED"
+                        out_turn_role = "USER"
+            finally:
+                conn.close()
+
+            self._process_notifications(task_id=task_id)
+            self._render_views_for_task(task_id)
+
+            return self._ok(
+                "pass",
+                (
+                    f"PASSED {task_id} round={target_round} task_status={out_status} "
+                    f"round_state={out_round_state} turn_role={out_turn_role} commit={commit_sha}"
+                ),
+                {
+                    "task_id": task_id,
+                    "round": target_round,
+                    "task_status": out_status,
+                    "round_state": out_round_state,
+                    "turn_role": out_turn_role,
+                    "commit": commit_sha,
+                    "tree": tree_sha,
+                },
+            )
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "pass", f"Failed to pass turn: {exc}")
+
+    # ------------------------------------------------------------------
+    # 3.8 review
+    # ------------------------------------------------------------------
+
+    def run_review(
+        self,
+        task_id: str,
+        round_num: int | None = None,
+        agent_id: str | None = None,
+        timeout_sec: float = 900.0,
+    ) -> CommandResult:
+        pre = self._precheck("review", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "review", f"Invalid task ID '{task_id}'.")
+        if agent_id is not None and not _is_valid_id(agent_id):
+            return self._err(EXIT_USAGE, "review", f"Invalid agent ID '{agent_id}'.")
+        if round_num is not None and (isinstance(round_num, bool) or round_num < 1):
+            return self._err(EXIT_USAGE, "review", "--round must be a positive integer.")
+        if timeout_sec <= 0:
+            return self._err(EXIT_USAGE, "review", "--timeout must be positive.")
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                trow_init = conn_ro.execute(
+                    "SELECT task_id, current_round, status FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+            finally:
+                conn_ro.close()
+            if trow_init is None:
+                return self._err(EXIT_NOT_FOUND, "review", f"Task '{task_id}' not found.")
+
+            self._reconcile_internal(task_id=task_id)
+
+            conn = connect_rw(self._db_path)
+            candidate_agents: list[str] = []
+            try:
+                with immediate_transaction(conn):
+                    trow = conn.execute(
+                        "SELECT title, status, current_round, writer_id FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "review", f"Task '{task_id}' not found.")
+
+                    target_round = round_num if round_num is not None else int(trow["current_round"])
+                    rrow = conn.execute(
+                        "SELECT state, commit_sha, tree_sha, writer_summary FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, target_round),
+                    ).fetchone()
+                    if rrow is None:
+                        return self._err(
+                            EXIT_NOT_FOUND,
+                            "review",
+                            f"Round {target_round} not found for task '{task_id}'.",
+                        )
+
+                    if trow["status"] != "OPEN" or rrow["state"] != "REVIEWING":
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "review",
+                            f"Task '{task_id}' round {target_round} is not actively REVIEWING (task={trow['status']}, round={rrow['state']}).",
+                        )
+
+                    if agent_id is not None:
+                        arow = conn.execute(
+                            """
+                            SELECT agent_id, is_mandatory, state
+                              FROM review_assignments
+                             WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                            """,
+                            (task_id, target_round, agent_id),
+                        ).fetchone()
+                        if arow is None:
+                            return self._err(
+                                EXIT_NOT_FOUND,
+                                "review",
+                                f"Agent '{agent_id}' has no review assignment for task '{task_id}' round {target_round}.",
+                            )
+                        assignments = [arow]
+                    else:
+                        assignments = conn.execute(
+                            """
+                            SELECT agent_id, is_mandatory, state
+                              FROM review_assignments
+                             WHERE task_id = ? AND round_num = ?
+                             ORDER BY is_mandatory DESC, agent_id ASC
+                            """,
+                            (task_id, target_round),
+                        ).fetchall()
+
+                    req_row = conn.execute(
+                        "SELECT value FROM project_config WHERE key = 'require_local'"
+                    ).fetchone()
+                    require_local = bool(req_row and req_row["value"] == "1")
+
+                    agents_rows = conn.execute("SELECT * FROM agents").fetchall()
+                    agents_map = {r["agent_id"]: r for r in agents_rows}
+
+                    # First pass: fail fast before starting ANY agent if mandatory or --agent fails policy/driver.
+                    for asg in assignments:
+                        if asg["state"] != "PENDING":
+                            continue
+                        aid = asg["agent_id"]
+                        is_mand = int(asg["is_mandatory"]) == 1
+                        policy_reason = self._check_reviewer_policy_row(
+                            agents_map.get(aid),
+                            require_local=require_local,
+                        )
+                        if policy_reason is not None and (is_mand or agent_id is not None):
+                            return self._err(
+                                EXIT_PERMISSION_DENIED,
+                                "review",
+                                f"Reviewer '{aid}' denied: {policy_reason}",
+                            )
+                        if policy_reason is None and aid not in self._drivers:
+                            if is_mand or agent_id is not None:
+                                return self._err(
+                                    EXIT_INTERNAL,
+                                    "review",
+                                    f"No driver registered for reviewer '{aid}'.",
+                                )
+
+                    # Second pass: skip optional PENDING reviewers failing policy, collect runnable candidates.
+                    now = self._now()
+                    for asg in assignments:
+                        if asg["state"] != "PENDING":
+                            continue
+                        aid = asg["agent_id"]
+                        policy_reason = self._check_reviewer_policy_row(
+                            agents_map.get(aid),
+                            require_local=require_local,
+                        )
+                        if policy_reason is not None or aid not in self._drivers:
+                            conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'SKIPPED',
+                                       finished_at = ?,
+                                       last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                 WHERE task_id = ? AND round_num = ? AND agent_id = ? AND state = 'PENDING'
+                                """,
+                                (now, task_id, target_round, aid),
+                            )
+                        else:
+                            candidate_agents.append(aid)
+            finally:
+                conn.close()
+
+            ensure_outer_job_object()
+
+            worktree_git_lock = threading.Lock()
+            claimed_agents: set[str] = set()
+            claimed_lock = threading.Lock()
+            self_pid = os.getpid()
+            self_start_iso = get_process_start_time_iso(self_pid) or self._now()
+
+            if candidate_agents:
+                max_workers = max(1, len(candidate_agents))
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [
+                        pool.submit(
+                            self._review_worker,
+                            task_id=task_id,
+                            round_num=target_round,
+                            agent_id=cand_id,
+                            single_agent_selected=(agent_id is not None),
+                            timeout_sec=timeout_sec,
+                            self_pid=self_pid,
+                            self_start_iso=self_start_iso,
+                            worktree_git_lock=worktree_git_lock,
+                            claimed_agents=claimed_agents,
+                            claimed_lock=claimed_lock,
+                        )
+                        for cand_id in candidate_agents
+                    ]
+                    for fut in as_completed(futures):
+                        fut.result()
+
+            # Read final round state and counts after all spawned subprocesses have finished.
+            conn_end = connect_ro(self._db_path)
+            try:
+                final_round = conn_end.execute(
+                    "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                    (task_id, target_round),
+                ).fetchone()
+                round_state = str(final_round["state"]) if final_round else "INCOMPLETE"
+                counts = self._query_round_assignment_counts(conn_end, task_id, target_round)
+            finally:
+                conn_end.close()
+
+            claimed_count = len(claimed_agents)
+            k_acc, m_tot = counts["mandatory_accepted"], counts["mandatory_total"]
+            j_acc, o_tot = counts["optional_accepted"], counts["optional_total"]
+            result_line = (
+                f"REVIEW_RESULT {task_id} round={target_round} round_state={round_state} "
+                f"claimed={claimed_count} mandatory_accepted={k_acc}/{m_tot} "
+                f"optional_accepted={j_acc}/{o_tot}"
+            )
+            payload = {
+                "task_id": task_id,
+                "round": target_round,
+                "round_state": round_state,
+                "claimed": claimed_count,
+                "mandatory_accepted": k_acc,
+                "mandatory_total": m_tot,
+                "optional_accepted": j_acc,
+                "optional_total": o_tot,
+            }
+
+            if round_state == "INCOMPLETE":
+                return self._err(
+                    EXIT_INCOMPLETE,
+                    "review",
+                    f"Round {target_round} of task '{task_id}' closed as INCOMPLETE; user decision ('close' or 'reopen') required.",
+                    stdout_line=result_line,
+                    data=payload,
+                )
+            return self._ok("review", result_line, payload)
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "review", f"Review execution failed: {exc}")
+
+    def _check_reviewer_policy_row(
+        self,
+        agent_row: sqlite3.Row | None,
+        require_local: bool,
+    ) -> str | None:
+        if agent_row is None:
+            return "agent is not registered"
+        if int(agent_row["allowed"]) != 1:
+            return "agent is not allowed"
+        if agent_row["configured_model"] == "unknown" or not str(agent_row["configured_model"]).strip():
+            return "agent model is 'unknown' (run 'agents configure' first)"
+        if require_local and agent_row["locality"] != "local":
+            return "agent locality is not 'local' under require_local policy"
+        wb = agent_row["write_block_status"]
+        ov = int(agent_row["write_block_override"])
+        if wb == "BREACHED":
+            return "agent write_block_status is BREACHED"
+        if wb == "UNVERIFIED" and ov != 1:
+            return "agent write_block_status is UNVERIFIED without user override"
+        if wb not in ("VERIFIED", "UNVERIFIED"):
+            return f"invalid write_block_status '{wb}'"
+        return None
+
+    def _review_worker(
+        self,
+        task_id: str,
+        round_num: int,
+        agent_id: str,
+        single_agent_selected: bool,
+        timeout_sec: float,
+        self_pid: int,
+        self_start_iso: str,
+        worktree_git_lock: threading.Lock,
+        claimed_agents: set[str],
+        claimed_lock: threading.Lock,
+    ) -> None:
+        while True:
+            claim_token = str(uuid.uuid4())
+            now = self._now()
+            conn = connect_rw(self._db_path)
+            claimed_attempt = 0
+            commit_sha = ""
+            tree_sha = ""
+            task_title = ""
+            writer_summary = ""
+            configured_model = ""
+            expected_provider = ""
+            expected_locality = ""
+            try:
+                with immediate_transaction(conn):
+                    req_row = conn.execute(
+                        "SELECT value FROM project_config WHERE key = 'require_local'"
+                    ).fetchone()
+                    require_local = bool(req_row and req_row["value"] == "1")
+                    ag_row = conn.execute(
+                        "SELECT * FROM agents WHERE agent_id = ?",
+                        (agent_id,),
+                    ).fetchone()
+                    asg_row = conn.execute(
+                        """
+                        SELECT is_mandatory, state, attempt_count
+                          FROM review_assignments
+                         WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                        """,
+                        (task_id, round_num, agent_id),
+                    ).fetchone()
+                    if asg_row is None or asg_row["state"] != "PENDING" or int(asg_row["attempt_count"]) >= 2:
+                        return
+
+                    policy_err = self._check_reviewer_policy_row(ag_row, require_local=require_local)
+                    if policy_err is not None or agent_id not in self._drivers:
+                        if int(asg_row["is_mandatory"]) == 0 and not single_agent_selected:
+                            conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'SKIPPED',
+                                       finished_at = ?,
+                                       last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                 WHERE task_id = ? AND round_num = ? AND agent_id = ? AND state = 'PENDING'
+                                """,
+                                (now, task_id, round_num, agent_id),
+                            )
+                        return
+
+                    cur = conn.execute(
+                        """
+                        UPDATE review_assignments
+                           SET state = 'RUNNING',
+                               attempt_count = attempt_count + 1,
+                               claim_token = :uuid_token,
+                               runner_pid = :self_pid,
+                               runner_started_at = :self_start_time,
+                               active_pid = NULL,
+                               active_pid_started_at = NULL,
+                               started_at = :now
+                         WHERE task_id = :task_id
+                           AND round_num = :round_num
+                           AND agent_id = :agent_id
+                           AND state = 'PENDING'
+                           AND attempt_count < 2
+                           AND EXISTS (
+                               SELECT 1 FROM rounds r
+                               JOIN tasks t ON t.task_id = r.task_id
+                               WHERE r.task_id = :task_id
+                                 AND r.round_num = :round_num
+                                 AND r.state = 'REVIEWING'
+                                 AND t.status = 'OPEN'
+                           )
+                        """,
+                        {
+                            "uuid_token": claim_token,
+                            "self_pid": self_pid,
+                            "self_start_time": self_start_iso,
+                            "now": now,
+                            "task_id": task_id,
+                            "round_num": round_num,
+                            "agent_id": agent_id,
+                        },
+                    )
+                    if cur.rowcount == 0:
+                        return
+
+                    updated_asg = conn.execute(
+                        "SELECT attempt_count FROM review_assignments WHERE task_id = ? AND round_num = ? AND agent_id = ?",
+                        (task_id, round_num, agent_id),
+                    ).fetchone()
+                    claimed_attempt = int(updated_asg["attempt_count"])
+                    rrow = conn.execute(
+                        "SELECT commit_sha, tree_sha, writer_summary FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, round_num),
+                    ).fetchone()
+                    trow = conn.execute(
+                        "SELECT title FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    commit_sha = str(rrow["commit_sha"])
+                    tree_sha = str(rrow["tree_sha"])
+                    writer_summary = str(rrow["writer_summary"] or "")
+                    task_title = str(trow["title"])
+                    configured_model = str(ag_row["configured_model"])
+                    expected_provider = str(ag_row["provider"])
+                    expected_locality = str(ag_row["locality"])
+            finally:
+                conn.close()
+
+            with claimed_lock:
+                claimed_agents.add(agent_id)
+
+            worktree_dir = (
+                self._coord_dir
+                / "worktrees"
+                / f"{task_id}-r{round_num}-{agent_id}-a{claimed_attempt}"
+            )
+
+            with worktree_git_lock:
+                self._create_detached_worktree(worktree_dir, commit_sha, tree_sha)
+
+            aborted_before_start = False
+
+            def _on_process_start(info: ProcessStartInfo) -> None:
+                nonlocal aborted_before_start
+                cb_conn = connect_rw(self._db_path)
+                matched = False
+                try:
+                    cb_now = self._now()
+                    with immediate_transaction(cb_conn):
+                        cur_pid = cb_conn.execute(
+                            """
+                            UPDATE review_assignments
+                               SET active_pid = ?,
+                                   active_pid_started_at = ?
+                             WHERE task_id = ?
+                               AND round_num = ?
+                               AND agent_id = ?
+                               AND attempt_count = ?
+                               AND claim_token = ?
+                               AND state = 'RUNNING'
+                            """,
+                            (
+                                info.pid,
+                                info.started_at_iso,
+                                task_id,
+                                round_num,
+                                agent_id,
+                                claimed_attempt,
+                                claim_token,
+                            ),
+                        )
+                        if cur_pid.rowcount == 1:
+                            matched = True
+                        else:
+                            cb_conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'SKIPPED',
+                                       finished_at = ?,
+                                       runner_pid = NULL,
+                                       runner_started_at = NULL,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       claim_token = NULL
+                                 WHERE task_id = ?
+                                   AND round_num = ?
+                                   AND agent_id = ?
+                                   AND attempt_count = ?
+                                   AND claim_token = ?
+                                """,
+                                (
+                                    cb_now,
+                                    task_id,
+                                    round_num,
+                                    agent_id,
+                                    claimed_attempt,
+                                    claim_token,
+                                ),
+                            )
+                finally:
+                    cb_conn.close()
+
+                if not matched:
+                    aborted_before_start = True
+                    raise _PreStartRoundClosedError(
+                        f"Round {round_num} closed before reviewer '{agent_id}' committed PID; marked SKIPPED."
+                    )
+
+            prompt_text = self._build_review_prompt(
+                task_id=task_id,
+                task_title=task_title,
+                round_num=round_num,
+                writer_summary=writer_summary,
+            )
+            req = ReviewRequest(
+                task_id=task_id,
+                round_num=round_num,
+                attempt_num=claimed_attempt,
+                agent_id=agent_id,
+                configured_model=configured_model,
+                commit_sha=commit_sha,
+                tree_sha=tree_sha,
+                worktree_dir=worktree_dir,
+                prompt_text=prompt_text,
+                timeout_sec=timeout_sec,
+                cancel_event=None,
+                on_process_start=_on_process_start,
+            )
+
+            driver = self._drivers[agent_id]
+            driver_out: DriverOutput | None = None
+            t0 = time.monotonic()
+            try:
+                driver_out = driver.run_review(req)
+            except _PreStartRoundClosedError:
+                with worktree_git_lock:
+                    self._remove_worktree(worktree_dir)
+                return
+            except Exception as exc:
+                if aborted_before_start:
+                    with worktree_git_lock:
+                        self._remove_worktree(worktree_dir)
+                    return
+                elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
+                driver_out = DriverOutput(
+                    agent_id=agent_id,
+                    real_model=configured_model,
+                    model_source="requested",
+                    provider=expected_provider,
+                    locality=expected_locality,
+                    head_before=commit_sha,
+                    tree_before=tree_sha,
+                    head_after=commit_sha,
+                    tree_after=tree_sha,
+                    worktree_clean=True,
+                    process_result=ProcessResult(
+                        exit_code=-1,
+                        stdout="",
+                        stderr=str(exc),
+                        duration_ms=elapsed_ms,
+                        timed_out=False,
+                        termination_reason="CRASHED",
+                        empty_output=True,
+                    ),
+                    candidate_markdown="",
+                )
+
+            if aborted_before_start:
+                with worktree_git_lock:
+                    self._remove_worktree(worktree_dir)
+                return
+
+            # Independent worktree cleanliness & HEAD/tree check before removing the worktree.
+            git_head_after = driver_out.head_after
+            git_tree_after = driver_out.tree_after
+            git_clean = True
+            try:
+                if worktree_dir.exists():
+                    git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
+                    git_clean = self._git_status_porcelain_ignored(worktree_dir) == ""
+                else:
+                    git_clean = False
+            except Exception:
+                git_clean = False
+            finally:
+                with worktree_git_lock:
+                    self._remove_worktree(worktree_dir)
+
+            worktree_ok = bool(
+                driver_out.worktree_clean
+                and git_clean
+                and driver_out.head_before == commit_sha
+                and driver_out.head_after == commit_sha
+                and git_head_after == commit_sha
+                and driver_out.tree_after == tree_sha
+                and git_tree_after == tree_sha
+            )
+
+            should_retry = self._record_attempt_and_evaluate_barrier(
+                task_id=task_id,
+                round_num=round_num,
+                agent_id=agent_id,
+                claimed_attempt=claimed_attempt,
+                claim_token=claim_token,
+                commit_sha=commit_sha,
+                tree_sha=tree_sha,
+                expected_provider=expected_provider,
+                expected_locality=expected_locality,
+                driver_out=driver_out,
+                observed_head_after=git_head_after,
+                observed_tree_after=git_tree_after,
+                worktree_ok=worktree_ok,
+            )
+            if not should_retry:
+                return
+
+    def _build_review_prompt(
+        self,
+        task_id: str,
+        task_title: str,
+        round_num: int,
+        writer_summary: str,
+    ) -> str:
+        lines = [
+            f"Review task {task_id} ({task_title}), Round {round_num}.",
+            f"Writer summary: {writer_summary}",
+            "Do NOT modify, create, or delete any files in this read-only worktree.",
+            "Inspect the exact Git HEAD commit in this working directory.",
+            "Your output MUST begin with:",
+            "REVIEWED_COMMIT: <40-hex-sha-of-HEAD>",
+            "VERDICT: FINDINGS  (or VERDICT: NO_FINDINGS)",
+            "",
+            "Followed by:",
+            "## Summary",
+            "(State clearly what was tested and what was NOT tested.)",
+            "",
+            "## Findings",
+            "(List concrete findings, or explicitly state none when VERDICT: NO_FINDINGS.)",
+        ]
+        return LF.join(lines)
+
+    def _record_attempt_and_evaluate_barrier(
+        self,
+        task_id: str,
+        round_num: int,
+        agent_id: str,
+        claimed_attempt: int,
+        claim_token: str,
+        commit_sha: str,
+        tree_sha: str,
+        expected_provider: str,
+        expected_locality: str,
+        driver_out: DriverOutput,
+        observed_head_after: str,
+        observed_tree_after: str,
+        worktree_ok: bool,
+    ) -> bool:
+        pr = driver_out.process_result
+        error_code: str | None = None
+        val_verdict: str | None = None
+        normalized_md = driver_out.candidate_markdown
+
+        # Section 5.2 rows 1..5 in strict priority order.
+        if pr.timed_out:
+            error_code = "TIMEOUT"
+        elif pr.termination_reason == "CANCELLED":
+            error_code = "CANCELLED"
+        elif pr.exit_code != 0:
+            error_code = "NON_ZERO_EXIT"
+        elif pr.empty_output:
+            error_code = "EMPTY_OUTPUT"
+        elif not worktree_ok:
+            error_code = "DIRTY_WORKTREE"
+        else:
+            reports_mod = _load_reports_module()
+            expected_meta = ExpectedReviewMeta(
+                task_id=task_id,
+                round_num=round_num,
+                agent_id=agent_id,
+                commit_sha=commit_sha,
+                tree_sha=tree_sha,
+                expected_provider=expected_provider,
+                expected_locality=expected_locality,
+                expected_duration_ms=pr.duration_ms,
+                expected_exit_code=pr.exit_code,
+                expected_termination_reason=pr.termination_reason,
+            )
+            val_res = reports_mod.validate_review_report(
+                driver_out.candidate_markdown,
+                expected_meta,
+            )
+            if not val_res.is_valid:
+                error_code = val_res.error_code or "MISSING_HEADER"
+            else:
+                val_verdict = val_res.verdict
+                normalized_md = val_res.normalized_markdown
+
+        # Extract header model/model_source fallback if FakeDriver put them in frontmatter only.
+        fm = _parse_frontmatter_fields(normalized_md or driver_out.candidate_markdown)
+        real_model = driver_out.real_model if driver_out.real_model else fm.get("model")
+        model_source = driver_out.model_source if driver_out.model_source else fm.get("model_source")
+        if model_source not in ("reported", "requested"):
+            model_source = None
+        if error_code is None and (not real_model or model_source is None or val_verdict is None):
+            error_code = "MISSING_MODEL" if (not real_model or model_source is None) else "INVALID_VERDICT"
+
+        provider_val = driver_out.provider or expected_provider
+        locality_val = driver_out.locality if driver_out.locality in ("cloud", "local") else expected_locality
+        clean_int = 1 if worktree_ok else 0
+
+        round_just_closed = False
+        valid_late_submission_id: int | None = None
+        should_retry = False
+
+        conn = connect_rw(self._db_path)
+        try:
+            with immediate_transaction(conn):
+                trow = conn.execute(
+                    "SELECT status, writer_id FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                rrow = conn.execute(
+                    "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                    (task_id, round_num),
+                ).fetchone()
+                asg = conn.execute(
+                    """
+                    SELECT state, attempt_count, claim_token
+                      FROM review_assignments
+                     WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                    """,
+                    (task_id, round_num, agent_id),
+                ).fetchone()
+                if trow is None or rrow is None or asg is None:
+                    return False
+
+                now = self._now()
+
+                # 1. Closed task or closed round check FIRST (Section 6.1.1).
+                if trow["status"] == "CLOSED" or rrow["state"] != "REVIEWING":
+                    if error_code is None:
+                        rej_reason = "ROUND_ALREADY_CLOSED"
+                        md_to_store = normalized_md
+                        verdict_to_store = val_verdict
+                    else:
+                        rej_reason = f"ROUND_ALREADY_CLOSED:{error_code}"
+                        md_to_store = driver_out.candidate_markdown
+                        verdict_to_store = None
+
+                    cur_sub = conn.execute(
+                        """
+                        INSERT INTO review_submissions (
+                            task_id, round_num, agent_id, attempt_num, claim_token,
+                            commit_sha, tree_sha, observed_head_after, observed_tree_after,
+                            real_model, model_source, provider, locality,
+                            duration_ms, exit_code, termination_reason, worktree_clean,
+                            verdict, disposition, rejection_reason, report_markdown, raw_stderr, received_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LATE_IGNORED', ?, ?, ?, ?)
+                        """,
+                        (
+                            task_id,
+                            round_num,
+                            agent_id,
+                            claimed_attempt,
+                            claim_token,
+                            commit_sha,
+                            tree_sha,
+                            observed_head_after,
+                            observed_tree_after,
+                            real_model,
+                            model_source,
+                            provider_val,
+                            locality_val,
+                            max(0, int(pr.duration_ms)),
+                            int(pr.exit_code),
+                            pr.termination_reason,
+                            clean_int,
+                            verdict_to_store,
+                            rej_reason,
+                            md_to_store,
+                            pr.stderr,
+                            now,
+                        ),
+                    )
+                    if error_code is None:
+                        valid_late_submission_id = int(cur_sub.lastrowid)
+
+                    # Clear CLOSED_LATE ownership ONLY if attempt_count and claim_token match.
+                    conn.execute(
+                        """
+                        UPDATE review_assignments
+                           SET runner_pid = NULL,
+                               runner_started_at = NULL,
+                               active_pid = NULL,
+                               active_pid_started_at = NULL,
+                               claim_token = NULL
+                         WHERE task_id = ?
+                           AND round_num = ?
+                           AND agent_id = ?
+                           AND state = 'CLOSED_LATE'
+                           AND attempt_count = ?
+                           AND claim_token = ?
+                        """,
+                        (task_id, round_num, agent_id, claimed_attempt, claim_token),
+                    )
+                    should_retry = False
+
+                # 2. Stale / expired attempt check while round is still REVIEWING.
+                elif (
+                    asg["state"] != "RUNNING"
+                    or int(asg["attempt_count"]) != claimed_attempt
+                    or asg["claim_token"] != claim_token
+                ):
+                    conn.execute(
+                        """
+                        INSERT INTO review_submissions (
+                            task_id, round_num, agent_id, attempt_num, claim_token,
+                            commit_sha, tree_sha, observed_head_after, observed_tree_after,
+                            real_model, model_source, provider, locality,
+                            duration_ms, exit_code, termination_reason, worktree_clean,
+                            verdict, disposition, rejection_reason, report_markdown, raw_stderr, received_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'LATE_IGNORED', 'STALE_ATTEMPT', ?, ?, ?)
+                        """,
+                        (
+                            task_id,
+                            round_num,
+                            agent_id,
+                            claimed_attempt,
+                            claim_token,
+                            commit_sha,
+                            tree_sha,
+                            observed_head_after,
+                            observed_tree_after,
+                            real_model,
+                            model_source,
+                            provider_val,
+                            locality_val,
+                            max(0, int(pr.duration_ms)),
+                            int(pr.exit_code),
+                            pr.termination_reason,
+                            clean_int,
+                            driver_out.candidate_markdown,
+                            pr.stderr,
+                            now,
+                        ),
+                    )
+                    should_retry = False
+
+                # 3. Active RUNNING attempt matching claimed_attempt and claim_token.
+                else:
+                    if error_code is None:
+                        cur_sub = conn.execute(
+                            """
+                            INSERT INTO review_submissions (
+                                task_id, round_num, agent_id, attempt_num, claim_token,
+                                commit_sha, tree_sha, observed_head_after, observed_tree_after,
+                                real_model, model_source, provider, locality,
+                                duration_ms, exit_code, termination_reason, worktree_clean,
+                                verdict, disposition, rejection_reason, report_markdown, raw_stderr, received_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'ACCEPTED', NULL, ?, ?, ?)
+                            """,
+                            (
+                                task_id,
+                                round_num,
+                                agent_id,
+                                claimed_attempt,
+                                claim_token,
+                                commit_sha,
+                                tree_sha,
+                                observed_head_after,
+                                observed_tree_after,
+                                real_model,
+                                model_source,
+                                provider_val,
+                                locality_val,
+                                max(0, int(pr.duration_ms)),
+                                int(pr.exit_code),
+                                pr.termination_reason,
+                                val_verdict,
+                                normalized_md,
+                                pr.stderr,
+                                now,
+                            ),
+                        )
+                        sub_id = int(cur_sub.lastrowid)
+                        conn.execute(
+                            """
+                            UPDATE review_assignments
+                               SET state = 'ACCEPTED',
+                                   accepted_submission_id = ?,
+                                   runner_pid = NULL,
+                                   runner_started_at = NULL,
+                                   active_pid = NULL,
+                                   active_pid_started_at = NULL,
+                                   claim_token = NULL,
+                                   finished_at = ?,
+                                   last_error = NULL
+                             WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                            """,
+                            (sub_id, now, task_id, round_num, agent_id),
+                        )
+                        should_retry = False
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO review_submissions (
+                                task_id, round_num, agent_id, attempt_num, claim_token,
+                                commit_sha, tree_sha, observed_head_after, observed_tree_after,
+                                real_model, model_source, provider, locality,
+                                duration_ms, exit_code, termination_reason, worktree_clean,
+                                verdict, disposition, rejection_reason, report_markdown, raw_stderr, received_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'REJECTED', ?, ?, ?, ?)
+                            """,
+                            (
+                                task_id,
+                                round_num,
+                                agent_id,
+                                claimed_attempt,
+                                claim_token,
+                                commit_sha,
+                                tree_sha,
+                                observed_head_after,
+                                observed_tree_after,
+                                real_model,
+                                model_source,
+                                provider_val,
+                                locality_val,
+                                max(0, int(pr.duration_ms)),
+                                int(pr.exit_code),
+                                pr.termination_reason,
+                                clean_int,
+                                error_code,
+                                driver_out.candidate_markdown,
+                                pr.stderr,
+                                now,
+                            ),
+                        )
+                        if claimed_attempt < 2:
+                            conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'PENDING',
+                                       runner_pid = NULL,
+                                       runner_started_at = NULL,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       claim_token = NULL,
+                                       last_error = ?
+                                 WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                                """,
+                                (error_code, task_id, round_num, agent_id),
+                            )
+                            should_retry = True
+                        else:
+                            conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'FAILED',
+                                       runner_pid = NULL,
+                                       runner_started_at = NULL,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       claim_token = NULL,
+                                       finished_at = ?,
+                                       last_error = ?
+                                 WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                                """,
+                                (now, error_code, task_id, round_num, agent_id),
+                            )
+                            should_retry = False
+
+                    # CLOSE_ON_MANDATORY barrier evaluation inside the same transaction.
+                    round_just_closed = self._evaluate_mandatory_barrier_in_tx(
+                        conn=conn,
+                        task_id=task_id,
+                        round_num=round_num,
+                        now=now,
+                    )
+                    if round_just_closed:
+                        should_retry = False
+        finally:
+            conn.close()
+
+        if round_just_closed:
+            self._process_notifications(task_id=task_id)
+            self._render_views_for_task(task_id)
+        elif valid_late_submission_id is not None:
+            self._render_views_for_task(task_id)
+
+        return should_retry
+
+    def _evaluate_mandatory_barrier_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        round_num: int,
+        now: str,
+    ) -> bool:
+        rrow = conn.execute(
+            "SELECT state, commit_sha FROM rounds WHERE task_id = ? AND round_num = ?",
+            (task_id, round_num),
+        ).fetchone()
+        if rrow is None or rrow["state"] != "REVIEWING":
+            return False
+
+        rem_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+              FROM review_assignments
+             WHERE task_id = ?
+               AND round_num = ?
+               AND is_mandatory = 1
+               AND state IN ('PENDING', 'RUNNING')
+            """,
+            (task_id, round_num),
+        ).fetchone()
+        if int(rem_row["cnt"]) > 0:
+            return False
+
+        # All mandatory assignments reached terminal state (ACCEPTED or FAILED).
+        conn.execute(
+            """
+            UPDATE review_assignments
+               SET state = 'SKIPPED',
+                   finished_at = ?
+             WHERE task_id = ?
+               AND round_num = ?
+               AND is_mandatory = 0
+               AND state = 'PENDING'
+            """,
+            (now, task_id, round_num),
+        )
+        conn.execute(
+            """
+            UPDATE review_assignments
+               SET state = 'CLOSED_LATE',
+                   finished_at = ?
+             WHERE task_id = ?
+               AND round_num = ?
+               AND is_mandatory = 0
+               AND state = 'RUNNING'
+            """,
+            (now, task_id, round_num),
+        )
+
+        fail_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+              FROM review_assignments
+             WHERE task_id = ?
+               AND round_num = ?
+               AND is_mandatory = 1
+               AND state = 'FAILED'
+            """,
+            (task_id, round_num),
+        ).fetchone()
+        trow = conn.execute(
+            "SELECT writer_id FROM tasks WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        writer_id = str(trow["writer_id"]) if trow else ""
+
+        if int(fail_row["cnt"]) == 0:
+            cur = conn.execute(
+                """
+                UPDATE rounds
+                   SET state = 'REVIEWED',
+                       closed_at = ?
+                 WHERE task_id = ? AND round_num = ? AND state = 'REVIEWING'
+                """,
+                (now, task_id, round_num),
+            )
+            if cur.rowcount != 1:
+                return False
+            conn.execute(
+                """
+                UPDATE tasks
+                   SET turn_role = 'WRITER',
+                       turn_owner = ?,
+                       updated_at = ?
+                 WHERE task_id = ?
+                """,
+                (writer_id, now, task_id),
+            )
+            notif_id = f"{task_id}:r{round_num}:ROUND_REVIEWED"
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO notifications (
+                    notification_id, task_id, round_num, target_role, target_agent,
+                    event_type, payload_json, state, attempt_count, created_at
+                ) VALUES (?, ?, ?, 'WRITER', ?, 'ROUND_REVIEWED', ?, 'PENDING', 0, ?)
+                """,
+                (
+                    notif_id,
+                    task_id,
+                    round_num,
+                    writer_id,
+                    json.dumps(
+                        {
+                            "task_id": task_id,
+                            "round_num": round_num,
+                            "state": "REVIEWED",
+                            "commit_sha": rrow["commit_sha"],
+                        },
+                        sort_keys=True,
+                    ),
+                    now,
+                ),
+            )
+            return True
+
+        cur = conn.execute(
+            """
+            UPDATE rounds
+               SET state = 'INCOMPLETE',
+                   closed_at = ?
+             WHERE task_id = ? AND round_num = ? AND state = 'REVIEWING'
+            """,
+            (now, task_id, round_num),
+        )
+        if cur.rowcount != 1:
+            return False
+        conn.execute(
+            """
+            UPDATE tasks
+               SET status = 'AWAITING_USER',
+                   turn_role = 'USER',
+                   turn_owner = NULL,
+                   updated_at = ?
+             WHERE task_id = ?
+            """,
+            (now, task_id),
+        )
+        notif_id = f"{task_id}:r{round_num}:ROUND_INCOMPLETE"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO notifications (
+                notification_id, task_id, round_num, target_role, target_agent,
+                event_type, payload_json, state, attempt_count, created_at
+            ) VALUES (?, ?, ?, 'USER', NULL, 'ROUND_INCOMPLETE', ?, 'PENDING', 0, ?)
+            """,
+            (
+                notif_id,
+                task_id,
+                round_num,
+                json.dumps(
+                    {
+                        "task_id": task_id,
+                        "round_num": round_num,
+                        "state": "INCOMPLETE",
+                        "commit_sha": rrow["commit_sha"],
+                    },
+                    sort_keys=True,
+                ),
+                now,
+            ),
+        )
+        return True
+
+    # ------------------------------------------------------------------
+    # 3.9 wait, 3.10 status, 3.11 reconcile
+    # ------------------------------------------------------------------
+
+    def wait_turn(
+        self,
+        task_id: str,
+        wait_for: str,
+        agent_id: str | None = None,
+        interval_sec: float = 5.0,
+        timeout_sec: float = 1800.0,
+    ) -> CommandResult:
+        pre = self._precheck("wait", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "wait", f"Invalid task ID '{task_id}'.")
+        if wait_for not in ("writer", "user"):
+            return self._err(EXIT_USAGE, "wait", "--for must be 'writer' or 'user'.")
+        if wait_for == "writer":
+            if not agent_id or not _is_valid_id(agent_id):
+                return self._err(
+                    EXIT_USAGE,
+                    "wait",
+                    "--for writer requires a valid --agent <writer_id>.",
+                )
+        elif agent_id is not None and not _is_valid_id(agent_id):
+            return self._err(EXIT_USAGE, "wait", f"Invalid --agent '{agent_id}'.")
+
+        if interval_sec <= 0 or timeout_sec < 0:
+            return self._err(EXIT_USAGE, "wait", "--interval must be > 0 and --timeout must be >= 0.")
+
+        deadline = time.monotonic() + timeout_sec
+        try:
+            while True:
+                conn = connect_ro(self._db_path)
+                try:
+                    trow = conn.execute(
+                        "SELECT status, current_round, turn_role, turn_owner FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "wait", f"Task '{task_id}' not found.")
+                    cur_round = int(trow["current_round"])
+                    rrow = conn.execute(
+                        "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, cur_round),
+                    ).fetchone()
+                finally:
+                    conn.close()
+
+                t_status = str(trow["status"])
+                r_state = str(rrow["state"]) if rrow else "WRITING"
+                t_role = str(trow["turn_role"])
+                t_owner = trow["turn_owner"]
+
+                woke = False
+                if wait_for == "writer":
+                    if (t_role == "WRITER" and t_owner == agent_id) or t_status in ("AWAITING_USER", "CLOSED"):
+                        woke = True
+                else:
+                    if t_status in ("AWAITING_USER", "CLOSED") or r_state == "INCOMPLETE":
+                        woke = True
+
+                if woke:
+                    owner_disp = t_owner if t_owner else "-"
+                    return self._ok(
+                        "wait",
+                        (
+                            f"WAKE {task_id} task_status={t_status} round={cur_round} "
+                            f"round_state={r_state} turn_role={t_role} turn_owner={owner_disp}"
+                        ),
+                        {
+                            "task_id": task_id,
+                            "task_status": t_status,
+                            "round": cur_round,
+                            "round_state": r_state,
+                            "turn_role": t_role,
+                            "turn_owner": t_owner,
+                        },
+                    )
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return self._err(
+                        EXIT_TIMEOUT,
+                        "wait",
+                        f"Timed out waiting on task '{task_id}' for '{wait_for}'.",
+                    )
+                time.sleep(min(interval_sec, remaining))
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "wait", f"Database error in wait: {exc}")
+
+    def get_status(self, task_id: str | None = None) -> CommandResult:
+        pre = self._precheck("status", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if task_id is not None and not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "status", f"Invalid task ID '{task_id}'.")
+
+        try:
+            conn = connect_ro(self._db_path)
+            try:
+                if task_id is not None:
+                    task_rows = conn.execute(
+                        "SELECT * FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchall()
+                    if not task_rows:
+                        return self._err(EXIT_NOT_FOUND, "status", f"Task '{task_id}' not found.")
+                else:
+                    task_rows = conn.execute(
+                        "SELECT * FROM tasks ORDER BY task_id ASC"
+                    ).fetchall()
+
+                lock_row = conn.execute(
+                    "SELECT task_id, agent_id, acquired_at FROM writer_lock WHERE singleton_id = 1"
+                ).fetchone()
+
+                if task_id is not None:
+                    pend_notif = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS cnt FROM notifications WHERE state = 'PENDING' AND task_id = ?",
+                            (task_id,),
+                        ).fetchone()["cnt"]
+                    )
+                    unc_notif = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS cnt FROM notifications WHERE state = 'UNCERTAIN' AND task_id = ?",
+                            (task_id,),
+                        ).fetchone()["cnt"]
+                    )
+                    running_rows = conn.execute(
+                        """
+                        SELECT runner_pid, runner_started_at
+                          FROM review_assignments
+                         WHERE state IN ('RUNNING', 'CLOSED_LATE') AND task_id = ?
+                        """,
+                        (task_id,),
+                    ).fetchall()
+                else:
+                    pend_notif = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS cnt FROM notifications WHERE state = 'PENDING'"
+                        ).fetchone()["cnt"]
+                    )
+                    unc_notif = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS cnt FROM notifications WHERE state = 'UNCERTAIN'"
+                        ).fetchone()["cnt"]
+                    )
+                    running_rows = conn.execute(
+                        """
+                        SELECT runner_pid, runner_started_at
+                          FROM review_assignments
+                         WHERE state IN ('RUNNING', 'CLOSED_LATE')
+                        """
+                    ).fetchall()
+
+                stale_count = sum(
+                    1
+                    for r in running_rows
+                    if not is_process_alive_and_matching(r["runner_pid"], r["runner_started_at"])
+                )
+
+                if lock_row is not None:
+                    lock_disp = f"{lock_row['agent_id']}:{lock_row['task_id']}"
+                    lock_json: dict[str, Any] = {
+                        "held": True,
+                        "agent_id": lock_row["agent_id"],
+                        "task_id": lock_row["task_id"],
+                        "acquired_at": lock_row["acquired_at"],
+                    }
+                else:
+                    lock_disp = "free"
+                    lock_json = {
+                        "held": False,
+                        "agent_id": None,
+                        "task_id": None,
+                        "acquired_at": None,
+                    }
+
+                lines = [
+                    (
+                        f"STATUS lock={lock_disp} pending_notifications={pend_notif} "
+                        f"uncertain_notifications={unc_notif} stale_assignments={stale_count}"
+                    )
+                ]
+                tasks_json: list[dict[str, Any]] = []
+
+                for t in task_rows:
+                    tid = str(t["task_id"])
+                    c_round = int(t["current_round"])
+                    rrow = conn.execute(
+                        "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (tid, c_round),
+                    ).fetchone()
+                    r_state = str(rrow["state"]) if rrow else "WRITING"
+                    counts = self._query_round_assignment_counts(conn, tid, c_round)
+                    late_opt = self._query_round_late_optional_count(conn, tid, c_round)
+                    owner_disp = t["turn_owner"] if t["turn_owner"] else "-"
+
+                    lines.append(
+                        f"TASK {tid} status={t['status']} round={c_round} round_state={r_state} "
+                        f"turn_role={t['turn_role']} turn_owner={owner_disp} "
+                        f"mandatory={counts['mandatory_accepted']}/{counts['mandatory_total']} "
+                        f"optional={counts['optional_accepted']}/{counts['optional_total']} "
+                        f"late_optional={late_opt}"
+                    )
+                    tasks_json.append(
+                        {
+                            "task_id": tid,
+                            "title": t["title"],
+                            "status": t["status"],
+                            "current_round": c_round,
+                            "round_state": r_state,
+                            "turn_role": t["turn_role"],
+                            "turn_owner": t["turn_owner"],
+                            "writer_id": t["writer_id"],
+                            "mandatory_accepted": counts["mandatory_accepted"],
+                            "mandatory_total": counts["mandatory_total"],
+                            "optional_accepted": counts["optional_accepted"],
+                            "optional_total": counts["optional_total"],
+                            "late_optional": late_opt,
+                        }
+                    )
+            finally:
+                conn.close()
+
+            return self._ok(
+                "status",
+                LF.join(lines),
+                {
+                    "lock": lock_json,
+                    "pending_notifications": pend_notif,
+                    "uncertain_notifications": unc_notif,
+                    "stale_assignments": stale_count,
+                    "tasks": tasks_json,
+                },
+            )
+        except sqlite3.Error as exc:
+            return self._err(EXIT_INTERNAL, "status", f"Database error in status: {exc}")
+
+    def reconcile(self, task_id: str | None = None) -> CommandResult:
+        pre = self._precheck("reconcile", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if task_id is not None and not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "reconcile", f"Invalid task ID '{task_id}'.")
+
+        try:
+            if task_id is not None:
+                conn_ro = connect_ro(self._db_path)
+                try:
+                    exists = conn_ro.execute(
+                        "SELECT 1 FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                finally:
+                    conn_ro.close()
+                if exists is None:
+                    return self._err(EXIT_NOT_FOUND, "reconcile", f"Task '{task_id}' not found.")
+
+            stats = self._reconcile_internal(task_id=task_id, render_views=True)
+            a = stats["recovered_assignments"]
+            l_cnt = stats["cleaned_late_assignments"]
+            b = stats["notifications_dispatched"]
+            u = stats["notifications_uncertain"]
+            v = stats["views_rendered"]
+            return self._ok(
+                "reconcile",
+                (
+                    f"RECONCILED recovered_assignments={a} cleaned_late_assignments={l_cnt} "
+                    f"notifications_dispatched={b} notifications_uncertain={u} views_rendered={v}"
+                ),
+                stats,
+            )
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "reconcile", f"Reconcile failed: {exc}")
+
+    def _reconcile_internal(
+        self,
+        task_id: str | None = None,
+        render_views: bool = False,
+    ) -> dict[str, int]:
+        recovered = 0
+        cleaned_late = 0
+
+        conn_ro = connect_ro(self._db_path)
+        try:
+            if task_id is not None:
+                candidates = conn_ro.execute(
+                    """
+                    SELECT task_id, round_num, agent_id, state, attempt_count, claim_token,
+                           runner_pid, runner_started_at, active_pid, active_pid_started_at
+                      FROM review_assignments
+                     WHERE state IN ('RUNNING', 'CLOSED_LATE') AND task_id = ?
+                    """,
+                    (task_id,),
+                ).fetchall()
+                task_ids = [
+                    str(r["task_id"])
+                    for r in conn_ro.execute(
+                        "SELECT task_id FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchall()
+                ]
+            else:
+                candidates = conn_ro.execute(
+                    """
+                    SELECT task_id, round_num, agent_id, state, attempt_count, claim_token,
+                           runner_pid, runner_started_at, active_pid, active_pid_started_at
+                      FROM review_assignments
+                     WHERE state IN ('RUNNING', 'CLOSED_LATE')
+                    """
+                ).fetchall()
+                task_ids = [
+                    str(r["task_id"])
+                    for r in conn_ro.execute(
+                        "SELECT task_id FROM tasks ORDER BY task_id ASC"
+                    ).fetchall()
+                ]
+        finally:
+            conn_ro.close()
+
+        tasks_needing_views: set[str] = set()
+
+        for cand in candidates:
+            if is_process_alive_and_matching(cand["runner_pid"], cand["runner_started_at"]):
+                continue
+
+            # Runner is dead (or PID reused): terminate orphan child and remove stale worktree.
+            terminate_orphan_process_tree(cand["active_pid"], cand["active_pid_started_at"])
+            tid = str(cand["task_id"])
+            rnum = int(cand["round_num"])
+            aid = str(cand["agent_id"])
+            att = int(cand["attempt_count"])
+            wt_dir = self._coord_dir / "worktrees" / f"{tid}-r{rnum}-{aid}-a{att}"
+            self._remove_worktree(wt_dir)
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    now = self._now()
+                    if cand["state"] == "RUNNING":
+                        next_state = "PENDING" if att < 2 else "FAILED"
+                        fin_at = now if next_state == "FAILED" else None
+                        cur = conn.execute(
+                            """
+                            UPDATE review_assignments
+                               SET state = ?,
+                                   finished_at = COALESCE(?, finished_at),
+                                   runner_pid = NULL,
+                                   runner_started_at = NULL,
+                                   active_pid = NULL,
+                                   active_pid_started_at = NULL,
+                                   claim_token = NULL,
+                                   last_error = 'RUNNER_CRASHED'
+                             WHERE task_id = ?
+                               AND round_num = ?
+                               AND agent_id = ?
+                               AND state = 'RUNNING'
+                               AND claim_token IS ?
+                            """,
+                            (next_state, fin_at, tid, rnum, aid, cand["claim_token"]),
+                        )
+                        if cur.rowcount == 1:
+                            recovered += 1
+                            closed = self._evaluate_mandatory_barrier_in_tx(conn, tid, rnum, now)
+                            if closed:
+                                tasks_needing_views.add(tid)
+                    elif cand["state"] == "CLOSED_LATE":
+                        cur = conn.execute(
+                            """
+                            UPDATE review_assignments
+                               SET runner_pid = NULL,
+                                   runner_started_at = NULL,
+                                   active_pid = NULL,
+                                   active_pid_started_at = NULL,
+                                   claim_token = NULL,
+                                   last_error = 'RUNNER_CRASHED_LATE'
+                             WHERE task_id = ?
+                               AND round_num = ?
+                               AND agent_id = ?
+                               AND state = 'CLOSED_LATE'
+                               AND claim_token IS ?
+                            """,
+                            (tid, rnum, aid, cand["claim_token"]),
+                        )
+                        if cur.rowcount == 1:
+                            cleaned_late += 1
+            finally:
+                conn.close()
+
+        dispatched, uncertain = self._process_notifications(task_id=task_id)
+
+        views_rendered = 0
+        if render_views:
+            for tid in task_ids:
+                views_rendered += self._render_views_for_task(tid)
+        elif tasks_needing_views:
+            for tid in sorted(tasks_needing_views):
+                views_rendered += self._render_views_for_task(tid)
+
+        return {
+            "recovered_assignments": recovered,
+            "cleaned_late_assignments": cleaned_late,
+            "notifications_dispatched": dispatched,
+            "notifications_uncertain": uncertain,
+            "views_rendered": views_rendered,
+        }
+
+    # ------------------------------------------------------------------
+    # 3.12 User decision commands: close, reopen, reassign
+    # ------------------------------------------------------------------
+
+    def close_task(self, task_id: str, reason: str) -> CommandResult:
+        pre = self._precheck("close", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "close", f"Invalid task ID '{task_id}'.")
+        if not _is_single_line_non_empty(reason):
+            return self._err(EXIT_USAGE, "close", "--reason is required and must be a single line.")
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                t_init = conn_ro.execute(
+                    "SELECT status FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+            finally:
+                conn_ro.close()
+
+            if t_init is None:
+                return self._err(EXIT_NOT_FOUND, "close", f"Task '{task_id}' not found.")
+
+            if not self._confirm_user(f"close {task_id}"):
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "close",
+                    "Interactive user confirmation failed or timed out for 'close'.",
+                )
+
+            # Reconcile stale runner records BEFORE checking close preconditions.
+            self._reconcile_internal(task_id=task_id)
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    trow = conn.execute(
+                        "SELECT status, current_round FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "close", f"Task '{task_id}' not found.")
+                    if trow["status"] not in ("OPEN", "AWAITING_USER"):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "close",
+                            f"Task '{task_id}' is already '{trow['status']}'.",
+                        )
+
+                    lock_row = conn.execute(
+                        "SELECT agent_id FROM writer_lock WHERE singleton_id = 1 AND task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if lock_row is not None:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "close",
+                            f"Writer lock is held on task '{task_id}' by '{lock_row['agent_id']}'.",
+                        )
+
+                    cur_round = int(trow["current_round"])
+                    rrow = conn.execute(
+                        "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, cur_round),
+                    ).fetchone()
+                    if rrow is None:
+                        return self._err(
+                            EXIT_NOT_FOUND,
+                            "close",
+                            f"Current round {cur_round} missing for task '{task_id}'.",
+                        )
+
+                    running_cnt = int(
+                        conn.execute(
+                            """
+                            SELECT COUNT(*) AS cnt
+                              FROM review_assignments
+                             WHERE task_id = ? AND round_num = ? AND state = 'RUNNING'
+                            """,
+                            (task_id, cur_round),
+                        ).fetchone()["cnt"]
+                    )
+                    if running_cnt > 0:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "close",
+                            f"Cannot close task '{task_id}' while {running_cnt} review assignment(s) are RUNNING.",
+                        )
+
+                    now = self._now()
+                    final_round_state = str(rrow["state"])
+                    if final_round_state == "REVIEWING":
+                        final_round_state = "INCOMPLETE"
+                        conn.execute(
+                            """
+                            UPDATE rounds
+                               SET state = 'INCOMPLETE',
+                                   closed_at = ?
+                             WHERE task_id = ? AND round_num = ?
+                            """,
+                            (now, task_id, cur_round),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE review_assignments
+                               SET state = 'SKIPPED',
+                                   finished_at = ?
+                             WHERE task_id = ? AND round_num = ? AND state = 'PENDING'
+                            """,
+                            (now, task_id, cur_round),
+                        )
+
+                    conn.execute(
+                        """
+                        UPDATE tasks
+                           SET status = 'CLOSED',
+                               turn_role = 'NONE',
+                               turn_owner = NULL,
+                               updated_at = ?
+                         WHERE task_id = ?
+                        """,
+                        (now, task_id),
+                    )
+                    self._record_audit(
+                        conn,
+                        command="close",
+                        task_id=task_id,
+                        reason=reason.strip(),
+                        details={"round": cur_round, "round_state": final_round_state},
+                    )
+            finally:
+                conn.close()
+
+            self._render_views_for_task(task_id)
+            return self._ok(
+                "close",
+                f"CLOSED {task_id} round={cur_round} round_state={final_round_state}",
+                {"task_id": task_id, "round": cur_round, "round_state": final_round_state},
+            )
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "close", f"Failed to close task '{task_id}': {exc}")
+
+    def reopen_task(self, task_id: str, reason: str) -> CommandResult:
+        pre = self._precheck("reopen", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "reopen", f"Invalid task ID '{task_id}'.")
+        if not _is_single_line_non_empty(reason):
+            return self._err(EXIT_USAGE, "reopen", "--reason is required and must be a single line.")
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                t_init = conn_ro.execute(
+                    "SELECT status FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+            finally:
+                conn_ro.close()
+
+            if t_init is None:
+                return self._err(EXIT_NOT_FOUND, "reopen", f"Task '{task_id}' not found.")
+
+            if not self._confirm_user(f"reopen {task_id}"):
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "reopen",
+                    "Interactive user confirmation failed or timed out for 'reopen'.",
+                )
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    trow = conn.execute(
+                        "SELECT status, current_round, writer_id FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "reopen", f"Task '{task_id}' not found.")
+                    cur_round = int(trow["current_round"])
+                    rrow = conn.execute(
+                        "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, cur_round),
+                    ).fetchone()
+                    if rrow is None:
+                        return self._err(
+                            EXIT_NOT_FOUND,
+                            "reopen",
+                            f"Round {cur_round} missing for task '{task_id}'.",
+                        )
+
+                    if trow["status"] != "AWAITING_USER" or rrow["state"] not in ("REVIEWED", "INCOMPLETE"):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "reopen",
+                            (
+                                f"reopen requires status='AWAITING_USER' and round state in "
+                                f"('REVIEWED', 'INCOMPLETE') (got status={trow['status']}, round_state={rrow['state']})."
+                            ),
+                        )
+
+                    new_round = cur_round + 1
+                    writer_id = str(trow["writer_id"])
+                    now = self._now()
+
+                    conn.execute(
+                        """
+                        INSERT INTO rounds (task_id, round_num, state, opened_at)
+                        VALUES (?, ?, 'WRITING', ?)
+                        """,
+                        (task_id, new_round, now),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE tasks
+                           SET status = 'OPEN',
+                               current_round = ?,
+                               turn_role = 'WRITER',
+                               turn_owner = ?,
+                               updated_at = ?
+                         WHERE task_id = ?
+                        """,
+                        (new_round, writer_id, now, task_id),
+                    )
+                    self._record_audit(
+                        conn,
+                        command="reopen",
+                        task_id=task_id,
+                        reason=reason.strip(),
+                        details={"previous_round": cur_round, "new_round": new_round, "writer": writer_id},
+                    )
+            finally:
+                conn.close()
+
+            self._render_views_for_task(task_id)
+            return self._ok(
+                "reopen",
+                f"REOPENED {task_id} new_round={new_round} turn={writer_id}",
+                {"task_id": task_id, "new_round": new_round, "turn": writer_id},
+            )
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "reopen", f"Failed to reopen task '{task_id}': {exc}")
+
+    def reassign_task(
+        self,
+        task_id: str,
+        reason: str,
+        writer_id: str | None = None,
+        reviewers: list[str] | None = None,
+        optional_reviewers: list[str] | None = None,
+    ) -> CommandResult:
+        pre = self._precheck("reassign", require_initialized=True)
+        if pre is not None:
+            return pre
+
+        if not _is_valid_id(task_id):
+            return self._err(EXIT_USAGE, "reassign", f"Invalid task ID '{task_id}'.")
+        if not _is_single_line_non_empty(reason):
+            return self._err(EXIT_USAGE, "reassign", "--reason is required and must be a single line.")
+        if writer_id is None and reviewers is None and optional_reviewers is None:
+            return self._err(
+                EXIT_USAGE,
+                "reassign",
+                "Specify at least one of --writer, --reviewers, or --optional-reviewers.",
+            )
+        if writer_id is not None and not _is_valid_id(writer_id):
+            return self._err(EXIT_USAGE, "reassign", f"Invalid --writer '{writer_id}'.")
+        if reviewers is not None and len(reviewers) == 0:
+            return self._err(EXIT_USAGE, "reassign", "--reviewers cannot be empty.")
+
+        clean_mand: list[str] | None = None
+        if reviewers is not None:
+            clean_mand = []
+            for r in reviewers:
+                rid = r.strip()
+                if not _is_valid_id(rid):
+                    return self._err(EXIT_USAGE, "reassign", f"Invalid reviewer ID '{r}'.")
+                if rid in clean_mand:
+                    return self._err(EXIT_USAGE, "reassign", f"Duplicate reviewer ID '{rid}'.")
+                clean_mand.append(rid)
+
+        clean_opt: list[str] | None = None
+        if optional_reviewers is not None:
+            clean_opt = []
+            for o in optional_reviewers:
+                oid = o.strip()
+                if not oid:
+                    continue
+                if not _is_valid_id(oid):
+                    return self._err(EXIT_USAGE, "reassign", f"Invalid optional reviewer ID '{o}'.")
+                if oid in clean_opt:
+                    return self._err(EXIT_USAGE, "reassign", f"Duplicate optional reviewer ID '{oid}'.")
+                clean_opt.append(oid)
+
+        try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                t_init = conn_ro.execute(
+                    "SELECT task_id FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+            finally:
+                conn_ro.close()
+
+            if t_init is None:
+                return self._err(EXIT_NOT_FOUND, "reassign", f"Task '{task_id}' not found.")
+
+            if not self._confirm_user(f"reassign {task_id}"):
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "reassign",
+                    "Interactive user confirmation failed or timed out for 'reassign'.",
+                )
+
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    trow = conn.execute(
+                        "SELECT status, is_core, writer_id, current_round, turn_role, turn_owner FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if trow is None:
+                        return self._err(EXIT_NOT_FOUND, "reassign", f"Task '{task_id}' not found.")
+                    if trow["status"] not in ("OPEN", "AWAITING_USER"):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "reassign",
+                            f"Cannot reassign CLOSED task '{task_id}'.",
+                        )
+
+                    lock_row = conn.execute(
+                        "SELECT agent_id FROM writer_lock WHERE singleton_id = 1 AND task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if lock_row is not None:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "reassign",
+                            f"Cannot reassign task '{task_id}' while writer lock is held by '{lock_row['agent_id']}'.",
+                        )
+
+                    cur_round = int(trow["current_round"])
+                    rrow = conn.execute(
+                        "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                        (task_id, cur_round),
+                    ).fetchone()
+                    if rrow is not None and rrow["state"] == "REVIEWING":
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "reassign",
+                            f"Cannot reassign task '{task_id}' while round {cur_round} is REVIEWING.",
+                        )
+
+                    existing_revs = conn.execute(
+                        "SELECT agent_id, is_mandatory FROM task_reviewers WHERE task_id = ? ORDER BY rowid ASC",
+                        (task_id,),
+                    ).fetchall()
+                    eff_writer = writer_id if writer_id is not None else str(trow["writer_id"])
+                    eff_mand = (
+                        clean_mand
+                        if clean_mand is not None
+                        else [str(r["agent_id"]) for r in existing_revs if int(r["is_mandatory"]) == 1]
+                    )
+                    eff_opt = (
+                        clean_opt
+                        if clean_opt is not None
+                        else [str(r["agent_id"]) for r in existing_revs if int(r["is_mandatory"]) == 0]
+                    )
+
+                    if set(eff_mand) & set(eff_opt):
+                        overlap = sorted(set(eff_mand) & set(eff_opt))[0]
+                        return self._err(
+                            EXIT_USAGE,
+                            "reassign",
+                            f"Agent '{overlap}' cannot be both mandatory and optional reviewer.",
+                        )
+
+                    perm_err = self._validate_roles_and_policies_in_tx(
+                        conn=conn,
+                        command="reassign",
+                        writer_id=eff_writer,
+                        mandatory_reviewers=eff_mand,
+                        optional_reviewers=eff_opt,
+                        is_core=bool(int(trow["is_core"]) == 1),
+                    )
+                    if perm_err is not None:
+                        return perm_err
+
+                    new_turn_owner = eff_writer if trow["turn_role"] == "WRITER" else trow["turn_owner"]
+                    now = self._now()
+
+                    conn.execute(
+                        """
+                        UPDATE tasks
+                           SET writer_id = ?,
+                               turn_owner = ?,
+                               updated_at = ?
+                         WHERE task_id = ?
+                        """,
+                        (eff_writer, new_turn_owner, now, task_id),
+                    )
+                    conn.execute("DELETE FROM task_reviewers WHERE task_id = ?", (task_id,))
+                    for rid in eff_mand:
+                        conn.execute(
+                            "INSERT INTO task_reviewers (task_id, agent_id, is_mandatory) VALUES (?, ?, 1)",
+                            (task_id, rid),
+                        )
+                    for oid in eff_opt:
+                        conn.execute(
+                            "INSERT INTO task_reviewers (task_id, agent_id, is_mandatory) VALUES (?, ?, 0)",
+                            (task_id, oid),
+                        )
+
+                    self._record_audit(
+                        conn,
+                        command="reassign",
+                        task_id=task_id,
+                        reason=reason.strip(),
+                        details={
+                            "writer": eff_writer,
+                            "reviewers": eff_mand,
+                            "optional_reviewers": eff_opt,
+                            "turn_owner": new_turn_owner,
+                        },
+                    )
+            finally:
+                conn.close()
+
+            self._render_views_for_task(task_id)
+            rev_joined = ",".join(eff_mand)
+            owner_disp = new_turn_owner if new_turn_owner else "-"
+            return self._ok(
+                "reassign",
+                f"REASSIGNED {task_id} writer={eff_writer} reviewers={rev_joined} turn_owner={owner_disp}",
+                {
+                    "task_id": task_id,
+                    "writer": eff_writer,
+                    "reviewers": eff_mand,
+                    "optional_reviewers": eff_opt,
+                    "turn_owner": new_turn_owner,
+                },
+            )
+        except (OSError, sqlite3.Error, ImportError) as exc:
+            return self._err(EXIT_INTERNAL, "reassign", f"Failed to reassign task '{task_id}': {exc}")
+
+    # ------------------------------------------------------------------
+    # Notifications & Views & Git internals
+    # ------------------------------------------------------------------
+
+    def _process_notifications(self, task_id: str | None = None) -> tuple[int, int]:
+        dispatched = 0
+        uncertain = 0
+
+        conn_ro = connect_ro(self._db_path)
+        try:
+            if task_id is not None:
+                sending_rows = conn_ro.execute(
+                    """
+                    SELECT notification_id, claim_token, claiming_pid, claimed_at
+                      FROM notifications
+                     WHERE state = 'SENDING' AND task_id = ?
+                    """,
+                    (task_id,),
+                ).fetchall()
+                pending_rows = conn_ro.execute(
+                    """
+                    SELECT notification_id
+                      FROM notifications
+                     WHERE state = 'PENDING' AND task_id = ?
+                     ORDER BY created_at ASC, notification_id ASC
+                    """,
+                    (task_id,),
+                ).fetchall()
+            else:
+                sending_rows = conn_ro.execute(
+                    """
+                    SELECT notification_id, claim_token, claiming_pid, claimed_at
+                      FROM notifications
+                     WHERE state = 'SENDING'
+                    """
+                ).fetchall()
+                pending_rows = conn_ro.execute(
+                    """
+                    SELECT notification_id
+                      FROM notifications
+                     WHERE state = 'PENDING'
+                     ORDER BY created_at ASC, notification_id ASC
+                    """
+                ).fetchall()
+        finally:
+            conn_ro.close()
+
+        # Recover dead SENDING notifications -> UNCERTAIN (never auto-resend external messages).
+        for srow in sending_rows:
+            if is_pid_alive_not_newer_than(srow["claiming_pid"], srow["claimed_at"]):
+                continue
+            conn = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn):
+                    cur = conn.execute(
+                        """
+                        UPDATE notifications
+                           SET state = 'UNCERTAIN'
+                         WHERE notification_id = ?
+                           AND state = 'SENDING'
+                           AND claim_token IS ?
+                        """,
+                        (srow["notification_id"], srow["claim_token"]),
+                    )
+                    if cur.rowcount == 1:
+                        uncertain += 1
+            finally:
+                conn.close()
+
+        self_pid = os.getpid()
+        for prow in pending_rows:
+            nid = str(prow["notification_id"])
+            claim_token = str(uuid.uuid4())
+            claimed_at = self._now()
+
+            conn = connect_rw(self._db_path)
+            notif_row: sqlite3.Row | None = None
+            session_id: str | None = None
+            try:
+                with immediate_transaction(conn):
+                    cur = conn.execute(
+                        """
+                        UPDATE notifications
+                           SET state = 'SENDING',
+                               claim_token = ?,
+                               claiming_pid = ?,
+                               claimed_at = ?,
+                               attempt_count = attempt_count + 1
+                         WHERE notification_id = ? AND state = 'PENDING'
+                        """,
+                        (claim_token, self_pid, claimed_at, nid),
+                    )
+                    if cur.rowcount == 0:
+                        continue
+                    notif_row = conn.execute(
+                        "SELECT * FROM notifications WHERE notification_id = ?",
+                        (nid,),
+                    ).fetchone()
+                    if notif_row is not None and notif_row["target_agent"]:
+                        ag = conn.execute(
+                            "SELECT session_id FROM agents WHERE agent_id = ?",
+                            (notif_row["target_agent"],),
+                        ).fetchone()
+                        if ag is not None and ag["session_id"]:
+                            session_id = str(ag["session_id"])
+            finally:
+                conn.close()
+
+            if notif_row is None:
+                continue
+
+            final_state = "SKIPPED"
+            if notif_row["target_agent"] == "codex" and session_id:
+                msg = (
+                    f"[KOMMUNAI_NOTIFICATION_ID={nid}] "
+                    f"{notif_row['event_type']} task={notif_row['task_id']} round={notif_row['round_num']}"
+                )
+                final_state = self._try_send_codex_queue(session_id=session_id, message=msg)
+
+            conn2 = connect_rw(self._db_path)
+            try:
+                with immediate_transaction(conn2):
+                    now2 = self._now()
+                    cur2 = conn2.execute(
+                        """
+                        UPDATE notifications
+                           SET state = ?,
+                               dispatched_at = ?
+                         WHERE notification_id = ?
+                           AND state = 'SENDING'
+                           AND claim_token = ?
+                        """,
+                        (final_state, now2, nid, claim_token),
+                    )
+                    if cur2.rowcount == 1:
+                        if final_state in ("SENT", "SKIPPED"):
+                            dispatched += 1
+                        elif final_state == "UNCERTAIN":
+                            uncertain += 1
+            finally:
+                conn2.close()
+
+        return dispatched, uncertain
+
+    def _try_send_codex_queue(self, session_id: str, message: str) -> str:
+        codex_bin = os.environ.get("PAIR_CODEX") or shutil.which("codex")
+        if not codex_bin:
+            return "SKIPPED"
+
+        # Check whether this codex binary supports the 'queue' subcommand before dispatching.
+        try:
+            probe = subprocess.run(
+                [codex_bin, "queue", "--help"],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            if probe.returncode != 0:
+                return "SKIPPED"
+        except Exception:
+            return "SKIPPED"
+
+        argv = [codex_bin, "queue", "--thread", session_id, "--message", message, "--resume"]
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        try:
+            proc_mod = _load_process_module()
+            spec = ProcessSpec(
+                argv=argv,
+                cwd=self.project_root,
+                env=env,
+                timeout_sec=15.0,
+                stdin_text=None,
+                cancel_event=None,
+                on_start=None,
+            )
+            res: ProcessResult = proc_mod.run_process(spec)
+            if res.exit_code == 0 and not res.timed_out:
+                return "SENT"
+            return "UNCERTAIN"
+        except ImportError:
+            try:
+                completed = subprocess.run(
+                    argv,
+                    cwd=str(self.project_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15.0,
+                    check=False,
+                )
+                return "SENT" if completed.returncode == 0 else "UNCERTAIN"
+            except Exception:
+                return "UNCERTAIN"
+        except Exception:
+            return "UNCERTAIN"
+
+    def _query_round_assignment_counts(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        round_num: int,
+    ) -> dict[str, int]:
+        asg_rows = conn.execute(
+            """
+            SELECT is_mandatory, state
+              FROM review_assignments
+             WHERE task_id = ? AND round_num = ?
+            """,
+            (task_id, round_num),
+        ).fetchall()
+
+        if asg_rows:
+            m_tot = sum(1 for r in asg_rows if int(r["is_mandatory"]) == 1)
+            m_acc = sum(
+                1 for r in asg_rows if int(r["is_mandatory"]) == 1 and r["state"] == "ACCEPTED"
+            )
+            o_tot = sum(1 for r in asg_rows if int(r["is_mandatory"]) == 0)
+            o_acc = sum(
+                1 for r in asg_rows if int(r["is_mandatory"]) == 0 and r["state"] == "ACCEPTED"
+            )
+            return {
+                "mandatory_accepted": m_acc,
+                "mandatory_total": m_tot,
+                "optional_accepted": o_acc,
+                "optional_total": o_tot,
+            }
+
+        rev_rows = conn.execute(
+            "SELECT is_mandatory FROM task_reviewers WHERE task_id = ?",
+            (task_id,),
+        ).fetchall()
+        m_tot = sum(1 for r in rev_rows if int(r["is_mandatory"]) == 1)
+        o_tot = sum(1 for r in rev_rows if int(r["is_mandatory"]) == 0)
+        return {
+            "mandatory_accepted": 0,
+            "mandatory_total": m_tot,
+            "optional_accepted": 0,
+            "optional_total": o_tot,
+        }
+
+    def _query_round_late_optional_count(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        round_num: int,
+    ) -> int:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+              FROM review_submissions
+             WHERE task_id = ?
+               AND round_num = ?
+               AND disposition = 'LATE_IGNORED'
+               AND rejection_reason = 'ROUND_ALREADY_CLOSED'
+            """,
+            (task_id, round_num),
+        ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def _render_views_for_task(self, task_id: str) -> int:
+        reports_mod = _load_reports_module()
+        conn = connect_ro(self._db_path)
+        try:
+            trow = conn.execute(
+                "SELECT * FROM tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if trow is None:
+                return 0
+
+            rev_rows = conn.execute(
+                "SELECT agent_id, is_mandatory FROM task_reviewers WHERE task_id = ? ORDER BY rowid ASC",
+                (task_id,),
+            ).fetchall()
+            mand_revs = tuple(str(r["agent_id"]) for r in rev_rows if int(r["is_mandatory"]) == 1)
+            opt_revs = tuple(str(r["agent_id"]) for r in rev_rows if int(r["is_mandatory"]) == 0)
+
+            round_rows = conn.execute(
+                "SELECT * FROM rounds WHERE task_id = ? ORDER BY round_num ASC",
+                (task_id,),
+            ).fetchall()
+
+            round_items: list[RoundViewItem] = []
+            closed_accepted_subs: list[sqlite3.Row] = []
+            valid_late_subs: list[sqlite3.Row] = []
+
+            for rrow in round_rows:
+                rnum = int(rrow["round_num"])
+                rstate = str(rrow["state"])
+                counts = self._query_round_assignment_counts(conn, task_id, rnum)
+                late_opt = self._query_round_late_optional_count(conn, task_id, rnum)
+
+                badges: list[RoundReportBadge] = []
+                # Blind review rule (Rule 12): NEVER expose report badges or files while REVIEWING!
+                if rstate in ("REVIEWED", "INCOMPLETE"):
+                    subs = conn.execute(
+                        """
+                        SELECT *
+                          FROM review_submissions
+                         WHERE task_id = ?
+                           AND round_num = ?
+                           AND (
+                               disposition = 'ACCEPTED'
+                               OR (disposition = 'LATE_IGNORED' AND rejection_reason = 'ROUND_ALREADY_CLOSED')
+                           )
+                         ORDER BY agent_id ASC, submission_id ASC
+                        """,
+                        (task_id, rnum),
+                    ).fetchall()
+                    for s in subs:
+                        badges.append(
+                            RoundReportBadge(
+                                agent_id=str(s["agent_id"]),
+                                real_model=str(s["real_model"] or "unknown"),
+                                model_source=str(s["model_source"] or "requested"),
+                                disposition=str(s["disposition"]),
+                                verdict=s["verdict"],
+                            )
+                        )
+                        if s["disposition"] == "ACCEPTED":
+                            closed_accepted_subs.append(s)
+                        else:
+                            valid_late_subs.append(s)
+
+                round_items.append(
+                    RoundViewItem(
+                        round_num=rnum,
+                        state=rstate,
+                        commit_sha=rrow["commit_sha"],
+                        writer_summary=rrow["writer_summary"],
+                        mandatory_accepted=counts["mandatory_accepted"],
+                        mandatory_total=counts["mandatory_total"],
+                        optional_accepted=counts["optional_accepted"],
+                        optional_total=counts["optional_total"],
+                        late_optional=late_opt,
+                        reports=tuple(badges),
+                    )
+                )
+        finally:
+            conn.close()
+
+        rendered_count = 0
+
+        # Render accepted review reports for closed rounds.
+        for sub in closed_accepted_subs:
+            snap = self._build_review_view_snapshot(sub)
+            md_content = reports_mod.render_review_markdown(snap)
+            out_path = (
+                self._coord_dir
+                / "reviews"
+                / task_id
+                / f"round-{sub['round_num']}"
+                / f"{sub['agent_id']}.md"
+            )
+            if self._write_view_if_changed(out_path, md_content):
+                rendered_count += 1
+
+        # Render valid late reports under reviews/<TASK-ID>/late/<submission_id>-<agent_id>.md.
+        for sub in valid_late_subs:
+            snap = self._build_review_view_snapshot(sub)
+            md_content = reports_mod.render_review_markdown(snap)
+            out_path = (
+                self._coord_dir
+                / "reviews"
+                / task_id
+                / "late"
+                / f"{sub['submission_id']}-{sub['agent_id']}.md"
+            )
+            if self._write_view_if_changed(out_path, md_content):
+                rendered_count += 1
+
+        task_snapshot = TaskViewSnapshot(
+            task_id=task_id,
+            title=str(trow["title"]),
+            status=str(trow["status"]),
+            is_core=bool(int(trow["is_core"]) == 1),
+            writer_id=str(trow["writer_id"]),
+            mandatory_reviewers=mand_revs,
+            optional_reviewers=opt_revs,
+            current_round=int(trow["current_round"]),
+            turn_role=str(trow["turn_role"]),
+            turn_owner=trow["turn_owner"],
+            rounds=tuple(round_items),
+        )
+        task_md = reports_mod.render_task_markdown(task_snapshot)
+        task_path = self._coord_dir / "tasks" / f"{task_id}.md"
+        if self._write_view_if_changed(task_path, task_md):
+            rendered_count += 1
+
+        return rendered_count
+
+    def _build_review_view_snapshot(self, sub: sqlite3.Row) -> ReviewViewSnapshot:
+        return ReviewViewSnapshot(
+            submission_id=int(sub["submission_id"]),
+            task_id=str(sub["task_id"]),
+            round_num=int(sub["round_num"]),
+            agent_id=str(sub["agent_id"]),
+            real_model=str(sub["real_model"]),
+            model_source=str(sub["model_source"]),
+            provider=str(sub["provider"]),
+            locality=str(sub["locality"]),
+            commit_sha=str(sub["commit_sha"]),
+            tree_sha=str(sub["tree_sha"]),
+            duration_ms=int(sub["duration_ms"]),
+            exit_code=int(sub["exit_code"]),
+            termination_reason=str(sub["termination_reason"]),
+            verdict=str(sub["verdict"]),
+            normalized_body=_extract_markdown_body(str(sub["report_markdown"])),
+        )
+
+    def _write_view_if_changed(self, target: Path, content: str) -> bool:
+        normalized = content.replace(CR + LF, LF).replace(CR, LF)
+        if not normalized.endswith(LF):
+            normalized += LF
+        if target.is_file():
+            try:
+                current = target.read_text(encoding="utf-8")
+                if current == normalized:
+                    return False
+            except (OSError, UnicodeDecodeError):
+                pass
+        _write_text_atomic_lf(target, normalized)
+        return True
+
+    def _git_run(self, repo_dir: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        return subprocess.run(
+            ["git", "-C", str(repo_dir), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=30.0,
+            check=check,
+        )
+
+    def _git_init_empty_repo(self, repo_dir: Path) -> None:
+        self._git_run(repo_dir, ["init", "-q"])
+        self._git_run(
+            repo_dir,
+            [
+                "-c",
+                "user.email=check@kommunai.local",
+                "-c",
+                "user.name=KommunAI Check",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "--no-verify",
+                "-q",
+                "-m",
+                "initial empty commit",
+            ],
+        )
+
+    def _git_rev_parse(self, repo_dir: Path, spec: str) -> str:
+        res = self._git_run(repo_dir, ["rev-parse", "--verify", "--quiet", spec], check=True)
+        return res.stdout.strip()
+
+    def _git_rev_parse_head_and_tree(self, repo_dir: Path) -> tuple[str, str]:
+        res = self._git_run(repo_dir, ["rev-parse", "HEAD", "HEAD^{tree}"], check=True)
+        parts = [ln.strip() for ln in res.stdout.replace(CR + LF, LF).split(LF) if ln.strip()]
+        if len(parts) < 2:
+            raise RuntimeError("git rev-parse did not return HEAD and tree SHAs.")
+        return parts[0], parts[1]
+
+    def _git_status_porcelain_ignored(self, repo_dir: Path) -> str:
+        res = self._git_run(repo_dir, ["status", "--porcelain", "--ignored"], check=True)
+        return res.stdout.strip()
+
+    def _resolve_git_commit_and_tree(self, repo_dir: Path, commit_sha: str) -> tuple[str, str] | None:
+        res = self._git_run(
+            repo_dir,
+            ["rev-parse", "--verify", "--quiet", f"{commit_sha}^{{commit}}", f"{commit_sha}^{{tree}}"],
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        parts = [ln.strip() for ln in res.stdout.replace(CR + LF, LF).split(LF) if ln.strip()]
+        if len(parts) != 2:
+            return None
+        return parts[0], parts[1]
+
+    def _create_detached_worktree(self, worktree_dir: Path, commit_sha: str, expected_tree_sha: str) -> None:
+        worktree_dir.parent.mkdir(parents=True, exist_ok=True)
+        if worktree_dir.exists():
+            self._remove_worktree(worktree_dir)
+        self._git_run(
+            self.project_root,
+            ["worktree", "add", "--detach", str(worktree_dir), commit_sha],
+            check=True,
+        )
+        head_actual, tree_actual = self._git_rev_parse_head_and_tree(worktree_dir)
+        if head_actual != commit_sha or tree_actual != expected_tree_sha:
+            self._remove_worktree(worktree_dir)
+            raise RuntimeError(
+                f"Detached worktree verification failed (expected commit={commit_sha}/tree={expected_tree_sha}, "
+                f"got commit={head_actual}/tree={tree_actual})."
+            )
+
+    def _remove_worktree(self, worktree_dir: Path) -> None:
+        if not worktree_dir.exists():
+            return
+        removed_cleanly = False
+        try:
+            res = self._git_run(
+                self.project_root,
+                ["worktree", "remove", "--force", str(worktree_dir)],
+                check=False,
+            )
+            removed_cleanly = res.returncode == 0 and not worktree_dir.exists()
+        except Exception:
+            removed_cleanly = False
+        if not removed_cleanly:
+            if worktree_dir.exists():
+                _rmtree_windows(worktree_dir)
+            try:
+                self._git_run(self.project_root, ["worktree", "prune"], check=False)
+            except Exception:
+                pass
