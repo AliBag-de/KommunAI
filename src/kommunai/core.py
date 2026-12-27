@@ -2501,6 +2501,7 @@ class KommunEngine:
             f"Review task {task_id} ({task_title}), Round {round_num}.",
             f"Writer summary: {writer_summary}",
             "Do NOT modify, create, or delete any files in this read-only worktree.",
+            "Do NOT output an implementation plan heading.",
             "Inspect the exact Git HEAD commit in this working directory.",
             "Your output MUST begin with:",
             "REVIEWED_COMMIT: <40-hex-sha-of-HEAD>",
@@ -2511,7 +2512,10 @@ class KommunEngine:
             "(State clearly what was tested and what was NOT tested.)",
             "",
             "## Findings",
-            "(List concrete findings, or explicitly state none when VERDICT: NO_FINDINGS.)",
+            "(When VERDICT: FINDINGS, write each finding on its own line starting with "
+            "'- [HIGH] file:line - description', '- [MEDIUM] file:line - description', or "
+            "'- [LOW] file:line - description'. When VERDICT: NO_FINDINGS, write plain text "
+            "such as 'None.' with zero tagged finding lines.)",
         ]
         return LF.join(lines)
 
