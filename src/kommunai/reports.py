@@ -25,6 +25,7 @@ _SIGNED_INT_RE = re.compile(r"^(?:0|-?[1-9][0-9]*)$")
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
+_HEADING_CLOSING_RE = re.compile(r"(?:^|[ \t]+)#+$")
 _MODEL_DISPLAY_LINE_RE = re.compile(r"^[ \t]*Model Display[ \t]*:", re.IGNORECASE)
 
 # Contract S5.3 fixed format rules
@@ -120,6 +121,16 @@ def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
     )
 
 
+def _parse_heading(line: str) -> tuple[int, str] | None:
+    """Parse an ATX Markdown heading into (level, title) without closing hashes."""
+    match = _HEADING_RE.match(line)
+    if match is None:
+        return None
+    level = len(match.group(1))
+    title = _HEADING_CLOSING_RE.sub("", match.group(2).strip()).strip()
+    return level, title
+
+
 def _scan_body_structure(
     body_lines: list[str],
 ) -> tuple[list[tuple[int, str, int]], int]:
@@ -143,10 +154,9 @@ def _scan_body_structure(
             fence_char, fence_len = fence_open
             continue
 
-        heading_match = _HEADING_RE.match(line)
-        if heading_match is not None:
-            level = len(heading_match.group(1))
-            title = heading_match.group(2).strip()
+        heading = _parse_heading(line)
+        if heading is not None:
+            level, title = heading
             headings.append((level, title, idx))
             if level <= 2:
                 current_h2 = title if level == 2 else None
@@ -159,13 +169,15 @@ def _scan_body_structure(
 
 
 def _strip_model_display_lines(raw_lines: list[str]) -> list[str]:
-    """Remove non-fenced Model Display lines only before the ## Findings heading."""
+    """Remove non-fenced Model Display lines before headings and inside ## Summary."""
     result: list[str] = []
     fence_char: str | None = None
     fence_len = 0
+    seen_heading = False
+    current_h2: str | None = None
     skipped_previous = False
 
-    for idx, line in enumerate(raw_lines):
+    for line in raw_lines:
         if fence_char is not None:
             result.append(line)
             skipped_previous = False
@@ -181,16 +193,19 @@ def _strip_model_display_lines(raw_lines: list[str]) -> list[str]:
             skipped_previous = False
             continue
 
-        heading_match = _HEADING_RE.match(line)
-        if (
-            heading_match is not None
-            and len(heading_match.group(1)) == 2
-            and heading_match.group(2).strip() == "Findings"
-        ):
-            result.extend(raw_lines[idx:])
-            break
+        heading = _parse_heading(line)
+        if heading is not None:
+            level, title = heading
+            seen_heading = True
+            if level <= 2:
+                current_h2 = title if level == 2 else None
+            result.append(line)
+            skipped_previous = False
+            continue
 
-        if _MODEL_DISPLAY_LINE_RE.match(line):
+        if (
+            not seen_heading or current_h2 == "Summary"
+        ) and _MODEL_DISPLAY_LINE_RE.match(line):
             skipped_previous = True
             continue
 
