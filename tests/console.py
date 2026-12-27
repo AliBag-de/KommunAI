@@ -1,0 +1,43 @@
+"""Interactive only. Run in each shell, once with code and once without."""
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def main(mode):
+    if mode not in ("confirm", "timeout"):
+        raise ValueError("choose confirm or timeout")
+    with tempfile.TemporaryDirectory(prefix="I04 console ") as folder:
+        root = Path(folder)
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        cmd = [sys.executable, "-B", "-m", "kommunai", "--root", folder]
+        subprocess.run(cmd + ["init"], env=env, check=True, timeout=10)
+        start = time.monotonic()
+        with subprocess.Popen(cmd + ["agents", "allow", "claude"], env=env) as proc:
+            try:
+                if mode == "timeout":
+                    time.sleep(3)
+                    db = sqlite3.connect(root / "coordination/state.db", timeout=.5)
+                    try:
+                        db.execute("BEGIN IMMEDIATE")
+                        db.rollback()
+                    finally:
+                        db.close()
+                code = proc.wait(timeout=130)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        elapsed = time.monotonic() - start
+        print(f"exit={code} seconds={elapsed:.2f}")
+        if mode == "timeout":
+            return int(code != 6 or not 119 <= elapsed <= 130)
+        return int(code != 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
