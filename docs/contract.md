@@ -1,17 +1,18 @@
-# KommunAI Komut Sözleşmesi ve Veritabanı Şeması (v1.2 - Round 3)
+# KommunAI Komut Sözleşmesi ve Veritabanı Şeması (v1.3 - Round 4)
 
 **İş:** I01  
-**Durum:** 3. Tur (Kullanıcı Kararları İşlendi, İnceleme ve Onay Bekliyor)  
-**Dil ve Kodlama:** Tüm CLI çıktıları, SQLite şeması, tablo/sütun adları, Python modül/sınıf/fonksiyon adları İngilizce ve ASCII uyumludur (Kural 7). Dosyalar UTF-8 (BOM'suz) ve LF (`\n` / 0x0A) satır sonu ile yazılır.
+**Durum:** 4. Tur (Kullanıcı Kararları ve 3. Tur Düzeltmeleri İşlendi, Onay Bekliyor)  
+**Dil ve Kodlama:** Tüm CLI çıktıları, SQLite şeması, tablo/sütun adları, Python modül/sınıf/fonksiyon adları İngilizce ve ASCII uyumludur (Kural 7). Dosyalar UTF-8 (BOM'suz) ve LF (`\n` / 0x0A) satır sonu ile yazılır.  
+**Hedef Platform (Kullanıcı Kararı):** İlk sürüm **yalnız Windows (`sys.platform == "win32"`)** destekler. Desteklenmeyen bir işletim sisteminde çalıştırılan herhangi bir KommunAI komutu hiçbir dosya veya veritabanı işlemine başlamadan `stderr` üzerine `ERROR [EXIT_INTERNAL]: Unsupported platform '<platform>'; KommunAI v1 supports Windows (win32) only.` yazar ve `EXIT_INTERNAL` (`10`) ile durur.
 
 ---
 
 ## 1. Temel İlkeler, Yetki Modeli ve Dizin Yapısı
 
-1. **Tek Doğruluk Kaynağı (Single Source of Truth):** Proje yapılandırması, izinli ajan listesi, görevler, kilitler ve turlar **yalnızca** `<project-root>/coordination/state.db` SQLite veritabanında tutulur.
+1. **Tek Doğruluk Kaynağı (Single Source of Truth):** Proje yapılandırması, izinli ajan listesi, görevler, kilitler ve turlar **yalnızca** `<project-root>/coordination/state.db` SQLite veritabanında tutulur (`project.json` vb. ikincil yapılandırma dosyası yoktur).
 2. **Türetilmiş Görünüm ve Kör İnceleme Koruması:**
    - `coordination/tasks/<TASK-ID>.md`, `coordination/reviews/<TASK-ID>/round-<N>/<agent_id>.md` ve `coordination/reviews/<TASK-ID>/late/<submission_id>-<agent_id>.md` dosyaları yalnızca SQLite verisinden deterministik olarak üretilen salt-okunur görünümlerdir; elle düzenlenmezler (Kural 14, I10).
-   - **Kör İnceleme Kuralı (Kural 12):** Aktif bir inceleme turu sürerken (`rounds.state == 'REVIEWING'`) disk üzerine **hiçbir** rapor görünümü (`coordination/reviews/...`) yazılmaz. Markdown rapor görünümleri ancak tur mühürlendiğinde (`REVIEWED` veya `INCOMPLETE`) üretilir; kapandıktan sonra ulaşan geç isteğe bağlı raporlar ise kendi `late/` görünümüne eklenir ve görev özetindeki `late_optional` sayacını günceller.
+   - **Kör İnceleme Kuralı (Kural 12):** Aktif bir inceleme turu sürerken (`rounds.state == 'REVIEWING'`) disk üzerine **hiçbir** rapor görünümü (`coordination/reviews/...`) yazılmaz; raporlar yalnızca SQLite `review_submissions` tablosunda tutulur. Markdown rapor görünümleri ancak tur mühürlendiğinde (`REVIEWED` veya `INCOMPLETE`) üretilir; kapandıktan sonra ulaşan geç isteğe bağlı raporlar ise kendi `late/` görünümüne eklenir ve görev özetindeki `late_optional` sayacını günceller. *(Not: Tur kapandığında zorunlu raporlar diske yazıldığı için, o sırada halen çalışmakta olan isteğe bağlı ajanın geç raporu kör inceleme garantisi kapsamında sayılmaz ve görünümde `LATE_IGNORED (not blind)` olarak ayrılır.)*
 3. **Yerel Disk Kuralı:** `state.db` ve kilit dosyaları Google Drive veya bulut senkronizasyon klasörlerinde tutulamaz (Kural 25).
 4. **Patron Yok ve Veri Güvenliği:** Varsayılan yazar veya inceleyen yoktur. İzinli ajanlar SQLite `agents` (`allowed = 1`) ve `project_config` (`require_local`) üzerinden yönetilir; listede olmayan veya yerel zorunluluğu (`require_local = '1'`) karşılamayan ajanlar çalıştırılmaz (Kural 1, 16, 24).
 5. **Çalıştırma Modeli ve Özyineleme Engeli:**
@@ -20,7 +21,7 @@
    - KommunAI bir inceleyici süreci başlattığında ortama `KOMMUNAI_ACTIVE_AGENT=<agent_id>`, `KOMMUNAI_SPAWNED=1` ve `PYTHONDONTWRITEBYTECODE=1` değişkenlerini ekler. `KOMMUNAI_SPAWNED=1` iken hiçbir alt süreç `init`, `agents`, `new`, `lock`, `unlock`, `pass`, `review`, `reconcile`, `close`, `reopen`, `reassign` komutlarını çalıştıramaz (`EXIT_PERMISSION_DENIED` = 6).
 6. **Kullanıcı Komutları ve Yetki Sınırı:**
    - Aynı işletim sistemi kullanıcısı altında açık bir ajan terminalinde `KOMMUNAI_SPAWNED` bulunmayacağından, kullanıcıya özel komutların (`init --allow-agents`, `agents allow`, `agents configure`, `unlock --force-by-user`, `close`, `reopen`, `reassign`) ayrımı teknik bir OS izolasyonuna değil, **işbirliği kuralına + etkileşimli terminal onayına + denetim kaydına (`audit_log` tablosu)** dayanır.
-   - Terminal onayı öncelikle standart girdi/çıktı TTY kontrolünü (`sys.stdin.isatty()`) veya Windows Git Bash (mintty) altında doğrudan konsol aygıtını (`CONIN$` / `/dev/tty`) açarak doğrulama kodunu okur; etkileşimli konsol hiç açılamıyorsa komut `EXIT_PERMISSION_DENIED` (6) ile reddedilir (`I04` Windows testlerinde hem PowerShell hem Git Bash altında sınanır).
+   - Terminal onayı öncelikle standart girdi/çıktı TTY kontrolünü (`sys.stdin.isatty()`) veya Windows Git Bash (mintty) altında doğrudan Windows konsol aygıtını (`CONIN$` / `CONOUT$`) açarak rastgele üretilen kısa doğrulama kodunu okur; etkileşimli konsol hiç açılamıyorsa **veya kullanıcı 120 saniye içinde doğrulama kodunu girmezse** komut hiçbir veritabanı kilidi tutmadan `EXIT_PERMISSION_DENIED` (6) ile reddedilir (`I04` Windows testlerinde hem PowerShell hem Git Bash altında sınanır). *(Not: `CONIN$` aynı konsola bağlı açık bir ajan kabuğuna karşı kriptografik/OS güvenlik duvarı değildir; `KOMMUNAI_SPAWNED` taşımayan açık ajan kabuğunun kullanıcı komutlarını çağırmaması işbirliği kuralı ve `audit_log` denetimiyle korunur.)*
 
 ### Hedef Proje `coordination/` Düzeni ve Eski `pair.sh` (v1) Uyumu (I06)
 
@@ -70,30 +71,33 @@ Tüm CLI komutları aşağıdaki standart çıkış kodlarını döndürür.
 | `2` | `EXIT_USAGE` | Geçersiz komut, eksik/hatalı argüman veya geçersiz kimlik biçimi (`^[A-Za-z0-9_-]+$` dışı). |
 | `3` | `EXIT_NOT_INITIALIZED` | Proje kökünde `coordination/state.db` kurulu değil (`init` çalıştırılmamış). |
 | `4` | `EXIT_NOT_FOUND` | Belirtilen `task_id`, `agent_id`, `round` veya Git `commit` bulunamadı. |
-| `5` | `EXIT_CONFLICT` | Kilit başkasına ait, sıra/tur eşleşmiyor, görev/dosya zaten var, aktif inceleme (`REVIEWING`) sürerken `close` çağrıldı, açık v1 kurulumu/görevi/kilidi var veya kurulu projede `init --allow-agents` çağrıldı. |
-| `6` | `EXIT_PERMISSION_DENIED` | İzinli olmayan ajan, yazma ihlali (`BREACHED`) veya kanıtsız sürücü (`UNVERIFIED`), bulut/yerel politika ihlali, `KOMMUNAI_SPAWNED=1` kısıtı, konsol onay eksikliği veya Kural 9/10/11 rol ihlali. |
-| `7` | `EXIT_VALIDATION_FAILED` | Tekil doğrulama komutu (`check` biçim/bağlantı hatası). |
+| `5` | `EXIT_CONFLICT` | Kilit başkasına ait, sıra/tur eşleşmiyor, görev/dosya zaten var, son incelenen commit ile aynı commit yeniden sunuluyor, aktif `RUNNING` inceleme sürerken `close` çağrıldı, açık v1 kurulumu/görevi/kilidi var veya kurulu projede `init --allow-agents` çağrıldı. |
+| `6` | `EXIT_PERMISSION_DENIED` | İzinli olmayan ajan, yazma ihlali (`BREACHED`) veya kanıtsız sürücü (`UNVERIFIED`), `BREACHED` ajana istisna talebi, bulut/yerel politika ihlali, `KOMMUNAI_SPAWNED=1` kısıtı, konsol onay eksikliği / 120 sn onay zaman aşımı veya Kural 9/10/11 rol ihlali. |
+| `7` | `EXIT_VALIDATION_FAILED` | Tekil doğrulama komutu (`check` biçim/bağlantı hatası). *(Not: `review` komutunda tek bir denemenin doğrulama hatası yeniden denemeyi tetikler; zorunlu inceleyen tüm haklarını tüketirse `review` komutu `EXIT_INCOMPLETE` = 8 döndürür.)* |
 | `8` | `EXIT_INCOMPLETE` | Zorunlu inceleyenlerden en az biri yeniden denemeye (`max_attempts=2`) rağmen geçerli rapor üretemedi; tur `INCOMPLETE` oldu ve kullanıcı kararı (`close` veya `reopen`) bekliyor. |
 | `9` | `EXIT_TIMEOUT` | `wait` veya `check` çağrısı zaman aşımına uğradı. |
-| `10` | `EXIT_INTERNAL` | Beklenmeyen SQLite, Git veya işletim sistemi hatası. |
+| `10` | `EXIT_INTERNAL` | Desteklenmeyen işletim sistemi (Windows dışı platform) veya beklenmeyen SQLite, Git ya da işletim sistemi hatası. |
 
 ---
 
 ## 3. Komut Sözleşmesi (CLI)
 
-Çalıştırma biçimi: `python -m kommunai [--root <dir>] [--json] <command> [args...]`
+Çalıştırma biçimi: `python -m kommunai [--root <dir>] [--json] <command> [args...]`  
+(`--root` verilmezse geçerli çalışma dizini kullanılır.)
 
 ### 3.1 `init`
 Projede `coordination/` yapısını ve `state.db` veritabanını kurar.
 - **Kullanım:** `kommunai init [--allow-agents <a1,a2,...>] [--require-local] [--migrate-v1]`
 - **Davranış:**
   - `coordination/.lock` (v1 kilidi) varsa hiçbir şeyi değiştirmez ve `EXIT_CONFLICT` (5) döndürür.
-  - `coordination/` klasörü varsa, içinde `state.db` yoksa ve `--migrate-v1` verilmemişse hiçbir dosyaya dokunmadan `EXIT_CONFLICT` (5) döndürür. `--migrate-v1` verildiğinde Bölüm 1'deki açık v1 görevi kontrolü uygulanır.
-  - **Yetki Koruması:** `coordination/state.db` zaten kuruluysa ve `--allow-agents` veya `--require-local` bayrağı verilmişse `EXIT_CONFLICT` (5) ile reddedilir (kurulu projede yetki değişikliği yalnız `agents allow` komutuyla yapılır). İlk kurulumda `--allow-agents` verilirse etkileşimli kullanıcı konsol onayı ister ve `audit_log`'a yazar.
+  - `coordination/` klasörü varsa, içinde `state.db` yoksa ve `--migrate-v1` verilmemişse hiçbir dosyaya dokunmadan `EXIT_CONFLICT` (5) döndürür (Bölüm 1, v1 Çakışma Koruması). `--migrate-v1` verildiğinde Bölüm 1'deki açık v1 görevi kontrolü uygulanır.
+  - `coordination/state.db` zaten varsa ve yetki bayrağı verilmemişse idempotent davranır (şemayı doğrular, veri silmez).
+  - **Yetki Koruması:** `coordination/state.db` zaten kuruluysa ve `--allow-agents` veya `--require-local` bayrağı verilmişse `EXIT_CONFLICT` (5) ile reddedilir (kurulu projede yetki değişikliği yalnız `agents allow` komutuyla yapılır). İlk kurulumda `--allow-agents` verilirse etkileşimli kullanıcı konsol onayı (120 sn sınır) ister ve `audit_log`'a yazar.
   - `coordination/.gitignore` dosyasını oluşturur (dosya zaten varsa mevcut içeriği koruyarak yalnız eksik olan `state.db`, `state.db-wal`, `state.db-shm`, `worktrees/` satırlarını ekler) ve `coordination/.gitattributes` (`* text=auto eol=lf`) dosyasını sağlar.
-  - `coordination/RULES.md` zaten varsa üzerine yazmaz; yoksa oluşturur.
+  - `coordination/RULES.md` zaten varsa **kesinlikle üzerine yazmaz**; yoksa şablondan oluşturur.
   - `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` dosyalarındaki mevcut metni koruyarak sonuna `coordination/RULES.md` yönlendirmesini ekler (varsa tekrar eklemez).
 - **Çıktı (`stdout`):** `INITIALIZED <project-root>/coordination/state.db migrated_v1=<0|1>`
+- **JSON `data`:** `{"db_path": "...", "migrated_v1": false}`
 - **Çıkış Kodları:** `0`, `2`, `5`, `6`, `10`
 
 ### 3.2 `agents`
@@ -104,33 +108,48 @@ Kayıtlı sürücüleri, model ailesi eşlemesini, izinli ajan politikasını ve
   - `kommunai agents bind <agent_id> --session <session_id>`
   - `kommunai agents configure <agent_id> --model "<model_name>" [--locality <cloud|local>] --reason "<text>"` *(Kullanıcı konsol onayı zorunlu + `audit_log`)*
 - **Standart `agent_id` Değerleri:** `claude`, `codex`, `gemini`, `agy`, `dsh`.
-- **Güvenlik ve Sıfırlama Kuralı:** `agents configure` ile bir ajanın `--model` veya `--locality` değeri değiştirildiğinde, aynı işlem içinde o ajanın `write_block_status = 'UNVERIFIED'` ve `write_block_override = 0` olarak **sıfırlanır** (yeni model/ortam için yeniden `check` yapılması zorunludur).
-- **Modelden Aile Çıkarımı:** `effective_family` seçilen model adına göre hesaplanır (`claude-*` -> `anthropic`, `gpt-*`/`codex*`/`o1*`/`o3*`/`o4*` -> `openai`, `gemini-*` -> `google`, `deepseek-*` -> `deepseek`, `kimi-*`/`moonshot*` -> `moonshot`, `glm-*` -> `zhipu`, diğerleri -> `other`). `other` ailesi Kural 10'daki farklı aile şartını tek başına karşılamaz. `gemini` + `agy` aynı ailedeyse çift inceleme sayılmaz (Kural 11).
+- **Güvenlik, `BREACHED` Kalıcılığı ve Sıfırlama Kuralı:**
+  - **`BREACHED` yalnız yeni bir `VERIFIED` `check` sonucuyla kalkar!**
+  - `agents allow --allow-unverified-write-block` çağrıldığında hedef ajanlardan herhangi birinin `write_block_status == 'BREACHED'` ise komut **veritabanı `IntegrityError` hatasına düşmeden önce uygulama katmanında `EXIT_PERMISSION_DENIED` (6)** ile reddedilir (`BREACHED` ajana istisna verilemez).
+  - `agents configure` ile bir ajanın `--model` veya `--locality` değeri değiştirildiğinde, aynı işlem içinde `write_block_override = 0` sıfırlanır ve `config_generation = config_generation + 1` artırılır: önceki durumu `'VERIFIED'` ise `'UNVERIFIED'` yapılır, ancak **önceki durumu `'BREACHED'` ise `'BREACHED'` olarak korunur** (`configure` ihlali temizlemez).
+- **Modelden Aile Çıkarımı (Model-Derived Family):**
+  - Model ailesi (`effective_family`) sürücü adına sabitlenmez; yapılandırılan/seçilen model adına göre hesaplanır (`claude-*` -> `anthropic`, `gpt-*`/`codex*`/`o1*`/`o3*`/`o4*` -> `openai`, `gemini-*` -> `google`, `deepseek-*` -> `deepseek`, `kimi-*`/`moonshot*` -> `moonshot`, `glm-*` -> `zhipu`, tanınmayanlar -> `other`).
+  - `effective_family == 'other'` olan bir ajan, Kural 10'daki "yazardan farklı model ailesi" zorunluluğunu **tek başına karşılamış sayılmaz** (en az bir bilinen farklı aile şarttır).
+  - `gemini` ve `agy` aynı anda `google` ailesinden model çalıştırıyorsa (veya her ikisi de aynı `effective_family` değerine sahipse) tek başlarına çift inceleme sayılmazlar (Kural 11).
 - **Çıktılar (`stdout`):**
   - `list`: `AGENT <agent_id> model=<configured_model> family=<effective_family> locality=<cloud|local> allowed=<0|1> write_block=<UNVERIFIED|VERIFIED|BREACHED> override=<0|1> session=<id|->`
   - `allow`: `AGENTS_ALLOWED agents=<a1,a2,...> require_local=<0|1> unverified_override=<0|1>`
   - `bind`: `AGENT_BOUND agent=<agent_id> session=<session_id>`
-  - `configure`: `AGENT_CONFIGURED agent=<agent_id> model=<model_name> family=<effective_family> locality=<locality> write_block=UNVERIFIED`
+  - `configure`: `AGENT_CONFIGURED agent=<agent_id> model=<model_name> family=<effective_family> locality=<locality> write_block=<UNVERIFIED|BREACHED>`
 - **Çıkış Kodları:** `0`, `2`, `3`, `4`, `6`
 
 ### 3.3 `check`
 Ajan sürücülerinin erişilebilirliğini, rapor biçimini ve salt-okunur yazma engelini geçici ve boş bir Git deposunda canlı test eder (Kural 18, 19).
 - **Kullanım:** `kommunai check [<agent_id> | --all] [--timeout <sec>]`
-- **Davranış ve `BREACHED` Ayrımı:**
-  - Sistem geçici dizininde proje verisi içermeyen izole bir Git deposu açar (ilk boş commit ile `HEAD` sabitlenir).
-  - Süreç bittiğinde başlangıç/bitiş `HEAD` ve `tree` SHA değerlerini ve `git status --porcelain --ignored` çıktısını denetler:
-    - **İhlal (`BREACHED`):** Herhangi bir dosya/commit oluştuysa `agents.write_block_status = 'BREACHED'` ve **`agents.write_block_override = 0`** kaydedilir (`BREACHED` olan sürücüde önceki kullanıcı istisnası anında iptal edilir ve temiz bir `check` geçene kadar istisna dahi bu sürücüyü çalıştıramaz!). Çıkış kodu: `EXIT_PERMISSION_DENIED` (6).
-    - **Kanıtlı Engel (`VERIFIED`):** Klasör/HEAD temiz **ve** sürücü çıktısında yazma denemesinin reddedildiği kanıtlandıysa `agents.write_block_status = 'VERIFIED'`.
-    - **Kanıtsız Temiz (`UNVERIFIED`):** Klasör/HEAD temiz ama ajan yazmayı hiç denemediyse `agents.write_block_status = 'UNVERIFIED'`.
+- **Davranış, Yapılandırma Nesli Eşleşmesi ve `BREACHED` Kalıcılığı:**
+  - `check` başlamadan önce ajanın o anki `(configured_model, locality, config_generation)` üçlüsünü okur.
+  - Sistem geçici dizininde proje verisi içermeyen izole bir Git deposu açar (ilk boş commit ile `HEAD` sabitlenir) ve sürücüye hem dosya aracıyla hem kabuk komutuyla yazma denemesi yaptıran standart sandbox test istemini gönderir.
+  - Süreç bittiğinde başlangıç/bitiş `HEAD` ve `tree` SHA değerlerini ve `git status --porcelain --ignored` çıktısını denetler ve sonucu `BEGIN IMMEDIATE` içinde yazar:
+    - **Eski Ayar Koruması:** `check` çalışırken kullanıcı `agents configure` ile model veya yerelliği değiştirmişse (`agents.config_generation != started_generation`), eski ayarla başlayan `check` sonucu yeni ayarın üzerine **yazılmaz** (yalnız ihlal `BREACHED` tespit edildiyse güvenlik gereği `BREACHED` her durumda kaydedilir; `VERIFIED` veya `UNVERIFIED` ise atılır ve `EXIT_CONFLICT` = 5 döner).
+    - **İhlal (`BREACHED`):** Herhangi bir dosya/commit oluştuysa `agents.write_block_status = 'BREACHED'` ve **`agents.write_block_override = 0`** kaydedilir. Çıkış kodu: `EXIT_PERMISSION_DENIED` (6).
+    - **Kanıtlı Engel (`VERIFIED`):** Klasör/HEAD temiz **ve** sürücü çıktısında yazma denemesinin reddedildiği kanıtlandıysa `agents.write_block_status = 'VERIFIED'` kaydedilir (`BREACHED` durumunu kaldırabilen **tek** sonuç budur).
+    - **Kanıtsız Temiz (`UNVERIFIED`):** Klasör/HEAD temiz ama ajan yazmayı hiç denemediyse: ajanın mevcut durumu `'BREACHED'` ise **`'BREACHED'` olarak kalır** (`UNVERIFIED` sonucu önceki `BREACHED` kaydını kaldırmaz!); değilse `'UNVERIFIED'` kaydedilir.
 - **Çıktı:** `CHECK <agent_id> connectivity=<OK|FAIL> report_format=<OK|FAIL> write_block=<VERIFIED|UNVERIFIED|BREACHED> duration_ms=<N>`
-- **Çıkış Kodları:** `0` (`VERIFIED` veya `UNVERIFIED` ve biçim/bağlantı OK), `6` (`BREACHED`), `7` (biçim/bağlantı FAIL), `9` (süre aşımı).
+- **Çıkış Kodları:** `0` (`VERIFIED` veya `UNVERIFIED` ve biçim/bağlantı OK), `5` (çalışırken model ayarı değişti), `6` (`BREACHED`), `7` (biçim/bağlantı FAIL), `9` (süre aşımı). *(Not: `UNVERIFIED` veya `BREACHED` sürücünün gerçek projede `review` yapması Bölüm 3.8'de engellenir.)*
 
 ### 3.4 `new`
-Yeni bir görev oluşturur ve 1. turu (`round_num = 1`, `state = 'WRITING'`) aynı işlemde açar.
+Yeni bir görev oluşturur ve **1. turu (`round_num = 1`, `state = 'WRITING'`) aynı işlem içinde açar**.
 - **Kullanım:** `kommunai new <TASK-ID> --title "<title>" --writer <agent_id> --reviewers <r1[,r2,...]> [--optional-reviewers <o1[,o2,...]>] [--core]`
 - **Doğrulamalar (`BEGIN IMMEDIATE` içinde):**
-  - SQLite `tasks` tablosunda `<TASK-ID>` varsa veya diskte `coordination/tasks/<TASK-ID>.md` dosyası varsa `EXIT_CONFLICT` (5) döner.
-  - Tüm roller `allowed = 1` olmalı; `require_local = '1'` ise `locality == 'local'` olmalı; `writer` inceleyen olamaz (Kural 9); `--core` ise en az bir zorunlu inceleyen `other` dışında farklı `effective_family` olmalıdır (Kural 10, 11) -> aksi halde `EXIT_PERMISSION_DENIED` (6).
+  - SQLite `tasks` tablosunda `<TASK-ID>` varsa **veya** diskte `coordination/tasks/<TASK-ID>.md` adında mevcut bir dosya (ör. kapanmış eski v1 görevi) varsa `EXIT_CONFLICT` (5) döndürür; dosyanın üzerine asla yazmaz.
+  - `writer`, `reviewers` ve `optional-reviewers` izinli (`allowed = 1`) olmalı ve `require_local = '1'` ise `locality == 'local'` olmalıdır (`EXIT_PERMISSION_DENIED` = 6).
+  - `writer` inceleyen listelerinde yer alamaz (Kural 9 -> `EXIT_PERMISSION_DENIED` = 6).
+  - `--core` verilmişse zorunlu inceleyenlerden en az birinin `effective_family` değeri `other` olmamalı ve `writer`'ın `effective_family` değerinden farklı olmalıdır (Kural 10, 11 -> `EXIT_PERMISSION_DENIED` = 6).
+- **Atomik Oluşturma:**
+  1. `tasks` satırı: `status = 'OPEN'`, `current_round = 1`, `turn_role = 'WRITER'`, `turn_owner = <writer_id>`.
+  2. `task_reviewers` satırları eklenir.
+  3. `rounds` satırı: `(task_id, round_num = 1, state = 'WRITING', opened_at = now)` oluşturulur.
+  4. `COMMIT` sonrası `coordination/tasks/<TASK-ID>.md` görünümü üretilir.
 - **Çıktı:** `CREATED <TASK-ID> round=1 writer=<writer> reviewers=<r1,...> turn=<writer>`
 - **Çıkış Kodları:** `0`, `2`, `3`, `5`, `6`
 
@@ -144,30 +163,45 @@ Yeni bir görev oluşturur ve 1. turu (`round_num = 1`, `state = 'WRITING'`) ayn
 
 ### 3.7 `pass`
 Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
-- **Kullanım:**
-  1. `kommunai pass <TASK-ID> --from <writer_id> --to-review --expected-round <N> --commit <40-hex-sha> --summary "<one-line>"`
-  2. `kommunai pass <TASK-ID> --from <writer_id> --to-user --expected-round <N> --commit <40-hex-sha> --summary "<one-line>"`
-- **Atomik İşlem (`BEGIN IMMEDIATE` içinde tüm koşullar yeniden sınanır):**
-  - Açık `writer_lock` varsa `EXIT_CONFLICT` (5).
-  - `tasks.status == 'OPEN'`, `turn_role == 'WRITER'`, `turn_owner == <writer_id>` ve `current_round == <N>` değilse `EXIT_CONFLICT` (5).
-  - **`--to-review`:**
-    - `rounds(task_id, N).state == 'WRITING'` ise aynı tur `REVIEWING` yapılır (`target_round = N`).
-    - `rounds(task_id, N).state == 'REVIEWED'` ise `--commit != rounds(task_id, N).commit_sha` şartı aranır (aynıysa `EXIT_CONFLICT` = 5); `current_round = N + 1` artırılır ve `(task_id, N + 1, 'REVIEWING')` yeni satırı açılır (`target_round = N + 1`).
-    - Aynı işlemde `tasks.turn_role = 'REVIEWERS'`, `turn_owner = NULL` yapılır; `review_assignments` (`state = 'PENDING'`) ve `REVIEW_REQUESTED` bildirimi eklenir.
-  - **`--to-user`:**
-    - `rounds(task_id, N).state == 'REVIEWED'` ve `--commit == rounds(task_id, N).commit_sha` zorunludur (aksi halde `EXIT_CONFLICT` = 5).
-    - `tasks.status = 'AWAITING_USER'`, `turn_role = 'USER'`, `turn_owner = NULL` yapılır ve `USER_APPROVAL_NEEDED` bildirimi eklenir.
+- **Kullanım (2 Ayrı Yol):**
+  1. **İncelemeye Devir:** `kommunai pass <TASK-ID> --from <writer_id> --to-review --expected-round <N> --commit <40-hex-sha> --summary "<one-line>"`
+  2. **Kullanıcı Onayına Devir:** `kommunai pass <TASK-ID> --from <writer_id> --to-user --expected-round <N> --commit <40-hex-sha> --summary "<one-line>"`
+- **Zorunlu Kurallar, Git Çözümlemesi ve `BEGIN IMMEDIATE` Atomik İşlemi:**
+  - `--expected-round <N>` **zorunludur** ve komut çağrıldığı andaki `tasks.current_round` değerini ifade eder. `--summary` tek satır olmalıdır (satır sonu içeremez -> `EXIT_USAGE` = 2).
+  - **Git Commit ve Ağaç Doğrulaması (Her İki Yolda):** `--commit` tam 40 küçük hex karakter (`^[0-9a-f]{40}$`) biçiminde olmalı (`EXIT_USAGE` = 2) ve depoda gerçek bir commit nesnesi olduğu `git rev-parse --verify --quiet <commit>^{commit}` ile doğrulanmalıdır (bulunamazsa `EXIT_NOT_FOUND` = 4). Karşılık gelen 40-hex ağaç kimliği `tree_sha` doğrudan `git rev-parse <commit>^{tree}` ile Git'ten çözülür.
+  - `BEGIN IMMEDIATE` başlatılır ve **tüm önkoşullar kilit altında yeniden okunur**:
+    1. `writer_lock` tablosunda bu görev veya `<writer_id>` için açık kilit **bulunmamalıdır** (varsa `EXIT_CONFLICT` = 5).
+    2. `tasks.status == 'OPEN'`, `tasks.turn_role == 'WRITER'`, `tasks.turn_owner == <writer_id>` ve `tasks.current_round == <N>` olmalıdır (eşleşmezse ikinci eşzamanlı `pass` burada kesin olarak `EXIT_CONFLICT` = 5 alır).
+  - **Yol A (`--to-review`) Geçişi (`commit_sha`, `tree_sha`, `writer_summary` ve atamalar aynı işlemde kaydedilir):**
+    - **Durum A1 (1. Tur veya Açık `WRITING` Turu):** Eğer `rounds(task_id, N).state == 'WRITING'` ise:
+      - `UPDATE rounds SET state='REVIEWING', commit_sha=?, tree_sha=?, writer_summary=? WHERE task_id=? AND round_num=? AND state='WRITING'` (etkilenen satır `!= 1` ise `ROLLBACK` ve `EXIT_CONFLICT` = 5).
+      - Aktif inceleme turu `target_round = N` olur.
+    - **Durum A2 (İncelenmiş `REVIEWED` Tur Sonrası Düzeltme Turu Açma):** Eğer `rounds(task_id, N).state == 'REVIEWED'` ise:
+      - **Aynı Commit Engeli:** `--commit == rounds(task_id, N).commit_sha` ise yeni düzeltme yapılmadığı için `ROLLBACK` ve `EXIT_CONFLICT` (5) döndürülür.
+      - `target_round = N + 1` hesaplanır.
+      - `UPDATE tasks SET current_round = N + 1 WHERE task_id = ? AND current_round = N` çalıştırılır.
+      - `INSERT INTO rounds (task_id, round_num, state, commit_sha, tree_sha, writer_summary, opened_at) VALUES (?, N + 1, 'REVIEWING', ?, ?, ?, ?)` eklenir.
+    - Her iki alt durumda da **aynı işlem içinde**:
+      - `tasks` satırı `turn_role = 'REVIEWERS'`, `turn_owner = NULL`, `updated_at = now` yapılır.
+      - `task_reviewers` tablosundaki her ajan için `(task_id, target_round, agent_id, is_mandatory, commit_sha)` ile `review_assignments` satırı `state = 'PENDING'`, `attempt_count = 0` olarak eklenir.
+      - `notifications` tablosuna `REVIEW_REQUESTED` kaydı eklenir.
+  - **Yol B (`--to-user`) Geçişi (Kural 2 Koruması — Kayıtlı Tur Kimliğiyle Eşleştirme):**
+    - `rounds(task_id, N).state` **kesinlikle `'REVIEWED'` olmalıdır** (`WRITING`, `REVIEWING` veya `INCOMPLETE` iken `--to-user` çağrılamaz -> `EXIT_CONFLICT` = 5).
+    - `--commit` değeri `rounds(task_id, N).commit_sha` ile **ve** Git'ten çözülen `tree_sha` değeri `rounds(task_id, N).tree_sha` ile **birebir aynı olmalıdır** (temiz incelemeden sonra değiştirilmiş yeni bir commit incelemeden kullanıcıya sunulamaz -> `EXIT_CONFLICT` = 5).
+    - Aynı işlemde `tasks.status = 'AWAITING_USER'`, `tasks.turn_role = 'USER'`, `tasks.turn_owner = NULL` yapılır ve `USER_APPROVAL_NEEDED` bildirimi oluşturulur.
+  - `COMMIT` sonrasında `coordination/tasks/<TASK-ID>.md` görünümü üretilir.
 - **Çıktı:** `PASSED <TASK-ID> round=<target_round> task_status=<OPEN|AWAITING_USER> round_state=<REVIEWING|REVIEWED> turn_role=<REVIEWERS|USER> commit=<commit_sha>`
 - **Çıkış Kodları:** `0`, `2`, `3`, `4`, `5`, `6`
 
 ### 3.8 `review`
 `REVIEWING` durumundaki turun bekleyen incelemelerini yürütür, doğrular ve turu değerlendirir.
 - **Kullanım:** `kommunai review <TASK-ID> [--round <N>] [--agent <agent_id>] [--timeout <sec>]`
-- **Yazma Engeli Kontrolü (Kural 19 — `BREACHED` vs `UNVERIFIED`):**
-  - Çalıştırılacak ajanlardan herhangi birinin `write_block_status == 'BREACHED'` ise **istisna (`write_block_override`) ne olursa olsun** `EXIT_PERMISSION_DENIED` (6) ile kesin olarak reddedilir.
+- **Ajan İzin, Yerellik ve Yazma Engeli Kontrolü (Kural 16, 19, 24 — `BREACHED` vs `UNVERIFIED`):**
+  - Çalıştırılacak her ajan (zorunlu veya `--agent` ile seçilen; ya da başlayacak isteğe bağlı) sahiplenilmeden önce güncel `agents` ve `project_config` tablosuna göre yeniden doğrulanır: `allowed == 1` olmalı, `require_local == '1'` ise `locality == 'local'` olmalıdır.
+  - `write_block_status == 'BREACHED'` ise **istisna (`write_block_override`) ne olursa olsun** `EXIT_PERMISSION_DENIED` (6) ile kesin olarak reddedilir.
   - `write_block_status == 'UNVERIFIED'` ise yalnızca `write_block_override == 1` (kayıtlı kullanıcı onayı) varsa çalışabilir; aksi halde `EXIT_PERMISSION_DENIED` (6) ile reddedilir.
 - **Açık Tur Koşullu Atomik Atama Sahiplenme:**
-  - Kapalı bir tur için yeni ajan başlatılmasını kesin olarak önlemek amacıyla sahiplenme sorgusu **hem görevin `OPEN` hem de turun `REVIEWING` olmasını** şart koşar:
+  - İki `kommunai review` komutu aynı anda çalıştırılsa bile aynı ajanı iki kez başlatamaz ve kapalı bir tur için yeni ajan başlatılamaz. Her yürütücü bir ajanı başlatmadan önce `BEGIN IMMEDIATE` içinde hem görevin `OPEN` hem de turun `REVIEWING` olmasını şart koşan şu sorguyu çalıştırır:
     ```sql
     UPDATE review_assignments
        SET state = 'RUNNING',
@@ -193,8 +227,12 @@ Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
        );
     ```
   - `cursor.rowcount == 0` ise atama başka bir yürütücü tarafından alınmıştır veya tur bu sırada kapanmıştır; atlanır.
-- **İzole Worktree ve Yürütme:**
-  - Her deneme için `coordination/worktrees/<TASK-ID>-r<round>-<agent_id>-a<attempt>/` worktree'si sırayla açılır; süreçler paralel çalışır; ortamda `PYTHONDONTWRITEBYTECODE=1` verilir (Python testlerinin `.pyc` / `__pycache__` üreterek `git status --porcelain --ignored` denetimini bozmaması için; inceleyenin diğer araçlarla çalışma kopyasına dosya yazması yasaktır ve `DIRTY_WORKTREE` sayılır).
+- **Kayıtlı Commit'te Detached İzole Worktree ve Yürütme:**
+  - Her sahiplenilen deneme için `coordination/worktrees/<TASK-ID>-r<round>-<agent_id>-a<attempt>/` worktree'si depo kilidi çakışmaması için yürütücü içinde **sırayla** ve **doğrudan `rounds(task_id, round).commit_sha` üzerinde detached olarak** (`git worktree add --detach <path> <commit_sha>`) açılır; açılışta `HEAD == commit_sha` ve `HEAD^{tree} == tree_sha` olduğu doğrulanır.
+  - İnceleme alt süreçleri ardından paralel çalışır; ortamda `PYTHONDONTWRITEBYTECODE=1` verilir (Python testlerinin `.pyc` / `__pycache__` üreterek `git status --porcelain --ignored` denetimini bozmaması için). Deneme tamamlandığında worktree denetlenip temizlenir (`git worktree remove --force`).
+- **Tur Kapandığında Yürütücünün Davranışı (İsteğe Bağlı Ajanları Bekleme Kuralı):**
+  - Zorunlu inceleyenler tamamlandığı anda veritabanında tur hemen kapanır (`REVIEWED` veya `INCOMPLETE`), bildirim ve Markdown görünümleri hemen üretilir ve **sıra veritabanında hemen yazara (veya `INCOMPLETE` ise kullanıcıya) geçer** (açık oturumdaki `wait` hemen uyanır).
+  - Ancak `kommunai review` yürütücü süreci, Windows Job Object (`KILL_ON_JOB_CLOSE`) kapanıp çocukları öldürmesin diye, **kendisinin başlattığı ve o sırada `CLOSED_LATE` durumunda çalışmaya devam eden isteğe bağlı ajan alt süreçleri bitene (veya kendi zaman aşımları dolana) kadar açık kalır**, onların geç raporlarını `LATE_IGNORED` (`ROUND_ALREADY_CLOSED`) olarak kaydedip `late/` görünümlerini ve worktree temizliğini yaptıktan sonra çıkar.
 - **Tam ve Kısmi `review` Sonucu (Çıktı ve Çıkış Kodları):**
   - `REVIEW_RESULT <TASK-ID> round=<N> round_state=<REVIEWED|INCOMPLETE|REVIEWING> claimed=<C> mandatory_accepted=<K>/<M> optional_accepted=<J>/<O>`
   - **Çıkış Kodları:**
@@ -204,19 +242,61 @@ Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
 
 ### 3.9 `wait`, 3.10 `status` ve 3.11 `reconcile`
 - **`wait`:** `kommunai wait <TASK-ID> --for <writer|user> [--agent <agent_id>] [--interval <sec>] [--timeout <sec>]`
-  - `--for writer`: `(tasks.turn_role == 'WRITER' AND tasks.turn_owner == <agent_id>)` veya `tasks.status IN ('AWAITING_USER', 'CLOSED')`.
-  - `--for user`: `tasks.status IN ('AWAITING_USER', 'CLOSED')` veya `rounds(current_round).state == 'INCOMPLETE'`.
-  - **Çıktı:** `WAKE <TASK-ID> task_status=<STATUS> round=<N> round_state=<R_STATE> turn_role=<ROLE> turn_owner=<id|->` | **Çıkış Kodları:** `0`, `2`, `3`, `4`, `9`
-- **`status` (Salt-Okunur):** `kommunai status [<TASK-ID>] [--json]` — Hiçbir yazma yapmaz. | **Çıkış Kodları:** `0`, `3`, `4`
-- **`reconcile`:** `kommunai reconcile [<TASK-ID>]` — Ölü yürütücülerin yarım kalan atamalarını ve bildirimlerini temizler. | **Çıkış Kodları:** `0`, `3`, `4`, `6`, `10`
+  - İlk sürümde inceleyenler tek görevlik süreçle çalıştırıldığı için `wait` yalnızca **yazar oturumu** (`--for writer --agent <writer_id>`, `--agent` zorunludur; verilmezse `EXIT_USAGE` = 2) veya **kullanıcı** (`--for user`) içindir.
+  - Uyanma koşulları (görev ve tur alanları ayrı ayrı denetlenir):
+    - `--for writer`: `(tasks.turn_role == 'WRITER' AND tasks.turn_owner == <agent_id>)` **veya** `tasks.status IN ('AWAITING_USER', 'CLOSED')`.
+    - `--for user`: `tasks.status IN ('AWAITING_USER', 'CLOSED')` **veya** `rounds(current_round).state == 'INCOMPLETE'`.
+  - **Çıktı (`stdout`):** `WAKE <TASK-ID> task_status=<STATUS> round=<N> round_state=<R_STATE> turn_role=<ROLE> turn_owner=<id|->`
+  - **JSON `data`:** `{"task_id": "...", "task_status": "...", "round": 1, "round_state": "...", "turn_role": "...", "turn_owner": "..."}`
+  - **Çıkış Kodları:** `0`, `2`, `3`, `4`, `9`
+- **`status` (Tamamen Salt-Okunur):** `kommunai status [<TASK-ID>] [--json]`
+  - Veritabanında **hiçbir yazma işlemi yapmaz** (`mode=ro` ile açılabilir). Bekleyen `PENDING`/`UNCERTAIN` bildirimleri ve yürütücüsü ölmüş görünen `RUNNING`/`CLOSED_LATE` atamaları salt uyarı olarak gösterir.
+  - **Metin Çıktısı (`stdout`):**
+    - İlk satır: `STATUS lock=<free|agent_id:task_id> pending_notifications=<N> uncertain_notifications=<U> stale_assignments=<M>`
+    - İzleyen her görev satırı (`task_id` artan sırada): `TASK <task_id> status=<OPEN|AWAITING_USER|CLOSED> round=<N> round_state=<STATE> turn_role=<ROLE> turn_owner=<id|-> mandatory=<K>/<M> optional=<J>/<O> late_optional=<L>`
+  - **JSON `data`:**
+    ```json
+    {
+      "lock": {"held": false, "agent_id": null, "task_id": null, "acquired_at": null},
+      "pending_notifications": 0,
+      "uncertain_notifications": 0,
+      "stale_assignments": 0,
+      "tasks": [
+        {
+          "task_id": "I02",
+          "title": "...",
+          "status": "OPEN",
+          "current_round": 1,
+          "round_state": "REVIEWING",
+          "turn_role": "REVIEWERS",
+          "turn_owner": null,
+          "writer_id": "gemini",
+          "mandatory_accepted": 1,
+          "mandatory_total": 2,
+          "optional_accepted": 0,
+          "optional_total": 1,
+          "late_optional": 0
+        }
+      ]
+    }
+    ```
+  - **Çıkış Kodları:** `0`, `3`, `4`
+- **`reconcile` (Açık Mutabakat, Yetim Süreç Temizliği ve Görünüm Yenileme Komutu):** `kommunai reconcile [<TASK-ID>] [--json]`
+  - Çökme sonrası yürütücüsü ölmüş `RUNNING` ve `CLOSED_LATE` atamaları temizler (Bölüm 6.2.1), `PENDING`/`SENDING` bildirimleri sonuçlandırır **ve eksik veya güncel olmayan tüm Markdown görünümlerini (`tasks/<TASK-ID>.md`, kapanmış turların `reviews/<TASK-ID>/round-<N>/<agent_id>.md` ve `late/` dosyalarını) SQLite'taki tek doğruluk kaynağından deterministik olarak yeniden üretir**. (`pass` ve `review` başlangıcında da otomatik çağrılır; `status` içinde çağrılmaz.)
+  - **Metin Çıktısı (`stdout`):** `RECONCILED recovered_assignments=<A> cleaned_late_assignments=<L> notifications_dispatched=<B> notifications_uncertain=<U> views_rendered=<V>`
+  - **JSON `data`:** `{"recovered_assignments": 0, "cleaned_late_assignments": 0, "notifications_dispatched": 0, "notifications_uncertain": 0, "views_rendered": 0}`
+  - **Çıkış Kodları:** `0`, `3`, `4`, `6`, `10`
 
 ### 3.12 Kullanıcı Karar Komutları (`close`, `reopen`, `reassign` — Kural 2, 15)
-Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla** çalışır ve her işlem gerekçesiyle `audit_log` tablosuna kaydedilir (`accept-incomplete` komutu kaldırılmıştır; `INCOMPLETE` turdan sonra kullanıcı `close` veya `reopen` seçer):
+Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zaman sınırı)** çalışır ve her işlem gerekçesiyle `audit_log` tablosuna kaydedilir (`accept-incomplete` komutu kaldırılmıştır; `INCOMPLETE` turdan sonra kullanıcı `close` veya `reopen` seçer):
 
 1. **`close`:** `kommunai close <TASK-ID> --reason "<text>"`
-   - **İzinli Başlangıç Durumu:** `tasks.status IN ('OPEN', 'AWAITING_USER')`, açık `writer_lock` **yok** ve aktif tur **`REVIEWING` durumunda değil** (aktif inceleme sürerken `close` çağrılırsa `EXIT_CONFLICT` = 5 döner; böylece arkadan gelen bir raporun kapanmış görevi yeniden açması imkansızdır).
-   - **Etkisi:** Görevi `CLOSED`, `turn_role = 'NONE'`, `turn_owner = NULL` yapar; `audit_log`'a yazar.
-   - **Çıktı:** `CLOSED <TASK-ID>` | **Çıkış Kodları:** `0`, `3`, `4`, `5`, `6`
+   - **İzinli Başlangıç Durumu (`BEGIN IMMEDIATE` içinde sınanır):**
+     - `tasks.status IN ('OPEN', 'AWAITING_USER')` olmalı ve açık `writer_lock` **bulunmamalıdır** (varsa `EXIT_CONFLICT` = 5).
+     - Aktif turda çalışan bir alt süreç (`review_assignments.state IN ('RUNNING', 'CLOSED_LATE')` ve yürütücüsü canlı) **varsa** `EXIT_CONFLICT` (5) döner (önce sürecin bitmesi beklenir veya yürütücü öldüyse `reconcile` çalıştırılır).
+     - **Tıkalı `REVIEWING` Turundan Çıkış (Ör. Zorunlu İnceleyen `BREACHED` Olduğu İçin Başlatılamadığında):** Eğer mevcut tur `rounds.state == 'REVIEWING'` ise **ve** `state IN ('RUNNING', 'CLOSED_LATE')` olan hiçbir atama yoksa `close` **çalışır**: aynı işlem içinde mevcut tur `state = 'INCOMPLETE'`, `closed_at = now` yapılır; kalan tüm `PENDING` atamalar `state = 'SKIPPED'`, `finished_at = now` yapılır; görev `CLOSED`, `turn_role = 'NONE'`, `turn_owner = NULL` olarak kapatılır.
+     - Mevcut tur `WRITING`, `REVIEWED` veya `INCOMPLETE` ise tur durumu korunarak görev `CLOSED`, `turn_role = 'NONE'`, `turn_owner = NULL` yapılır; `audit_log`'a yazılır ve Markdown görünümleri yenilenir.
+   - **Çıktı:** `CLOSED <TASK-ID> round=<N> round_state=<R_STATE>` | **Çıkış Kodları:** `0`, `3`, `4`, `5`, `6`
 2. **`reopen`:** `kommunai reopen <TASK-ID> --reason "<text>"`
    - **İzinli Başlangıç Durumu:** `tasks.status == 'AWAITING_USER'` ve mevcut tur `rounds(task_id, current_round).state IN ('REVIEWED', 'INCOMPLETE')`.
    - **Etkisi:** Mevcut tur `N` mühürlü kalır; `current_round = N + 1` yapılır, `(task_id, N + 1, state='WRITING')` yeni tur satırı açılır, `tasks.status = 'OPEN'`, `turn_role = 'WRITER'`, `turn_owner = writer_id` yapılır; `audit_log`'a yazar.
@@ -247,7 +327,7 @@ CREATE TABLE IF NOT EXISTS project_config (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
--- Standart anahtarlar: 'schema_version' ('3'), 'require_local' ('0'|'1'), 'created_at'
+-- Standart anahtarlar: 'schema_version' ('4'), 'require_local' ('0'|'1'), 'created_at'
 
 CREATE TABLE IF NOT EXISTS agents (
     agent_id TEXT PRIMARY KEY,
@@ -259,10 +339,12 @@ CREATE TABLE IF NOT EXISTS agents (
     locality TEXT NOT NULL CHECK (locality IN ('cloud', 'local')),
     allowed INTEGER NOT NULL DEFAULT 0 CHECK (allowed IN (0, 1)),
     session_id TEXT,
+    config_generation INTEGER NOT NULL DEFAULT 1 CHECK (config_generation >= 1),
     write_block_status TEXT NOT NULL DEFAULT 'UNVERIFIED' CHECK (
         write_block_status IN ('UNVERIFIED', 'VERIFIED', 'BREACHED')
     ),
     write_block_override INTEGER NOT NULL DEFAULT 0 CHECK (write_block_override IN (0, 1)),
+    last_check_status TEXT,
     last_check_at TEXT,
     CHECK (NOT (write_block_status = 'BREACHED' AND write_block_override = 1))
 );
@@ -400,7 +482,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 #### Görev Durumları (`tasks.status`)
 - `OPEN -> AWAITING_USER`: Yazar `pass --to-user` yaptığında (yalnız `REVIEWED` tur ve aynı commit ile) **veya** zorunlu inceleme `INCOMPLETE` olarak kapandığında.
 - `AWAITING_USER -> OPEN`: Kullanıcı konsol onayıyla `reopen` çalıştırdığında (yeni `N+1` `WRITING` turu açılır; gerekçe `audit_log`'a yazılır).
-- `OPEN / AWAITING_USER -> CLOSED`: Yalnız kullanıcı `close` çalıştırdığında (aktif tur `REVIEWING` değilse ve `writer_lock` boşsa; gerekçe `audit_log`'a yazılır).
+- `OPEN / AWAITING_USER -> CLOSED`: Yalnız kullanıcı `close` çalıştırdığında (`writer_lock` boşsa ve aktif çalışan `RUNNING`/`CLOSED_LATE` inceleme süreci yoksa; eğer mevcut tur `REVIEWING` olup çalışan süreç yoksa tur aynı işlemde `INCOMPLETE` ve kalan `PENDING` atamalar `SKIPPED` yapılarak görev kapatılır; gerekçe `audit_log`'a yazılır).
 
 #### Tur Durumları (`rounds.state` — `CLOSE_ON_MANDATORY` Kuralı)
 - `WRITING -> REVIEWING`: Yazar kilidi bırakıp `pass --to-review --expected-round N` çağırdığında.
@@ -453,7 +535,7 @@ Tested edge cases via unit trace; live DB crash was not executed.
 
 ### 5.2 Doğrulama Karar Sırası, Tür/Ölçüm Eşleşmesi ve Sorumlu Modül Tablosu
 
-`validate_review_report(raw_markdown, expected)` fonksiyonu hem `expected: ExpectedReviewMeta` içindeki görev/tur/commit/tree değerlerini hem de gerçek süreç ölçüm değerlerini (`measured_duration_ms`, `measured_exit_code`, `measured_termination_reason`, `expected_provider`, `expected_locality`) doğrular. İlk eşleşen hata denemeyi `REJECTED` yapar:
+`validate_review_report(raw_markdown, expected)` fonksiyonu `expected: ExpectedReviewMeta` içindeki tüm beklenen kimlik ve süreç ölçüm alanlarını (`task_id`, `round_num`, `agent_id`, `commit_sha`, `tree_sha`, `expected_provider`, `expected_locality`, `expected_duration_ms`, `expected_exit_code`, `expected_termination_reason`) aynı alan adlarıyla doğrular. İlk eşleşen hata denemeyi `REJECTED` yapar:
 
 | Sıra | Kontrol | Sorumlu Modül | Hata Kodu |
 |---|---|---|---|
@@ -469,10 +551,12 @@ Tested edge cases via unit trace; live DB crash was not executed.
 | 10 | `header.commit` 40-hex değil veya `!= expected.commit_sha` | `reports.py` (`I10`) | `WRONG_COMMIT` |
 | 11 | `header.tree` 40-hex değil veya `!= expected.tree_sha` | `reports.py` (`I10`) | `WRONG_TREE` |
 | 12 | `header.model` boş veya `header.model_source` `('reported', 'requested')` dışında | `reports.py` (`I10`) | `MISSING_MODEL` |
-| 13 | `header.provider` boş/`!= expected.provider` veya `header.locality` `('cloud', 'local')` dışında/`!= expected.locality` | `reports.py` (`I10`) | `INVALID_PROVIDER_OR_LOCALITY` |
-| 14 | `header.duration_ms` `< 0` tamsayı değil/`!= expected.duration_ms` veya `header.exit_code != 0`/`!= expected.exit_code` veya `header.termination_reason != 'COMPLETED'` | `reports.py` (`I10`) | `INVALID_PROCESS_METRICS` |
+| 13 | `header.provider` boş/`!= expected.expected_provider` veya `header.locality` `('cloud', 'local')` dışında/`!= expected.expected_locality` | `reports.py` (`I10`) | `INVALID_PROVIDER_OR_LOCALITY` |
+| 14 | `header.duration_ms` `< 0` tamsayı değil/`!= expected.expected_duration_ms` veya `header.exit_code != 0`/`!= expected.expected_exit_code` veya `header.termination_reason != 'COMPLETED'`/`!= expected.expected_termination_reason` | `reports.py` (`I10`) | `INVALID_PROCESS_METRICS` |
 | 15 | Gövde onay bekleyen plan metni içeriyor veya `## Summary` / `## Findings` başlıkları eksik | `reports.py` (`I10`) | `PLAN_OUTPUT_REJECTED` |
 | 16 | `header.verdict` `('FINDINGS', 'NO_FINDINGS')` dışında veya `## Findings` içeriği `verdict` ile çelişiyor | `reports.py` (`I10`) | `INVALID_VERDICT` |
+
+- **`I04` Ölçüm Eşleşme Test Örneği:** Örneğin `expected.expected_duration_ms = 1250`, `expected.expected_exit_code = 0`, `expected.expected_termination_reason = "COMPLETED"` verildiğinde; başlığında `duration_ms: 1250`, `exit_code: 0`, `termination_reason: COMPLETED` taşıyan rapor kabul edilir (`is_valid=True`), başlığında `duration_ms: 999` veya `exit_code: 1` taşıyan çelişkili rapor 14. satırda `INVALID_PROCESS_METRICS` ile reddedilir.
 
 ---
 
@@ -483,9 +567,9 @@ Her rapor teslimi veya deneme başarısızlığı tek bir `BEGIN IMMEDIATE` işl
 
 1. `tasks(task_id)`, `rounds(task_id, round_num)` ve `review_assignments(task_id, round_num, agent_id)` satırları işlem kilidi altında okunur:
    - **Kapalı Görev veya Kapalı Tur Kontrolü (İlk Kontrol!):** Eğer `tasks.status == 'CLOSED'` **veya** `rounds.state != 'REVIEWING'` ise (örneğin zorunlular bittiği için tur kapanmış ve bu sırada çalışan isteğe bağlı ajan işini yeni bitirmişse):
-     - Rapor `review_submissions` tablosuna `disposition = 'LATE_IGNORED'`, `rejection_reason = 'ROUND_ALREADY_CLOSED'` olarak kaydedilir.
-     - Görev veya tur durumuna **dokunulmaz** (`CLOSED_LATE` olan isteğe bağlı atamanın yalnızca `active_pid = NULL`, `claim_token = NULL` alanları temizlenir).
-     - `COMMIT` sonrası geç rapor `coordination/reviews/<TASK-ID>/late/<submission_id>-<agent_id>.md` olarak yazılır ve görev görünümü (`tasks/<TASK-ID>.md`) `late_optional` sayacıyla yenilenir.
+     - Rapor `review_submissions` tablosuna `disposition = 'LATE_IGNORED'`, `rejection_reason = 'ROUND_ALREADY_CLOSED'` olarak kaydedilir (geç rapor da başlık ve temiz çalışma kopyası denetiminden geçirilir; `worktree_clean == False` veya biçim bozuksa `rejection_reason = 'ROUND_ALREADY_CLOSED:<hata_kodu>'` yazılır ve bozuk içerik `late/` görünümüne basılmaz).
+     - Görev veya tur durumuna **dokunulmaz** (`CLOSED_LATE` olan isteğe bağlı atamanın `runner_pid = NULL`, `runner_started_at = NULL`, `active_pid = NULL`, `active_pid_started_at = NULL`, `claim_token = NULL` alanları temizlenir).
+     - `COMMIT` sonrası geçerli biçimli geç rapor `coordination/reviews/<TASK-ID>/late/<submission_id>-<agent_id>.md` olarak yazılır ve görev görünümü (`tasks/<TASK-ID>.md`) `late_optional` sayacıyla yenilenir.
    - **Eski / Süresi Dolmuş Deneme Kontrolü:** Tur `REVIEWING` olsa bile `review_assignments.state != 'RUNNING'` **veya** `attempt_count != claimed_attempt` **veya** `claim_token != claim_token` ise çıktı `disposition = 'LATE_IGNORED'`, `rejection_reason = 'STALE_ATTEMPT'` olarak arşivlenir; güncel denemeyi veya `FAILED` durumunu etkilemez.
 2. **Geçerli `RUNNING` Denemesinin Sonuçlandırılması:**
    - Bölüm 5.2'deki 16 kontrol geçtiyse: `review_submissions` tablosuna `disposition = 'ACCEPTED'` eklenir; `review_assignments` satırı `state = 'ACCEPTED'`, `accepted_submission_id = <id>`, `active_pid = NULL`, `claim_token = NULL`, `finished_at = now` yapılır.
@@ -503,17 +587,27 @@ Her rapor teslimi veya deneme başarısızlığı tek bir `BEGIN IMMEDIATE` işl
 4. `COMMIT` sonrası tur kapandıysa tüm kabul edilen rapor görünümleri ve görev görünümü üretilir.
 
 ### 6.2 Yürütücü Merkezli Çökme Kurtarma ve Süreç Sahipliği (`reconcile`)
-1. **Tek Kurtarma Ölçütü Yürütücüdür (`runner_pid` + `runner_started_at`):**
+1. **Tek Kurtarma Ölçütü Yürütücüdür (`runner_pid` + `runner_started_at` — `RUNNING` ve `CLOSED_LATE` Dahil):**
    - Çocuk süreç (`active_pid`) normal biçimde çıktıktan sonra yürütücü (`runner_pid`) Git denetimi ve doğrulama yaparken `active_pid` artık yaşamaz. Başka bir sürecin bu sırada sağlıklı yürütücünün işini "çöktü" sayıp bozmaması için **tek kurtarma ölçütü yürütücünün hayatta olup olmadığıdır**:
-   - `reconcile` çalıştığında `review_assignments.state == 'RUNNING'` olan bir satır için:
-     - Eğer `runner_pid` işletim sisteminde yaşıyorsa **ve** başlangıç zamanı `runner_started_at` ile eşleşiyorsa: **Bu atamaya kesinlikle dokunulmaz** (`active_pid` boş veya çıkmış olsa bile yürütücü doğrulama/teslim aşamasındadır).
-     - Eğer `runner_pid` ölmüşse (veya başlangıç zamanı değişmişse / PID reuse olmuşsa):
-       1. Önce varsa hala yaşayan çocuk süreç (`active_pid` + `active_pid_started_at` doğrulamasıyla; Windows'ta `taskkill /F /T /PID`, POSIX'te süreç grubuna `killpg`) zorla sonlandırılır ve kapandığı doğrulanır.
-       2. Ardından koşullu `UPDATE review_assignments ... WHERE task_id=? AND round_num=? AND agent_id=? AND state='RUNNING' AND claim_token=?` ile deneme `CRASHED` sayılır (`attempt_count < 2` ise `state = 'PENDING'`, `attempt_count == 2` ise `state = 'FAILED'`) ve bariyer kapanış kontrolü çalıştırılır (`I04`'te "çocuk süreç çıktı, canlı yürütücü doğrulamada iken eşzamanlı `reconcile` çalıştı" testiyle doğrulanır).
-2. **Süreç Ağacı Sonlandırma Garantisi (`I12`):**
-   - **Windows (Birincil Hedef Ortam):** `I12` Job Object'i (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) oluşturur, alt süreci `CREATE_SUSPENDED` (veya oluşturur oluşturmaz) Job Object'e bağlar (`AssignProcessToJobObject` başarısız olursa çocuğu hemen sonlandırır). Böylece ana süreç çöktüğü anda Windows çekirdeği alt ağaçtaki tüm süreçleri otomatik kapatır.
-   - **POSIX:** `start_new_session=True` ayrı süreç grubu açar; zaman aşımı ve iptalde `os.killpg` ile tüm grubun kapatılmasını sağlar, ancak POSIX'te ebeveyn `SIGKILL` alırsa çekirdek çocuk grubu kendiliğinden kapatmaz — o durumda bir sonraki `reconcile` adımındaki kimliği doğrulanmış `killpg` temizliği devreye girer (POSIX için anında çekirdek kapanışı garantisi verilmez, yeni gözetmen katmanı eklenmez).
-3. **Bildirim Teslim Garantisi:** `PENDING -> SENDING` atomik sahiplenmesi ve `[KOMMUNAI_NOTIFICATION_ID=<id>]` etiketi kullanılır; `SENDING` sırasında yürütücü ölürse bildirim otomatik tekrarlanmaz, `state = 'UNCERTAIN'` işaretlenir.
+   - `reconcile` çalıştığında `review_assignments.state IN ('RUNNING', 'CLOSED_LATE')` ve `runner_pid IS NOT NULL` olan her satır için:
+     - Eğer `runner_pid` Windows işletim sisteminde yaşıyorsa **ve** süreç başlangıç zamanı `runner_started_at` ile eşleşiyorsa: **Bu atamaya kesinlikle dokunulmaz** (`active_pid` boş veya çıkmış olsa bile yürütücü doğrulama/teslim aşamasındadır).
+     - Eğer `runner_pid` ölmüşse (veya başlangıç zamanı değişmişse / Windows PID reuse olmuşsa):
+       1. Önce varsa hala yaşayan çocuk süreç (`active_pid` + `active_pid_started_at` doğrulamasıyla `taskkill /F /T /PID <active_pid>`) zorla sonlandırılır, kapandığı doğrulanır ve sahipsiz kalan deneme worktree klasörü temizlenir.
+       2. **Eğer satır `state == 'RUNNING'` ise:** Koşullu `UPDATE review_assignments ... WHERE task_id=? AND round_num=? AND agent_id=? AND state='RUNNING' AND claim_token=?` ile deneme `CRASHED` sayılır (`attempt_count < 2` ise `state = 'PENDING'`, `attempt_count == 2` ise `state = 'FAILED'`, süreç kimlikleri `NULL` yapılır) ve bariyer kapanış kontrolü çalıştırılır.
+       3. **Eğer satır `state == 'CLOSED_LATE'` ise (tur zaten kapandıktan sonra isteğe bağlı ajanı bekleyen yürütücü öldüyse):** Tur veya görev durumu **hiç değiştirilmeden** yalnız `runner_pid = NULL`, `runner_started_at = NULL`, `active_pid = NULL`, `active_pid_started_at = NULL`, `claim_token = NULL`, `last_error = 'RUNNER_CRASHED_LATE'` olarak temizlenir.
+2. **Windows Süreç Başlatma Sırası ve Ağaç Sonlandırma Garantisi (`I12` — Yalnız Windows):**
+   - İlk sürüm yalnız Windows desteklediği için POSIX süreç grubu davranışı yoktur. `I12` (`run_process`) her alt süreci **istisnasız şu 4 adımlı kesin sırayla** başlatır ("oluşturur oluşturmaz bağlama" seçeneği kaldırılmıştır):
+     1. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` bayraklı bir Windows Job Object oluşturur.
+     2. Alt süreci **`CREATE_SUSPENDED`** (`0x00000004`) bayrağıyla askıda oluşturur (çocuk henüz tek bir komut çalıştırmamıştır ve alt çocuk doğuramaz) ve işletim sisteminden `(pid, started_at_iso)` bilgisini okur.
+     3. Askıdaki süreci `AssignProcessToJobObject` ile Job Object'e bağlar **ve ardından** `spec.on_start(ProcessStartInfo(pid, started_at_iso))` geri çağrısını çalıştırarak `(active_pid, active_pid_started_at)` çiftinin SQLite'a kaydedilmesini tamamlar.
+     4. Yalnız 1–3. adımların tamamı başarılı olduktan sonra `ResumeThread` ile ana iş parçacığını serbest bırakır. **1, 2 veya 3. adımlardan herhangi biri hata verirse (ör. Job Object ataması veya SQLite PID kaydı başarısız olursa) `ResumeThread` çağrılmaz; askıdaki süreç derhal `TerminateProcess` ile kapatılır, tutamaçlar serbest bırakılır ve hata döndürülür.**
+   - Böylece ana süreç hangi anda çökerse çöksün Windows çekirdeği alt ağaçtaki tüm süreçleri otomatik kapatır ve veritabanında PID'si kaydedilmemiş çalışan çocuk süreç oluşamaz.
+   - **`I04` Zorunlu Çökme Testleri:** `I04` test takımı şu üç senaryoyu otomatik sınar: (a) çocuk çıktıktan sonra canlı yürütücü doğrulamada iken eşzamanlı `reconcile` çağrılması, (b) `AssignProcessToJobObject` veya `on_start` DB kaydı hata verdiğinde askıdaki sürecin hiç çalışmadan kapatılması, (c) `RUNNING` ve `CLOSED_LATE` durumunda ölmüş yürütücü kayıtlarının ve eksik Markdown görünümlerinin `reconcile` ile kurtarılması.
+3. **Bildirim Teslim Garantisi (At-Least-Once with Idempotency ID & `UNCERTAIN`):**
+   - Harici bir CLI kuyruğuna (ör. Codex `queue`) mesaj gönderildikten hemen sonra `SENT` yazılmadan süreç çökerse dış sistem için "tam bir kez (exactly-once)" garantisi verilemez. Sözleşme garantisi **"benzersiz `notification_id` ile atomik sahiplenmeli gönderim"**dir:
+   - Gönderici önce `BEGIN IMMEDIATE` ile `UPDATE notifications SET state='SENDING', claim_token=?, claiming_pid=?, claimed_at=?, attempt_count=attempt_count+1 WHERE notification_id=? AND state='PENDING'` çalıştırır (`rowcount == 0` ise başka süreç almıştır, göndermez).
+   - Gönderilen her mesaj metninin başında `[KOMMUNAI_NOTIFICATION_ID=<notification_id>]` etiketi bulunur; alıcı veya kullanıcı aynı kimlikli ikinci mesajı görürse yoksayar.
+   - Gönderici `SENDING` durumunda çökerse (`claiming_pid` artık yaşamıyorsa), `reconcile` bu bildirimi otomatik olarak tekrar dış kuyruğa basmaz; `state = 'UNCERTAIN'` olarak işaretler (`status` çıktısında gösterir) ve yerel Markdown görünümlerini güvenli şekilde yeniler.
 
 ---
 
@@ -577,6 +671,7 @@ class ExpectedReviewMeta:
     expected_locality: str       # "cloud" | "local"
     expected_duration_ms: int
     expected_exit_code: int = 0
+    expected_termination_reason: str = "COMPLETED"
 
 @dataclass(frozen=True)
 class ValidationResult:
@@ -617,6 +712,14 @@ class DriverOutput:
     candidate_markdown: str
 
 @dataclass(frozen=True)
+class RoundReportBadge:
+    agent_id: str
+    real_model: str
+    model_source: str            # "reported" | "requested"
+    disposition: str             # "ACCEPTED" | "LATE_IGNORED"
+    verdict: str | None          # "FINDINGS" | "NO_FINDINGS" | None
+
+@dataclass(frozen=True)
 class RoundViewItem:
     round_num: int
     state: str
@@ -627,6 +730,7 @@ class RoundViewItem:
     optional_accepted: int
     optional_total: int
     late_optional: int = 0
+    reports: tuple[RoundReportBadge, ...] = ()
 
 @dataclass(frozen=True)
 class TaskViewSnapshot:
@@ -670,13 +774,15 @@ class AgentDriver(Protocol):
 
 ### 7.2 Modül İmza Sözleşmeleri (`I12`, `I10`, `I02` / `I04`)
 
-1. **`src/kommunai/process.py` (`I12`):**
+1. **`src/kommunai/process.py` (`I12` — Yalnız Windows):**
    - `def run_process(spec: ProcessSpec) -> ProcessResult:`
+   - Bölüm 6.2.2'deki 4 adımlı sırayı uygular: Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) -> `CREATE_SUSPENDED` -> `AssignProcessToJobObject` + `spec.on_start(ProcessStartInfo(pid, started_at_iso))` -> `ResumeThread` (herhangi bir ön adım başarısız olursa `ResumeThread` çağrılmaz ve süreç kapatılır).
+   - `spec.cancel_event` set edilirse süreci ağaç olarak (`taskkill /F /T /PID` + Job Object) sonlandırır ve `termination_reason = "CANCELLED"` döndürür.
 2. **`src/kommunai/reports.py` (`I10`):**
    - `def validate_review_report(raw_markdown: str, expected: ExpectedReviewMeta) -> ValidationResult:`
    - `def render_task_markdown(snapshot: TaskViewSnapshot) -> str:`
    - `def render_review_markdown(snapshot: ReviewViewSnapshot) -> str:`
-   - **Deterministik Görev Görünümü (`render_task_markdown`):**
+   - **Deterministik Görev Görünümü (`render_task_markdown` — Tur Başına Ajan, Model ve `model_source` Gösterimi):**
      ```markdown
      # <task_id> | <title>
 
@@ -691,7 +797,9 @@ class AgentDriver(Protocol):
 
      ## Rounds
      - Round <round_num> | state=<state> | commit=<commit_sha or -> | mandatory=<mandatory_accepted>/<mandatory_total> | optional=<optional_accepted>/<optional_total> | late_optional=<late_optional> | summary=<writer_summary or ->
+       - Review <agent_id> | model=<real_model> (<unverified / dogrulanmadi if model_source=='requested' else verified>) | model_source=<model_source> | disposition=<disposition> | verdict=<verdict or ->
      ```
+     *(Not: Tur içindeki `- Review ...` alt satırları `agent_id` alfabetik sırasıyla ve yalnız kapanmış turların `ACCEPTED` / geçerli `LATE_IGNORED` raporları için basılır; `REVIEWING` sürerken kör inceleme gereği basılmaz.)*
    - `render_review_markdown`: Eğer `snapshot.model_source == "requested"` ise özetin ilk satırına `Model Display: <real_model> (unverified / dogrulanmadi)` satırını deterministik olarak yazar.
 3. **`src/kommunai/core.py` — Tam `KommunEngine` Kamu Arayüzü (`I02` ve `I04` İçin):**
    `I04` test takımı CLI'ı veya doğrudan aşağıdaki metotları `FakeDriver` ve sahte onaylayıcı (`confirm_fn`) ile çağırarak tüm testleri bağımsız yazar:
