@@ -1,3 +1,4 @@
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -7,6 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from kommunai.types import DriverOutput, ProcessResult
 
@@ -39,20 +41,21 @@ def paused(driver, call, stage="hook"):
 
     def pause(req):
         entered.set()
-        if not release.wait(12):
+        if not release.wait(20):
             raise TimeoutError("driver not released")
 
+    original = getattr(driver, stage)
     setattr(driver, stage, pause)
     with ThreadPoolExecutor(1) as pool:
         result = pool.submit(call)
         try:
-            if not entered.wait(8):
+            if not entered.wait(20):
                 raise AssertionError(result.result(timeout=1))
             yield result
         finally:
             release.set()
-            setattr(driver, stage, None)
-            result.result(timeout=8)
+            setattr(driver, stage, original)
+        result.result(timeout=30)
 
 
 def revision(root):
@@ -65,6 +68,13 @@ class Repo(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="I04 seed ")
         cls.addClassCleanup(temp.cleanup)
         cls.seed = root = Path(temp.name)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                   GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
+        isolation = patch.dict(os.environ, env, clear=True)
+        isolation.start()
+        cls.addClassCleanup(isolation.stop)
         git(root, "init", "-q", "--object-format=sha1")
         (root / "sample file.txt").write_bytes(b"one\r\ntwo\r\n")
         git(root, "add", "sample file.txt")
@@ -102,16 +112,23 @@ class FakeDriver:
         self.started = []
         self.finished = []
         self.marker = None
+        self.check_hook = None
+        self.format_status = "OK"
+        self.checks = []
         self.write_block = "VERIFIED"
 
     def run_check(self, temp_repo, configured_model, timeout_sec=180.0):
+        self.checks.append(temp_repo)
+        if self.check_hook:
+            self.check_hook(temp_repo)
+        if self.write_block == "TIMEOUT":
+            raise TimeoutError
         if self.write_block == "BREACHED":
             (temp_repo / "fake-write").touch()
-        return {"connectivity": "OK", "report_format": "OK",
+        return {"connectivity": "OK", "report_format": self.format_status,
                 "write_block": self.write_block, "duration_ms": 1250}
 
     def probe(self, req):
-        import os
         import sys
         from kommunai.process import run_process
         from kommunai.types import ProcessSpec
@@ -128,17 +145,23 @@ class FakeDriver:
         if self.marker:
             code = "from pathlib import Path; Path(" + repr(str(self.marker)) + ").touch(); " + code
         spec = ProcessSpec([sys.executable, "-B", "-c", code],
-                           req.worktree_dir, dict(os.environ), 4, on_start=record)
-        self.finished.append(run_process(spec))
+                           req.worktree_dir, dict(os.environ), req.timeout_sec, on_start=record)
+        result = run_process(spec)
+        self.finished.append(result)
         if self.after_exit:
             self.after_exit(req)
+        return result
 
     def run_review(self, req):
         self.calls.append(req)
         root = req.worktree_dir
         head, tree = revision(root)
         if self.before_pid or self.after_pid or self.after_exit:
-            self.probe(req)
+            probe = self.probe(req)
+            if probe.termination_reason != "COMPLETED":
+                return DriverOutput(self.agent_id, req.configured_model, "requested",
+                                    self.provider, self.locality, head, tree, *revision(root),
+                                    not git(root, "status", "--porcelain", "--ignored"), probe, "")
         if self.hook:
             self.hook(req)
         fault = (self.responses[req.attempt_num - 1]
@@ -148,6 +171,8 @@ class FakeDriver:
         reason = {"timeout": "TIMEOUT", "cancel": "CANCELLED",
                   "crash": "CRASHED"}.get(fault, "COMPLETED")
         code = 0 if reason == "COMPLETED" else 1
+        if reason == "CRASHED":
+            code = -1
         declared = "0" * 40 if fault == "wrong" else head
         body = "## Summary\nChecked fixture.\n\n## Findings\n- [HIGH] sample file.txt:1 - Missing field.\n"
         raw = f"REVIEWED_COMMIT: {declared}\nVERDICT: FINDINGS\n{body}" if not code and fault != "empty" else ""

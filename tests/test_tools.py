@@ -2,6 +2,7 @@ import threading
 import subprocess
 import sys
 from dataclasses import replace
+from unittest.mock import patch
 
 from kommunai.types import ReviewRequest
 from tests.support import FakeDriver, Repo, git, paused, race
@@ -35,12 +36,16 @@ class Tools(Repo):
     def test_check_fixture(self):
         driver = FakeDriver("claude")
         for status in ("VERIFIED", "UNVERIFIED", "BREACHED"):
+            repo = self.root / status
+            repo.mkdir()
+            git(repo, "init", "-q")
+            git(repo, "commit", "--allow-empty", "-qm", "empty")
             driver.write_block = status
-            self.assertEqual(driver.run_check(self.root, "claude-test"), {
+            self.assertEqual(driver.run_check(repo, "claude-test"), {
                 "connectivity": "OK", "report_format": "OK",
                 "write_block": status, "duration_ms": 1250,
             })
-            self.assertEqual((self.root / "fake-write").exists(), status == "BREACHED")
+            self.assertEqual((repo / "fake-write").exists(), status == "BREACHED")
 
     def test_pause_and_race(self):
         driver = FakeDriver("claude")
@@ -54,7 +59,11 @@ class Tools(Repo):
         self.assertIn("commit: " + self.sha, out.candidate_markdown)
         self.assertEqual(driver.calls, [self.req])
 
-    def test_faults_and_retry(self):
+    @patch("tests.support.git", return_value="")
+    def test_faults_and_retry(self, git_command):
+        # This matrix checks synthetic outcomes only. Real Git is covered separately.
+        git_command.side_effect = lambda root, cmd, *args: (
+            f"{self.sha} {self.tree}" if cmd == "log" else "")
         for fault, reason in [("timeout", "TIMEOUT"), ("cancel", "CANCELLED"),
                               ("crash", "CRASHED"), ("empty", "COMPLETED")]:
             with self.subTest(fault=fault):
@@ -71,6 +80,8 @@ class Tools(Repo):
         driver = FakeDriver("claude", "wrong")
         driver.hook = lambda req: (req.worktree_dir / "unexpected").touch()
         out = driver.run_review(self.req)
+        self.assertEqual(out.process_result.stdout.splitlines()[:2],
+                         ["REVIEWED_COMMIT: " + "0" * 40, "VERDICT: FINDINGS"])
         self.assertFalse(out.worktree_clean)
         self.assertEqual(out.head_after, self.sha)
         self.assertIn("commit: " + "0" * 40, out.candidate_markdown)

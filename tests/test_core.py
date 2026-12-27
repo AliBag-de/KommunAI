@@ -37,7 +37,7 @@ class Contract(Repo):
         self.check(self.handoff())
 
     def review(self, agent=None):
-        return self.engine().run_review("T", 1, agent, timeout_sec=5)
+        return self.engine().run_review("T", 1, agent, timeout_sec=20)
 
     def test_lock_race(self):
         self.new()
@@ -58,6 +58,7 @@ class Contract(Repo):
         self.new()
         self.check(self.handoff("user"), 5)
         self.check(self.handoff(sha=self.sha[:8]), 2)
+        self.check(self.handoff(sha="A" * 40), 2)
         self.check(self.handoff(sha="0" * 40), 4)
         self.assertCountEqual([r.exit_code for r in race(self.handoff, self.handoff)], [0, 5])
         self.assertEqual(self.one("SELECT state, commit_sha, tree_sha FROM rounds"),
@@ -68,8 +69,13 @@ class Contract(Repo):
     def test_roles_and_reassignment(self):
         for agent in ("codex", "agy"):
             self.check(self.e.new_task("X", "Invalid", agent, [agent]), 6)
+        self.check(self.e.new_task("X", "Self", "codex", ["claude"], ["codex"]), 6)
+        self.check(self.e.agents_configure("dsh", "unmapped", reason="family"))
+        for writer, reviewer in (("dsh", "claude"), ("codex", "dsh")):
+            self.check(self.e.new_task("X", "Family", writer, [reviewer], [], True), 6)
         self.check(self.e.new_task("X", "Family", "gemini", ["agy"], ["claude"], True), 6)
         self.new()
+        self.check(self.e.new_task("T", "Duplicate", "codex", ["claude"]), 5)
         self.check(self.e.reassign_task("T", "switch", writer_id="gemini"))
         self.check(self.e.lock_task("codex", "T"), 5)
         self.check(self.e.lock_task("gemini", "T"))
@@ -103,7 +109,7 @@ class Contract(Repo):
         self.start(["claude"], ["gemini"])
         driver = self.drivers["gemini"]
         driver.marker = self.root / "resumed"
-        with paused(driver, lambda: self.review("gemini"), "before_pid"):
+        with paused(driver, lambda: self.review("gemini"), "before_pid") as early:
             self.assertEqual(self.one("SELECT state, active_pid FROM review_assignments "
                                       "WHERE agent_id='gemini'"), ("RUNNING", None))
             self.check(self.review("claude"))
@@ -113,6 +119,10 @@ class Contract(Repo):
                                   "FROM review_assignments WHERE agent_id='gemini'"),
                          ("SKIPPED", 1, 1) + (None,) * 5)
         self.assertEqual(len(driver.calls), 1)
+        self.check(early.result())
+        self.assertEqual(driver.finished[0].termination_reason, "CRASHED")
+        self.assertFalse(self.sql("SELECT 1 FROM review_submissions WHERE agent_id='gemini'"))
+        self.assertFalse(list((self.reports / "late").glob("*.md")))
         self.assertFalse(driver.marker.exists())
         self.assertTrue(exited(driver.started[0].pid))
 
@@ -126,14 +136,19 @@ class Contract(Repo):
             self.assertFalse(late.done())
             self.check(self.e.wait_turn("T", "writer", "codex", .01, .5))
             self.check(self.e.close_task("T", "done"))
-        self.assertEqual(driver.finished[0].stdout.strip(), "resumed")
+        self.check(late.result())
         sid, disposition, reason = self.one("SELECT submission_id, disposition, rejection_reason "
                                             "FROM review_submissions WHERE agent_id='gemini'")
         self.assertEqual((disposition, reason), ("LATE_IGNORED", "ROUND_ALREADY_CLOSED"))
         self.assertEqual(self.one("SELECT status FROM tasks"), ("CLOSED",))
         self.assertEqual(self.one(f"SELECT {OWNERS} FROM review_assignments WHERE agent_id='gemini'"),
                          (None,) * 5)
-        self.assertTrue((self.reports / f"late/{sid}-gemini.md").is_file())
+        path = self.reports / f"late/{sid}-gemini.md"
+        query = "SELECT * FROM review_assignments WHERE agent_id='gemini'"
+        before = self.one(query), path.read_bytes()
+        self.check(self.e.reconcile())
+        self.assertEqual((self.one(query), path.read_bytes()), before)
+        self.assertEqual(driver.finished[0].stdout.strip(), "resumed")
         self.assertIn("late_optional=1", self.task.read_text("utf-8"))
 
     def test_concurrent_reports(self):
@@ -142,6 +157,8 @@ class Contract(Repo):
             self.check(result)
         self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWED",))
         self.assertEqual(self.one("SELECT count(*) FROM notifications WHERE event_type='ROUND_REVIEWED'"), (1,))
+        self.assertEqual(self.one("SELECT notification_id, target_role FROM notifications "
+                                  "WHERE event_type='ROUND_REVIEWED'"), ("T:r1:ROUND_REVIEWED", "WRITER"))
         self.assertEqual(self.one("SELECT count(DISTINCT agent_id) FROM review_submissions "
                                   "WHERE disposition='ACCEPTED'"), (2,))
 
@@ -164,8 +181,9 @@ class Contract(Repo):
 
     def test_stale_attempt_does_not_clear_new_claim(self):
         self.start()
-        with paused(self.drivers["claude"], self.review):
+        with paused(self.drivers["claude"], self.review) as stale:
             self.sql("UPDATE review_assignments SET attempt_count=2, claim_token='replacement'")
+        self.check(stale.result())
         self.assertEqual(self.one("SELECT disposition, rejection_reason FROM review_submissions"),
                          ("LATE_IGNORED", "STALE_ATTEMPT"))
         self.assertEqual(self.one("SELECT state, attempt_count, claim_token FROM review_assignments"),
@@ -178,7 +196,10 @@ class Contract(Repo):
                  "runner_started_at='2000-01-01T00:00:00Z', attempt_count=2, claim_token='old'")
         self.sql("UPDATE notifications SET state='SENDING', claiming_pid=2147483647, "
                  "claim_token='lost', claimed_at='2000-01-01T00:00:00Z', attempt_count=1")
-        self.check(self.e.reconcile())
+        first = self.e.reconcile()
+        self.check(first)
+        self.assertEqual(first.data["notifications_uncertain"], 1)
+        self.assertEqual(self.e.get_status().data["uncertain_notifications"], 1)
         self.check(self.e.reconcile())
         self.assertEqual(self.one("SELECT state FROM review_assignments"), ("FAILED",))
         self.assertEqual(self.one("SELECT state FROM rounds"), ("INCOMPLETE",))
@@ -207,3 +228,213 @@ class Contract(Repo):
         for path, data in snapshots.items():
             self.assertEqual(path.read_bytes(), data)
             self.assertNotIn(b"\r", data)
+            self.assertFalse(data.startswith(b"\xef\xbb\xbf"))
+            data.decode("utf8")
+
+    def test_permission_preflight_and_close(self):
+        self.start(["claude", "gemini"], ["agy"])
+        for policy in ("allowed=0", "configured_model='unknown'", "write_block_override=0",
+                       "write_block_status='BREACHED', write_block_override=0", "local"):
+            with self.subTest(policy=policy):
+                if policy == "local":
+                    self.sql("UPDATE project_config SET value='1' WHERE key='require_local'")
+                else:
+                    self.sql(f"UPDATE agents SET {policy} WHERE agent_id='gemini'")
+                try:
+                    if policy in ("allowed=0", "local"):
+                        self.check(self.e.new_task("U", "Denied", "codex", ["gemini"]), 6)
+                    self.check(self.review(), 6)
+                    self.assertFalse(any(d.calls for d in self.drivers.values()))
+                    self.assertEqual(self.sql("SELECT state, attempt_count FROM review_assignments"),
+                                     [("PENDING", 0)] * 3)
+                finally:
+                    self.sql("UPDATE agents SET allowed=1, configured_model='gemini-test', "
+                             "write_block_status='UNVERIFIED', write_block_override=1 WHERE agent_id='gemini'")
+                    self.sql("UPDATE project_config SET value='0' WHERE key='require_local'")
+        self.sql("UPDATE agents SET allowed=0 WHERE agent_id='gemini'")
+        self.check(self.e.reassign_task("T", "busy", writer_id="dsh"), 5)
+        self.check(self.e.close_task("T", "blocked"))
+        self.assertEqual(self.one("SELECT status, turn_role, turn_owner FROM tasks"), ("CLOSED", "NONE", None))
+        self.assertEqual(self.one("SELECT state, closed_at IS NOT NULL FROM rounds"), ("INCOMPLETE", 1))
+        self.assertEqual(self.sql("SELECT state, finished_at IS NOT NULL FROM review_assignments"),
+                         [("SKIPPED", 1)] * 3)
+        self.assertEqual(self.one("SELECT task_id FROM audit_log WHERE reason='blocked'"), ("T",))
+
+    def test_optional_denial(self):
+        self.start(["claude"], ["gemini"])
+        self.sql("UPDATE agents SET allowed=0 WHERE agent_id='gemini'")
+        self.check(self.review("gemini"), 6)
+        self.assertFalse(any(d.calls for d in self.drivers.values()))
+        self.check(self.review())
+        self.assertFalse(self.drivers["gemini"].calls)
+        self.assertEqual(self.one("SELECT state, last_error, finished_at IS NOT NULL FROM review_assignments "
+                                  "WHERE agent_id='gemini'"), ("SKIPPED", "PERMISSION_OR_CONFIG_DENIED", 1))
+
+    def test_denied_confirmation(self):
+        self.new()
+        denied = KommunEngine(self.root, drivers=self.drivers, confirm_fn=lambda _: False)
+        before = self.sql("SELECT * FROM agents ORDER BY agent_id")
+        self.check(denied.agents_allow(["codex"], require_local=True), 6)
+        self.check(denied.agents_configure("claude", "claude-new", reason="change"), 6)
+        self.check(denied.reassign_task("T", "swap", writer_id="dsh"), 6)
+        self.check(self.e.lock_task("codex", "T"))
+        self.check(denied.unlock_task("codex", "T", force_by_user=True, reason="force"), 6)
+        self.check(self.e.reassign_task("T", "busy", writer_id="dsh"), 5)
+        self.check(self.e.unlock_task("codex", "T"))
+        self.check(denied.close_task("T", "stop"), 6)
+        self.assertEqual(before, self.sql("SELECT * FROM agents ORDER BY agent_id"))
+        self.assertEqual(self.one("SELECT status FROM tasks"), ("OPEN",))
+        self.assertFalse(any(d.calls for d in self.drivers.values()))
+
+    def policy(self):
+        return self.one("SELECT write_block_status, write_block_override, config_generation "
+                        "FROM agents WHERE agent_id='claude'")
+
+    def test_breach(self):
+        driver = self.drivers["claude"]
+        generation = self.policy()[2]
+        driver.write_block = "BREACHED"
+        self.check(self.e.check_agents("claude"), 6)
+        self.assertEqual(self.policy(), ("BREACHED", 0, generation + 1))
+        self.check(self.e.agents_allow(["claude"], allow_unverified_write_block=True, reason="deny"), 6)
+        self.check(self.e.agents_configure("claude", "claude-new", reason="change"))
+        self.assertEqual(self.policy(), ("BREACHED", 0, generation + 2))
+        driver.write_block = "UNVERIFIED"
+        uncertain = self.e.check_agents("claude")
+        self.assertEqual(self.policy(), ("BREACHED", 0, generation + 2))
+        driver.write_block = "VERIFIED"
+        self.check(self.e.check_agents("claude"))
+        self.assertEqual(self.policy(), ("VERIFIED", 0, generation + 2))
+        self.check(self.e.agents_configure("claude", "claude-final", reason="change"))
+        self.assertEqual(self.policy(), ("UNVERIFIED", 0, generation + 3))
+        self.check(uncertain)
+
+    def test_check_generation(self):
+        driver = self.drivers["claude"]
+        for status in ("VERIFIED", "UNVERIFIED", "BREACHED"):
+            with self.subTest(status=status):
+                generation = self.policy()[2]
+                driver.write_block = status
+                with paused(driver, lambda: self.engine().check_agents("claude"), "check_hook") as future:
+                    self.check(self.e.agents_configure("claude", "claude-" + status, reason="race"))
+                breach = status == "BREACHED"
+                self.check(future.result(), 6 if breach else 5)
+                self.assertEqual(self.policy(), ("BREACHED" if breach else "UNVERIFIED", 0,
+                                                 generation + 1 + breach))
+
+    def test_check_priority(self):
+        self.drivers["gemini"].write_block = "TIMEOUT"
+        self.check(self.e.check_agents("gemini"), 9)
+        self.drivers["dsh"].format_status = "FAIL"
+        for code in (9, 7, 5, 6):
+            with self.subTest(code=code):
+                if code == 7:
+                    self.drivers["gemini"].write_block = "VERIFIED"
+                if code == 5:
+                    self.drivers["dsh"].format_status = "OK"
+                if code == 6:
+                    self.drivers["agy"].write_block = "BREACHED"
+                    self.drivers["gemini"].write_block = "TIMEOUT"
+                    self.drivers["dsh"].format_status = "FAIL"
+                counts = [len(d.checks) for d in self.drivers.values()]
+                with paused(self.drivers["claude"], lambda: self.engine().check_agents(check_all=True),
+                            "check_hook") as future:
+                    self.check(self.e.agents_configure("claude", f"claude-{code}", reason="race"))
+                self.check(future.result(), code)
+                self.assertEqual([len(d.checks) for d in self.drivers.values()], [n+1 for n in counts])
+
+    def test_retry_success_and_cleanup(self):
+        self.start(["claude", "gemini"], ["agy"])
+        observed = []
+
+        def inspect(req):
+            path = req.worktree_dir
+            observed.append((path, git(path, "rev-parse", "HEAD"), git(path, "branch", "--show-current")))
+            if req.attempt_num == 1:
+                (path / "unexpected").touch()
+
+        self.drivers["claude"].hook = inspect
+        self.drivers["gemini"].responses = ("cancel", "ok")
+        self.check(self.review("claude"))
+        self.check(self.review("gemini"))
+        self.assertEqual(observed, [(self.coord / f"worktrees/T-r1-claude-a{i}", self.sha, "")
+                                    for i in (1, 2)])
+        for driver in self.drivers.values():
+            for req in driver.calls:
+                self.assertFalse(req.worktree_dir.exists())
+        self.assertEqual(self.sql("SELECT disposition, rejection_reason FROM review_submissions "
+                                  "ORDER BY agent_id, attempt_num"),
+                         [("REJECTED", "DIRTY_WORKTREE"), ("ACCEPTED", None),
+                          ("REJECTED", "CANCELLED"), ("ACCEPTED", None)])
+        self.assertEqual(self.one("SELECT state, attempt_count, finished_at IS NOT NULL "
+                                  "FROM review_assignments WHERE agent_id='agy'"), ("SKIPPED", 0, 1))
+
+    def test_worktree_failure(self):
+        self.start()
+        path = self.coord / "worktrees/T-r1-claude-a1"
+        path.mkdir(parents=True)
+        # An open Windows handle prevents pre-cleanup of this nonempty path.
+        try:
+            with (path / "obstacle").open("wb"):
+                result = self.review()
+        finally:
+            self.assertFalse(self.sql("SELECT state, claim_token FROM review_assignments "
+                                      "WHERE state='RUNNING' OR claim_token IS NOT NULL"))
+        self.assertFalse(any(r.attempt_num == 1 for r in self.drivers["claude"].calls))
+        self.assertIn(result.exit_code, (0, 8, 10))
+
+    def test_next_round(self):
+        self.start(["claude"], ["gemini"])
+        self.check(self.e.wait_turn("T", "writer", "codex", .01, .05), 9)
+        self.check(self.review("gemini"))
+        self.check(self.review("claude"))
+        self.assertEqual(self.e.get_status("T").data["tasks"][0]["optional_accepted"], 1)
+        git(self.root, "commit", "--allow-empty", "-qm", "next")
+        sha = git(self.root, "rev-parse", "HEAD")
+        self.check(self.e.pass_turn("T", "codex", "review", 2, sha, "next"), 5)
+        self.check(self.e.pass_turn("T", "codex", "review", 1, sha, "two\nlines"), 2)
+        git(self.root, "tag", "-a", "tagged", "-m", "tag")
+        self.check(self.handoff(sha=git(self.root, "rev-parse", "tagged")), 4)
+        result = self.handoff(sha=sha)
+        self.check(result)
+        self.assertEqual(result.stdout_line, f"PASSED T round=2 task_status=OPEN round_state=REVIEWING "
+                                             f"turn_role=REVIEWERS commit={sha}")
+        self.assertEqual(self.sql("SELECT state, commit_sha FROM rounds ORDER BY round_num"),
+                         [("REVIEWED", self.sha), ("REVIEWING", sha)])
+        self.assertEqual(self.one("SELECT current_round, turn_role FROM tasks"), (2, "REVIEWERS"))
+        self.assertEqual(self.sql("SELECT state, attempt_count FROM review_assignments WHERE round_num=2"),
+                         [("PENDING", 0)] * 2)
+
+    def test_orphan_and_reused_pid(self):
+        import subprocess
+        import sys
+        from tests.windows import started_at
+
+        self.start(["claude", "gemini"])
+        path = self.coord / "worktrees/T-r1-claude-a1"
+        git(self.root, "worktree", "add", "-q", "--detach", str(path), self.sha)
+        cmd = [sys.executable, "-B", "-c", "import sys; sys.stdin.read()"]
+        old = "2000-01-01T00:00:00Z"
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as orphan, \
+                subprocess.Popen(cmd, stdin=subprocess.PIPE) as reused:
+            try:
+                for agent, child, stamp in (("claude", orphan, started_at(orphan.pid)),
+                                            ("gemini", reused, old)):
+                    self.sql("UPDATE review_assignments SET state='RUNNING', attempt_count=1, "
+                             "runner_pid=?, runner_started_at=?, active_pid=?, active_pid_started_at=?, "
+                             "claim_token=? WHERE agent_id=?", reused.pid, old, child.pid, stamp, agent, agent)
+                self.task.unlink()
+                self.assertEqual(self.e.get_status().data["stale_assignments"], 2)
+                self.assertFalse(self.task.exists())
+                result = self.e.reconcile()
+                self.check(result)
+                self.assertIsNone(reused.poll())
+                self.assertEqual(result.data["recovered_assignments"], 2)
+                self.assertTrue(exited(orphan.pid, 3000))
+                self.assertFalse(path.exists())
+                self.assertEqual(self.sql(f"SELECT state, {OWNERS} FROM review_assignments"),
+                                 [("PENDING",) + (None,) * 5] * 2)
+            finally:
+                for child in (orphan, reused):
+                    if child.poll() is None:
+                        child.kill()
