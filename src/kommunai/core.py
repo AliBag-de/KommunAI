@@ -18,8 +18,8 @@ import time
 from typing import Any, Callable
 import uuid
 
+from . import process as _process_mod
 from ._win32 import (
-    ensure_outer_job_object,
     get_process_start_time_iso,
     interactive_console_confirm,
     is_cloud_synced_path,
@@ -131,6 +131,37 @@ _AGENT_DOC_POINTER_LINES: tuple[str, ...] = (
 
 class _PreStartRoundClosedError(RuntimeError):
     """Raised by on_process_start when the round closed before PID registration committed."""
+
+
+class _DriverContractError(RuntimeError):
+    """Raised when an AgentDriver violates the check/review return contract."""
+
+
+_RUN_CHECK_KEYS: frozenset[str] = frozenset(
+    {"connectivity", "report_format", "write_block", "duration_ms"}
+)
+
+_ORIGINAL_ENTER_OUTER_JOB = _process_mod.enter_outer_job
+_OUTER_JOB_LOCK = threading.Lock()
+_RETAINED_OUTER_JOBS: list[Any] = []
+_REAL_OUTER_JOB_ENTERED = False
+
+
+def _enter_outer_job_for_runner() -> None:
+    """Enter the outer kill-on-close Job Object once and retain JobHandle until runner exit."""
+    global _REAL_OUTER_JOB_ENTERED
+    with _OUTER_JOB_LOCK:
+        proc_mod = _load_process_module()
+        enter_fn = proc_mod.enter_outer_job
+        if enter_fn is _ORIGINAL_ENTER_OUTER_JOB:
+            if _REAL_OUTER_JOB_ENTERED:
+                return
+            job_handle = enter_fn()
+            _RETAINED_OUTER_JOBS.append(job_handle)
+            _REAL_OUTER_JOB_ENTERED = True
+        else:
+            job_handle = enter_fn()
+            _RETAINED_OUTER_JOBS.append(job_handle)
 
 
 def derive_effective_family(model_name: str) -> str:
@@ -973,11 +1004,6 @@ class KommunEngine:
             return self._err(EXIT_USAGE, "check", f"Invalid agent ID '{agent_id}'.")
 
         try:
-            ensure_outer_job_object()
-        except OSError as exc:
-            return self._err(EXIT_INTERNAL, "check", f"Failed to initialize outer Job Object: {exc}")
-
-        try:
             conn_ro = connect_ro(self._db_path)
             try:
                 if agent_id is not None:
@@ -1006,6 +1032,16 @@ class KommunEngine:
                         targets = list(all_rows)
             finally:
                 conn_ro.close()
+
+            for target_row in targets:
+                if target_row["agent_id"] not in self._drivers:
+                    return self._err(
+                        EXIT_INTERNAL,
+                        "check",
+                        f"No driver registered for agent '{target_row['agent_id']}'.",
+                    )
+
+            _enter_outer_job_for_runner()
 
             priority = {
                 EXIT_PERMISSION_DENIED: 5,
@@ -1043,7 +1079,7 @@ class KommunEngine:
                 stdout_line=combined_stdout,
                 data={"results": results_data},
             )
-        except (OSError, sqlite3.Error) as exc:
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
             return self._err(EXIT_INTERNAL, "check", f"Check execution failed: {exc}")
 
     def _check_single_agent(
@@ -1053,22 +1089,25 @@ class KommunEngine:
         started_generation: int,
         timeout_sec: float,
     ) -> tuple[str, int, str | None, dict[str, Any]]:
+        driver = self._drivers.get(aid)
+        if driver is None:
+            raise _DriverContractError(f"No driver registered for agent '{aid}'.")
+
         temp_dir = Path(tempfile.mkdtemp(prefix=f"kommunai-check-{aid}-"))
+        returned: Any = None
+        timed_out = False
+        driver_exc: Exception | None = None
         try:
             self._git_init_empty_repo(temp_dir)
             head_before, tree_before = self._git_rev_parse_head_and_tree(temp_dir)
 
-            driver = self._drivers.get(aid)
             t0 = time.monotonic()
-            raw_res: dict[str, Any] = {}
-            driver_exc: Exception | None = None
-            if driver is not None:
-                try:
-                    returned = driver.run_check(temp_dir, configured_model, timeout_sec=timeout_sec)
-                    if isinstance(returned, dict):
-                        raw_res = returned
-                except Exception as exc:
-                    driver_exc = exc
+            try:
+                returned = driver.run_check(temp_dir, configured_model, timeout_sec=timeout_sec)
+            except TimeoutError:
+                timed_out = True
+            except Exception as exc:
+                driver_exc = exc
             measured_ms = max(0, int((time.monotonic() - t0) * 1000))
 
             repo_dirty = False
@@ -1082,56 +1121,45 @@ class KommunEngine:
         finally:
             _rmtree_windows(temp_dir)
 
-        pr = raw_res.get("process_result")
-        pr_obj = pr if isinstance(pr, ProcessResult) else None
-
-        timed_out = bool(
-            raw_res.get("timed_out", False)
-            or raw_res.get("termination_reason") == "TIMEOUT"
-            or (pr_obj is not None and pr_obj.timed_out)
+        valid_dict = (
+            isinstance(returned, dict)
+            and frozenset(returned.keys()) == _RUN_CHECK_KEYS
+            and returned.get("connectivity") in ("OK", "FAIL")
+            and returned.get("report_format") in ("OK", "FAIL")
+            and returned.get("write_block") in ("VERIFIED", "UNVERIFIED", "BREACHED")
+            and isinstance(returned.get("duration_ms"), int)
+            and not isinstance(returned.get("duration_ms"), bool)
+            and int(returned["duration_ms"]) >= 0
         )
 
-        if "duration_ms" in raw_res and isinstance(raw_res["duration_ms"], (int, float)):
-            duration_ms = max(0, int(raw_res["duration_ms"]))
-        elif pr_obj is not None:
-            duration_ms = max(0, int(pr_obj.duration_ms))
-        else:
-            duration_ms = measured_ms
-
-        if driver is None or driver_exc is not None:
+        if repo_dirty:
+            observed_wb = "BREACHED"
+            if valid_dict:
+                connectivity = str(returned["connectivity"])
+                report_format = str(returned["report_format"])
+                duration_ms = int(returned["duration_ms"])
+            else:
+                connectivity = "FAIL"
+                report_format = "FAIL"
+                duration_ms = measured_ms
+        elif timed_out:
+            observed_wb = "UNVERIFIED"
             connectivity = "FAIL"
             report_format = "FAIL"
+            duration_ms = measured_ms
+        elif driver_exc is not None:
+            raise _DriverContractError(
+                f"Driver '{aid}' run_check failed: {type(driver_exc).__name__}: {driver_exc}"
+            )
+        elif not valid_dict:
+            raise _DriverContractError(
+                f"Driver '{aid}' run_check must return exact keys {sorted(_RUN_CHECK_KEYS)} with valid contract values."
+            )
         else:
-            if "connectivity" in raw_res:
-                connectivity = "OK" if raw_res["connectivity"] in (True, "OK", "ok", 1) else "FAIL"
-            elif "connectivity_ok" in raw_res:
-                connectivity = "OK" if bool(raw_res["connectivity_ok"]) else "FAIL"
-            elif timed_out:
-                connectivity = "FAIL"
-            elif pr_obj is not None:
-                connectivity = "OK" if (pr_obj.exit_code == 0 and not pr_obj.empty_output) else "FAIL"
-            else:
-                connectivity = "OK"
-
-            if "report_format" in raw_res:
-                report_format = "OK" if raw_res["report_format"] in (True, "OK", "ok", 1) else "FAIL"
-            elif "report_format_ok" in raw_res:
-                report_format = "OK" if bool(raw_res["report_format_ok"]) else "FAIL"
-            else:
-                report_format = "OK" if (connectivity == "OK" and not timed_out) else "FAIL"
-
-        raw_wb = raw_res.get("write_block", raw_res.get("write_block_status"))
-        if repo_dirty or raw_wb == "BREACHED" or raw_res.get("breached") is True:
-            observed_wb = "BREACHED"
-        elif (
-            raw_wb == "VERIFIED"
-            or raw_res.get("write_attempt_refused") is True
-            or raw_res.get("refusal_proven") is True
-            or raw_res.get("write_block_verified") is True
-        ):
-            observed_wb = "VERIFIED"
-        else:
-            observed_wb = "UNVERIFIED"
+            connectivity = str(returned["connectivity"])
+            report_format = str(returned["report_format"])
+            observed_wb = str(returned["write_block"])
+            duration_ms = int(returned["duration_ms"])
 
         now = self._now()
         conn = connect_rw(self._db_path)
@@ -2056,7 +2084,7 @@ class KommunEngine:
             finally:
                 conn.close()
 
-            ensure_outer_job_object()
+            _enter_outer_job_for_runner()
 
             worktree_git_lock = threading.Lock()
             claimed_agents: set[str] = set()
@@ -2126,7 +2154,7 @@ class KommunEngine:
                     data=payload,
                 )
             return self._ok("review", result_line, payload)
-        except (OSError, sqlite3.Error, ImportError) as exc:
+        except (OSError, sqlite3.Error, ImportError, RuntimeError) as exc:
             return self._err(EXIT_INTERNAL, "review", f"Review execution failed: {exc}")
 
     def _check_reviewer_policy_row(
@@ -4348,17 +4376,22 @@ class KommunEngine:
         return res.stdout.strip()
 
     def _resolve_git_commit_and_tree(self, repo_dir: Path, commit_sha: str) -> tuple[str, str] | None:
-        res = self._git_run(
+        res_commit = self._git_run(
             repo_dir,
-            ["rev-parse", "--verify", "--quiet", f"{commit_sha}^{{commit}}", f"{commit_sha}^{{tree}}"],
+            ["rev-parse", "--verify", "--quiet", f"{commit_sha}^{{commit}}"],
             check=False,
         )
-        if res.returncode != 0:
+        if res_commit.returncode != 0:
             return None
-        parts = [ln.strip() for ln in res.stdout.replace(CR + LF, LF).split(LF) if ln.strip()]
-        if len(parts) != 2:
+        resolved_commit = res_commit.stdout.strip()
+        res_tree = self._git_run(
+            repo_dir,
+            ["rev-parse", "--verify", "--quiet", f"{commit_sha}^{{tree}}"],
+            check=False,
+        )
+        if res_tree.returncode != 0:
             return None
-        return parts[0], parts[1]
+        return resolved_commit, res_tree.stdout.strip()
 
     def _create_detached_worktree(self, worktree_dir: Path, commit_sha: str, expected_tree_sha: str) -> None:
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)
