@@ -159,13 +159,13 @@ def _scan_body_structure(
 
 
 def _strip_model_display_lines(raw_lines: list[str]) -> list[str]:
-    """Remove all non-fenced Model Display lines without leaving extra blank lines."""
+    """Remove non-fenced Model Display lines only before the ## Findings heading."""
     result: list[str] = []
     fence_char: str | None = None
     fence_len = 0
     skipped_previous = False
 
-    for line in raw_lines:
+    for idx, line in enumerate(raw_lines):
         if fence_char is not None:
             result.append(line)
             skipped_previous = False
@@ -180,6 +180,15 @@ def _strip_model_display_lines(raw_lines: list[str]) -> list[str]:
             result.append(line)
             skipped_previous = False
             continue
+
+        heading_match = _HEADING_RE.match(line)
+        if (
+            heading_match is not None
+            and len(heading_match.group(1)) == 2
+            and heading_match.group(2).strip() == "Findings"
+        ):
+            result.extend(raw_lines[idx:])
+            break
 
         if _MODEL_DISPLAY_LINE_RE.match(line):
             skipped_previous = True
@@ -217,7 +226,12 @@ def _normalize_body(body: str, model: str, model_source: str) -> str:
             while next_non_blank < len(raw_lines) and not raw_lines[next_non_blank]:
                 next_non_blank += 1
 
-            if next_non_blank < len(raw_lines) and not raw_lines[
+            if (
+                next_non_blank < len(raw_lines)
+                and raw_lines[next_non_blank] == display_line
+            ):
+                pass
+            elif next_non_blank < len(raw_lines) and not raw_lines[
                 next_non_blank
             ].startswith("#"):
                 raw_lines[summary_idx + 1 : next_non_blank] = [display_line]
