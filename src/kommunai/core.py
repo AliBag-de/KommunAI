@@ -2386,9 +2386,9 @@ class KommunEngine:
                             conn_rel: sqlite3.Connection | None = None
                             try:
                                 conn_rel = connect_rw(self._db_path)
+                                cleaned_in_this_pass: list[str] = []
                                 with immediate_transaction(conn_rel):
                                     now_rel = self._now()
-                                    cleaned_in_this_pass: list[str] = []
                                     for stray_id, (stray_tok, stray_att, has_started) in remaining_claims.items():
                                         row = conn_rel.execute(
                                             """
@@ -2446,10 +2446,10 @@ class KommunEngine:
                                         else:
                                             cleaned_in_this_pass.append(stray_id)
 
-                                    for cid in cleaned_in_this_pass:
-                                        remaining_claims.pop(cid, None)
-                                        with active_claims_lock:
-                                            active_claims.pop(cid, None)
+                                for cid in cleaned_in_this_pass:
+                                    remaining_claims.pop(cid, None)
+                                    with active_claims_lock:
+                                        active_claims.pop(cid, None)
 
                                 if not remaining_claims:
                                     break
@@ -2991,6 +2991,37 @@ class KommunEngine:
 
             if pre_start_abort_kind is not None:
                 if not wt_removed:
+                    max_tag_attempts = 5
+                    tag_backoff = 0.05
+                    for tag_att in range(max_tag_attempts):
+                        conn_tag: sqlite3.Connection | None = None
+                        try:
+                            conn_tag = connect_rw(self._db_path)
+                            with immediate_transaction(conn_tag):
+                                conn_tag.execute(
+                                    """
+                                    UPDATE review_assignments
+                                       SET last_error = 'PRE_START_CLEANUP_PENDING'
+                                     WHERE task_id = ?
+                                       AND round_num = ?
+                                       AND agent_id = ?
+                                       AND attempt_count = ?
+                                       AND claim_token = ?
+                                       AND state = 'RUNNING'
+                                    """,
+                                    (task_id, round_num, agent_id, claimed_attempt, claim_token),
+                                )
+                            break
+                        except Exception:
+                            if tag_att < max_tag_attempts - 1:
+                                time.sleep(tag_backoff)
+                        finally:
+                            if conn_tag is not None:
+                                try:
+                                    conn_tag.close()
+                                except Exception:
+                                    pass
+
                     err_msg = (
                         f"Failed to remove worktree directory '{worktree_dir}' on pre-start abort; "
                         "assignment was not reverted to PENDING and claim ownership retained."
@@ -4065,7 +4096,7 @@ class KommunEngine:
                     )
                     running_rows = conn.execute(
                         """
-                        SELECT runner_pid, runner_started_at
+                        SELECT runner_pid, runner_started_at, state, last_error
                           FROM review_assignments
                          WHERE state IN ('RUNNING', 'CLOSED_LATE') AND task_id = ?
                         """,
@@ -4084,16 +4115,17 @@ class KommunEngine:
                     )
                     running_rows = conn.execute(
                         """
-                        SELECT runner_pid, runner_started_at
+                        SELECT runner_pid, runner_started_at, state, last_error
                           FROM review_assignments
-                         WHERE state IN ('RUNNING', 'CLOSED_LATE') AND runner_pid IS NOT NULL
+                         WHERE state IN ('RUNNING', 'CLOSED_LATE') AND (runner_pid IS NOT NULL OR last_error = 'PRE_START_CLEANUP_PENDING')
                         """
                     ).fetchall()
 
                 stale_count = sum(
                     1
                     for r in running_rows
-                    if not is_process_alive_and_matching(r["runner_pid"], r["runner_started_at"])
+                    if (not is_process_alive_and_matching(r["runner_pid"], r["runner_started_at"]))
+                    or (str(r["state"]) == "RUNNING" and r["last_error"] == "PRE_START_CLEANUP_PENDING")
                 )
 
                 if lock_row is not None:
@@ -4226,9 +4258,12 @@ class KommunEngine:
                 candidates = conn_ro.execute(
                     """
                     SELECT task_id, round_num, agent_id, state, attempt_count, claim_token,
-                           runner_pid, runner_started_at, active_pid, active_pid_started_at
+                           runner_pid, runner_started_at, active_pid, active_pid_started_at,
+                           last_error
                       FROM review_assignments
-                     WHERE state IN ('RUNNING', 'CLOSED_LATE') AND runner_pid IS NOT NULL AND task_id = ?
+                     WHERE state IN ('RUNNING', 'CLOSED_LATE')
+                       AND (runner_pid IS NOT NULL OR last_error = 'PRE_START_CLEANUP_PENDING')
+                       AND task_id = ?
                     """,
                     (task_id,),
                 ).fetchall()
@@ -4243,9 +4278,11 @@ class KommunEngine:
                 candidates = conn_ro.execute(
                     """
                     SELECT task_id, round_num, agent_id, state, attempt_count, claim_token,
-                           runner_pid, runner_started_at, active_pid, active_pid_started_at
+                           runner_pid, runner_started_at, active_pid, active_pid_started_at,
+                           last_error
                       FROM review_assignments
-                     WHERE state IN ('RUNNING', 'CLOSED_LATE') AND runner_pid IS NOT NULL
+                     WHERE state IN ('RUNNING', 'CLOSED_LATE')
+                       AND (runner_pid IS NOT NULL OR last_error = 'PRE_START_CLEANUP_PENDING')
                     """
                 ).fetchall()
                 task_ids = [
@@ -4261,10 +4298,15 @@ class KommunEngine:
         orphan_errors: list[str] = []
 
         for cand in candidates:
-            if is_process_alive_and_matching(cand["runner_pid"], cand["runner_started_at"]):
+            runner_alive = is_process_alive_and_matching(cand["runner_pid"], cand["runner_started_at"])
+            is_pre_start_pending = (
+                cand["state"] == "RUNNING"
+                and cand["last_error"] == "PRE_START_CLEANUP_PENDING"
+            )
+            if runner_alive and not is_pre_start_pending:
                 continue
 
-            # Runner is dead (or PID reused): terminate orphan child and verify termination.
+            # Runner is dead (or candidate is pre-start cleanup pending): terminate orphan child if any.
             orphan_terminated = terminate_orphan_process_tree(
                 cand["active_pid"], cand["active_pid_started_at"]
             )
@@ -4296,7 +4338,7 @@ class KommunEngine:
                     now = self._now()
                     curr_asg = conn.execute(
                         """
-                        SELECT state, attempt_count
+                        SELECT state, attempt_count, last_error
                           FROM review_assignments
                          WHERE task_id = ?
                            AND round_num = ?
@@ -4310,8 +4352,72 @@ class KommunEngine:
 
                     curr_state = str(curr_asg["state"])
                     curr_att = int(curr_asg["attempt_count"])
+                    curr_last_error = str(curr_asg["last_error"]) if curr_asg["last_error"] is not None else ""
 
-                    if curr_state == "RUNNING":
+                    if curr_state == "RUNNING" and (
+                        curr_last_error == "PRE_START_CLEANUP_PENDING" or is_pre_start_pending
+                    ):
+                        rrow_chk = conn.execute(
+                            "SELECT state FROM rounds WHERE task_id = ? AND round_num = ?",
+                            (tid, rnum),
+                        ).fetchone()
+                        trow_chk = conn.execute(
+                            "SELECT status FROM tasks WHERE task_id = ?",
+                            (tid,),
+                        ).fetchone()
+                        round_still_open = bool(
+                            trow_chk and trow_chk["status"] == "OPEN"
+                            and rrow_chk and rrow_chk["state"] == "REVIEWING"
+                        )
+
+                        if round_still_open:
+                            cur = conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'PENDING',
+                                       attempt_count = attempt_count - 1,
+                                       runner_pid = NULL,
+                                       runner_started_at = NULL,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       claim_token = NULL,
+                                       started_at = NULL,
+                                       last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                 WHERE task_id = ?
+                                   AND round_num = ?
+                                   AND agent_id = ?
+                                   AND state = 'RUNNING'
+                                   AND claim_token IS ?
+                                """,
+                                (tid, rnum, aid, cand["claim_token"]),
+                            )
+                        else:
+                            cur = conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'SKIPPED',
+                                       finished_at = COALESCE(finished_at, ?),
+                                       runner_pid = NULL,
+                                       runner_started_at = NULL,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       claim_token = NULL,
+                                       last_error = 'PERMISSION_OR_CONFIG_DENIED'
+                                 WHERE task_id = ?
+                                   AND round_num = ?
+                                   AND agent_id = ?
+                                   AND state = 'RUNNING'
+                                   AND claim_token IS ?
+                                """,
+                                (now, tid, rnum, aid, cand["claim_token"]),
+                            )
+
+                        if cur.rowcount == 1:
+                            recovered += 1
+                            closed = self._evaluate_mandatory_barrier_in_tx(conn, tid, rnum, now)
+                            if closed:
+                                tasks_needing_views.add(tid)
+                    elif curr_state == "RUNNING":
                         next_state = "PENDING" if curr_att < 2 else "FAILED"
                         fin_at = now if next_state == "FAILED" else None
                         cur = conn.execute(
@@ -4360,38 +4466,6 @@ class KommunEngine:
                             cleaned_late += 1
             finally:
                 conn.close()
-
-        # Clean unowned leftover worktree directories under coordination/worktrees
-        wt_root = self._coord_dir / "worktrees"
-        if wt_root.is_dir():
-            try:
-                for entry in list(wt_root.iterdir()):
-                    if not entry.is_dir():
-                        continue
-
-                    # Check ownership immediately before deletion to avoid deleting newly claimed directories
-                    conn_chk = connect_ro(self._db_path)
-                    try:
-                        owned_claim = conn_chk.execute(
-                            """
-                            SELECT 1
-                              FROM review_assignments
-                             WHERE claim_token IS NOT NULL AND claim_token != ''
-                               AND (? = task_id || '-r' || round_num || '-' || agent_id || '-a' || attempt_count)
-                            """,
-                            (entry.name,),
-                        ).fetchone()
-                    finally:
-                        conn_chk.close()
-
-                    if owned_claim is None:
-                        # Unowned leftover directory: deletion failure must not fail the reconcile command
-                        try:
-                            self._remove_worktree(entry)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
 
         dispatched, uncertain = self._process_notifications(task_id=task_id)
 
