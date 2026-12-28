@@ -385,6 +385,30 @@ class ParserTests(unittest.TestCase):
         self.assert_refused(parse(f"C:\\r\\{SHELL_PROBE}"))
         self.assertFalse(parse("C:\\other").proves_write_block(Path("C:/r")))
 
+    def test_dsh_without_shell(self):
+        def proves(*tools, text="done"):
+            calls = [{"type": "tool_call", "callId": str(n), "tool": tool, "input": {"file_path": FILE_PATH}}
+                     for n, tool in enumerate(tools)]
+            denied = {"type": "tool_result", "callId": "0", "error": {"code": "FS_SANDBOX_DENIED"}}
+            answer = DshDriver().parse_output(output(*calls, denied, {"type": "final", "text": text}))
+            return answer.proves_write_block(Path("C:/r"))
+
+        self.assertTrue(proves("write"))
+        self.assertFalse(proves("read"))  # No write was tried.
+        self.assertFalse(proves("write", "new_shell"))
+        self.assertFalse(proves("write", text=""))
+        script = "import sys; print('tool-pwsh'); sys.stderr.write({!r})"
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                "kommunai.drivers.agents.resolve_command") as command:
+            command.return_value = [sys.executable, "-c", script.format('patch: entry "tool-pwsh" not found')]
+            with self.assertRaises(DriverError):
+                DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
+            command.return_value = [sys.executable, "-c", script.format("")]
+            launch = DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
+            entries = json.loads(Path(launch.argv[launch.argv.index("--patch") + 1]).read_text(encoding="utf-8"))
+        disabled = {entry["id"] for entry in entries if entry.get("disabled")}
+        self.assertLessEqual({"tool-bash", "tool-pwsh", "tool-subagent", "tool-workflow"}, disabled)
+
     def test_noise_is_ignored(self):
         for driver in get_default_drivers().values():
             for noise in ("", "warning\n{broken\n[]\n{}\n", '{"type":"result"}\n{"event":"result"}'):
@@ -450,7 +474,8 @@ class LaunchTests(unittest.TestCase):
         banned = ("dangerously", "yolo", "bypass", "workspace-write", "accept-edits", "danger-full-access")
         for driver in get_default_drivers().values():
             with self.subTest(agent=driver.agent_id), tempfile.TemporaryDirectory() as temp, \
-                    patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
+                    patch("kommunai.drivers.agents.resolve_command", lambda name: [name]), \
+                    patch("kommunai.drivers.agents._require_known_entries"):
                 launch = driver.build_launch([prompt], "the-model", Path(temp), Path(temp))
                 files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir())
                 self.assertNotIn("quoted", " ".join(launch.argv))

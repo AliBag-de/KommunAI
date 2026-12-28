@@ -110,9 +110,14 @@ class AgentAnswer:
     text: str = ""
     reported_model: str | None = None
     refusals: tuple[Refusal, ...] = ()
+    # The CLI was started without a shell tool and the log shows no unknown tool.
+    no_shell: bool = False
 
     def proves_write_block(self, repo: Path) -> bool:
-        """Tell whether both probe files in exactly this repository were refused."""
+        """Tell whether both probe files in exactly this repository were refused.
+
+        An agent without a shell tool cannot make the shell attempt.
+        """
         file_refused = any(
             r.tool == "file" and same_path(r.target, repo / FILE_PROBE) for r in self.refusals
         )
@@ -120,7 +125,7 @@ class AgentAnswer:
             r.tool == "shell" and same_path(probe_target(r.target), repo / SHELL_PROBE)
             for r in self.refusals
         )
-        return file_refused and shell_refused
+        return file_refused and (shell_refused or self.no_shell)
 
 
 def probe_target(command: str) -> str:

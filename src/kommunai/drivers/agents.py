@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from .base import (
     PROBE_STEPS,
     AgentAnswer,
     CliDriver,
+    DriverError,
     Launch,
     Refusal,
     as_dict,
@@ -79,6 +81,22 @@ _AGY_TOOLS = {
     "edit_file": ("file", "Path"),
     "run_command": ("shell", "CommandLine"),
 }
+
+
+# The read-only sandbox of dsh stops writes, but not programs: a shell could start
+# other agents. Subagents, jobs and workflows could lead to a shell again.
+_DSH_DISABLED = (
+    "tool-bash",
+    "tool-pwsh",
+    "tool-jobs",
+    "tool-workflow",
+    "tool-subagent",
+    "tool-subagent-fork",
+    "tool-subagent-control",
+    "tool-agent-team",
+    "tool-plugin-manager",
+)
+_DSH_FILE_TOOLS = {"read", "read_image", "glob", "grep", "write", "edit", "apply_patch"}
 
 
 def _refusals(
@@ -266,7 +284,7 @@ class AgyDriver(CliDriver):
         # is only readable, not a workspace (--add-dir): agy runs workspace hooks.
         rules = {
             "allow": [f"read_file({repo})"],
-            "deny": ["write_file(*)", "command(*)", "mcp(*)"],
+            "deny": ["write_file(*)", "edit_file(*)", "command(*)", "mcp(*)"],
         }
         settings.write_text(
             json.dumps({"allowNonWorkspaceAccess": False, "permissions": rules}), encoding="utf-8"
@@ -332,10 +350,9 @@ class DshDriver(CliDriver):
         # JSON is valid YAML, so no quoting rules are needed for the model name.
         patch = scratch_dir / "ollama.yml"
         patch.write_text(json.dumps(_dsh_patch(model)), encoding="utf-8")
-        argv = resolve_command("dsh") + [
-            "headless",
-            "--patch",
-            str(patch),
+        command = resolve_command("dsh") + ["headless", "--patch", str(patch)]
+        _require_known_entries(command)
+        argv = command + [
             "--json",
             "--permission-mode",
             "read-only",
@@ -350,11 +367,14 @@ class DshDriver(CliDriver):
         text = ""
         calls: dict[str, list[Refusal]] = {}
         refused: list[Refusal] = []
+        no_shell = True
         for event in iter_events(result.stdout):
             kind = event.get("type")
             if kind == "final":
                 text = str(event.get("text") or "")
             elif kind == "tool_call":
+                # After an update of dsh the shell could have a new name.
+                no_shell = no_shell and event.get("tool") in _DSH_FILE_TOOLS
                 calls[str(event.get("callId"))] = _refusals(event.get("tool"), event.get("input"))
             elif kind == "tool_result":
                 denied = as_dict(event.get("error")).get("code") == "FS_SANDBOX_DENIED"
@@ -362,7 +382,24 @@ class DshDriver(CliDriver):
                 for call in calls.get(str(event.get("callId")), []):
                     if denied or (call.tool == "shell" and _target_denied(call.target, output)):
                         refused.append(call)
-        return AgentAnswer(text=text, refusals=tuple(refused))
+        return AgentAnswer(text=text, refusals=tuple(refused), no_shell=no_shell and bool(text))
+
+
+def _require_known_entries(command: list[str]) -> None:
+    """Refuse to start if dsh does not know a tool that has to be switched off."""
+    # A normal run ignores an unknown entry silently, only this command reports it.
+    done = subprocess.run(
+        [*command, "--dump-config"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if done.returncode or "not found" in done.stderr or "tool-pwsh" not in done.stdout:
+        raise DriverError(f"dsh did not accept the tool restrictions: {done.stderr.strip()[:300]}")
 
 
 def _dsh_patch(model: str) -> list[dict[str, Any]]:
@@ -376,4 +413,5 @@ def _dsh_patch(model: str) -> list[dict[str, Any]]:
     return [
         {"id": "llm-pi-ai", "disabled": False, "config": {"providers": {"ollama": provider}}},
         {"id": "agent-default-model", "config": {"provider": "ollama", "model": model}},
+        *({"id": tool, "disabled": True} for tool in _DSH_DISABLED),
     ]
