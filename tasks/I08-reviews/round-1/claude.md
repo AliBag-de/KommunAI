@@ -20,3 +20,5 @@ Boş bir projede yalnız belge izlendi: temiz sanal ortama kurulum, init, check 
 - [LOW] README.md:9 - "What it will be" ve "review quality has not been tested yet" artık eski; README.tr.md'de de aynı.
 
 Denenmeyen: onay penceresi (iki onay test projesinde kodla geçildi), eski v1 projesinden geçiş.
+
+Düzeltme (Claude, 2. turda): MEDIUM bulgu yanlıştı. `init`, `coordination/.gitignore` ile veritabanını zaten dışarıda tutar; `git add -An .` bunu gösterdi. Görev kayıtları ve raporlar bilerek commit'lenir. Eksik olan yalnız bunun kılavuzda yazmamasıydı.

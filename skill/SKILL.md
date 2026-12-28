@@ -12,8 +12,9 @@ Roles belong to each task, not to a model: **never assume a fixed default writer
 
 1. Never overwrite existing `coordination/RULES.md`, `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md` text (`kommunai init` preserves existing text and appends a short pointer to `coordination/RULES.md`).
 2. If `coordination/state.db` is missing, run `kommunai init` (if a legacy v1 `coordination/` exists without `state.db`, ask the user before `kommunai init --migrate-v1`).
-3. Keep `coordination/state.db` on a local disk, not in cloud-synced folders. Never hand-edit generated Markdown under `coordination/tasks/` or `coordination/reviews/`.
-4. Have the user configure and allow the project's agents (`agents configure`, `agents allow`), then verify each allowed agent's read-only write block with `kommunai check <agent>` (inspect status with `kommunai agents list`).
+3. After `kommunai init`, ask the user before adding `coordination/` to `.gitignore` (`coordination/` holds the local database and generated reports) and committing `.gitignore`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+4. Keep `coordination/state.db` on a local disk, not in cloud-synced folders. Never hand-edit generated Markdown under `coordination/tasks/` or `coordination/reviews/`.
+5. Have the user configure and allow the project's agents (`agents configure`, `agents allow`), then verify each allowed agent's read-only write block with `kommunai check <agent>` (inspect status with `kommunai agents list`).
 
 ## Writer Task Loop
 

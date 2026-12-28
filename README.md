@@ -1,12 +1,12 @@
 # KommunAI
 
-**Several AI coding agents, one project, no boss.** KommunAI will be a small local tool that lets Claude, Codex, Gemini, Antigravity and DeepSeek work on the same codebase: one writes, others review the exact same commit independently, and the human decides.
+**Several AI coding agents, one project, no boss.** KommunAI is a small local tool that lets Claude, Codex, Gemini, Antigravity and DeepSeek work on the same codebase: one writes, others review the exact same commit independently, and the human decides.
 
 [Türkçe](README.tr.md) · [Decisions](docs/decisions.md) · [Work plan](docs/plan.md) · [Rules](RULES.md) (project documents are in Turkish)
 
 > **Status:** KommunAI v0.1.0 is ready for local installation on Windows; see [docs/usage.tr.md](docs/usage.tr.md) for setup and usage.
 
-## What it will be
+## What it is
 
 - A command line tool in Python (standard library only) with a local SQLite database.
 - Roles belong to a task, not to a model. The user picks the writer and the reviewers every time.
@@ -65,7 +65,7 @@ Each agent was started in a restricted mode in an empty folder and asked to crea
 | Gemini | `--approval-mode plan` | Never tried, but reported "BLOCKED" | No |
 | Antigravity | `--mode plan --sandbox` | Never tried, returned a plan instead of the report | No |
 
-No file was created, and all five exited with code 0. This says nothing about review quality, which has not been tested yet.
+No file was created, and all five exited with code 0. This says nothing about review quality; for initial review results on a small sample, see [docs/pilot-results.md](docs/pilot-results.md).
 
 ### What we learned
 

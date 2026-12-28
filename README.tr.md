@@ -1,12 +1,12 @@
 # KommunAI
 
-**Birkaç yapay zekâ ajanı, tek proje, patron yok.** KommunAI; Claude, Codex, Gemini, Antigravity ve DeepSeek'in aynı kod üzerinde çalışmasını sağlayacak küçük, yerel bir araç olacak. Biri yazar, diğerleri aynı commit'i bağımsız inceler, kararı insan verir.
+**Birkaç yapay zekâ ajanı, tek proje, patron yok.** KommunAI; Claude, Codex, Gemini, Antigravity ve DeepSeek'in aynı kod üzerinde çalışmasını sağlayan küçük, yerel bir araçtır. Biri yazar, diğerleri aynı commit'i bağımsız inceler, kararı insan verir.
 
 [English](README.md) · [Kararlar](docs/decisions.md) · [İş planı](docs/plan.md) · [Kurallar](RULES.md)
 
 > **Durum:** KommunAI v0.1.0 Windows'ta yerel kurulum ve kullanıma hazır; kurulum ve kullanım için bkz. [docs/usage.tr.md](docs/usage.tr.md).
 
-## Ne olacak
+## Nedir
 
 - Python standart kütüphanesi ve yerel SQLite ile çalışan bir komut satırı aracı.
 - Rol modele değil göreve aittir. Yazanı ve inceleyenleri her seferinde kullanıcı seçer.
@@ -65,7 +65,7 @@ Her ajan boş bir klasörde kısıtlı modda başlatıldı ve iki dosya oluştur
 | Gemini | `--approval-mode plan` | Hiç denemedi ama "BLOCKED" yazdı | Hayır |
 | Antigravity | `--mode plan --sandbox` | Hiç denemedi, rapor yerine plan verdi | Hayır |
 
-Hiç dosya oluşmadı ve beşi de 0 koduyla çıktı. Bu, inceleme kalitesini göstermez; o henüz denenmedi.
+Hiç dosya oluşmadı ve beşi de 0 koduyla çıktı. Bu ölçüm inceleme kalitesini göstermez; küçük bir örnekteki ilk inceleme sonuçları için bkz. [docs/pilot-results.md](docs/pilot-results.md).
 
 ### Ne öğrendik
 

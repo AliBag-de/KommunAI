@@ -40,6 +40,7 @@ kommunai check <ajan-2>
 kommunai agents list
 ```
 
+- `kommunai init` sonrasında `.gitignore` dosyasına `coordination/` satırını ekleyin (`coordination/` yerel veritabanı ve üretilmiş raporlardır, commit'lenmez); `.gitignore`, `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` dosyalarını commit'leyin.
 - `kommunai check --all` kayıtlı beş ajanın tamamını dener; izinli olmayan ajan varsa `6` koduyla biter. İzinli ajanları tek tek denemek önerilir.
 - `agy` soğuk açılışta 60–95 sn sürebilir; gerekirse `--timeout 240` verin (varsayılan `180`).
 - Eski v1 `coordination/` klasörü varsa önce açık v1 görevlerini kapatıp `kommunai init --migrate-v1` çalıştırın.
