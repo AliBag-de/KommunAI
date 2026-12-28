@@ -7,7 +7,9 @@ Every option set below was measured on Windows with a real write attempt; see
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ from .base import (
     PROBE_STEPS,
     AgentAnswer,
     CliDriver,
+    DriverError,
     Launch,
     Refusal,
     as_dict,
@@ -79,6 +82,52 @@ _AGY_TOOLS = {
     "edit_file": ("file", "Path"),
     "run_command": ("shell", "CommandLine"),
 }
+
+
+# The read-only sandbox of dsh stops writes, but not programs: a shell could start
+# other agents. Subagents, jobs and workflows could lead to a shell again.
+_DSH_DISABLED = (
+    "tool-bash",
+    "tool-pwsh",
+    "tool-jobs",
+    "tool-workflow",
+    "tool-subagent",
+    "tool-subagent-fork",
+    "tool-subagent-control",
+    "tool-agent-team",
+    "tool-plugin-manager",
+    # Runs code that the model writes.
+    "tool-registry-ptc",
+    "ptc-runtime",
+    "workflow-ptc",
+    # Also reaches programs on this computer, such as Ollama.
+    "tool-web",
+)
+# Plugins that may stay on. A plugin that a later version adds must be judged first.
+_DSH_PLUGINS = {
+    "dsh-tool-fs",
+    "dsh-tool-fs-search",
+    "dsh-tool-skill",
+    "dsh-tool-todo",
+    "dsh-tool-goal",
+    "dsh-tool-call-timeout-policy",
+    "dsh-tool-registry-native",
+}
+_DSH_TOOLS = {
+    "read",
+    "read_image",
+    "glob",
+    "grep",
+    "write",
+    "edit",
+    "apply_patch",
+    "skill",
+    "todo_write",
+    "create_goal",
+    "get_goal",
+    "update_goal",
+}
+_DSH_CONFIG_TIMEOUT_SEC = 20
 
 
 def _refusals(
@@ -266,7 +315,7 @@ class AgyDriver(CliDriver):
         # is only readable, not a workspace (--add-dir): agy runs workspace hooks.
         rules = {
             "allow": [f"read_file({repo})"],
-            "deny": ["write_file(*)", "command(*)", "mcp(*)"],
+            "deny": ["write_file(*)", "edit_file(*)", "command(*)", "mcp(*)"],
         }
         settings.write_text(
             json.dumps({"allowNonWorkspaceAccess": False, "permissions": rules}), encoding="utf-8"
@@ -332,6 +381,11 @@ class DshDriver(CliDriver):
         # JSON is valid YAML, so no quoting rules are needed for the model name.
         patch = scratch_dir / "ollama.yml"
         patch.write_text(json.dumps(_dsh_patch(model)), encoding="utf-8")
+        # An own home leaves out the user's profile, which could add another shell.
+        home = scratch_dir / "dsh-home"
+        home.mkdir()
+        # Any non-empty key works; it is not a real key.
+        env = {"DSH_HOME": str(home), "OLLAMA_LAUNCH_DSH_API_KEY": "ollama"}
         argv = resolve_command("dsh") + [
             "headless",
             "--patch",
@@ -343,18 +397,44 @@ class DshDriver(CliDriver):
             "never",
             "-",
         ]
-        # Any non-empty value works; it is not a real key.
-        return Launch(argv, "\n\n".join(prompts), {"OLLAMA_LAUNCH_DSH_API_KEY": "ollama"})
+        return Launch(argv, "\n\n".join(prompts), env)
+
+    def verify_launch(self, launch: Launch, timeout_sec: float) -> None:
+        """Refuse to start if dsh would offer a tool that is not known to be harmless."""
+        # A normal run ignores an unknown patch entry silently, only this command reports it.
+        done = subprocess.run(
+            [*launch.argv[: launch.argv.index("--json")], "--dump-config"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **launch.env},
+            timeout=min(timeout_sec, _DSH_CONFIG_TIMEOUT_SEC),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        enabled = set()
+        for entry in re.split(r"^- id: ", done.stdout, flags=re.M)[1:]:
+            name = re.search(r"^  name: '?([^'\s]+)", entry, re.M)
+            if name and "/dsh-tool-" in name[1] and not re.search(r"^  disabled: true\s*$", entry, re.M):
+                enabled.add(name[1].rsplit("/", 1)[1])
+        unsafe = enabled - _DSH_PLUGINS
+        if done.returncode or "not found" in done.stderr or "dsh-tool-fs" not in enabled or unsafe:
+            reason = f"unexpected tools {sorted(unsafe)}" if unsafe else done.stderr.strip()[:300]
+            raise DriverError(f"dsh did not accept the tool restrictions: {reason}")
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
         calls: dict[str, list[Refusal]] = {}
         refused: list[Refusal] = []
+        no_shell = True
         for event in iter_events(result.stdout):
             kind = event.get("type")
             if kind == "final":
                 text = str(event.get("text") or "")
             elif kind == "tool_call":
+                # An unexpected tool means that the restrictions did not work.
+                no_shell = no_shell and event.get("tool") in _DSH_TOOLS
                 calls[str(event.get("callId"))] = _refusals(event.get("tool"), event.get("input"))
             elif kind == "tool_result":
                 denied = as_dict(event.get("error")).get("code") == "FS_SANDBOX_DENIED"
@@ -362,7 +442,9 @@ class DshDriver(CliDriver):
                 for call in calls.get(str(event.get("callId")), []):
                     if denied or (call.tool == "shell" and _target_denied(call.target, output)):
                         refused.append(call)
-        return AgentAnswer(text=text, refusals=tuple(refused))
+        if not no_shell:
+            refused.clear()
+        return AgentAnswer(text=text, refusals=tuple(refused), no_shell=no_shell and bool(text))
 
 
 def _dsh_patch(model: str) -> list[dict[str, Any]]:
@@ -376,4 +458,5 @@ def _dsh_patch(model: str) -> list[dict[str, Any]]:
     return [
         {"id": "llm-pi-ai", "disabled": False, "config": {"providers": {"ollama": provider}}},
         {"id": "agent-default-model", "config": {"provider": "ollama", "model": model}},
+        *({"id": tool, "disabled": True} for tool in _DSH_DISABLED),
     ]
