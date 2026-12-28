@@ -1,6 +1,6 @@
 # Bilinen sınırlar
 
-İncelemelerde bulunan ve kullanıcının 28.12.2026'da birleştirmeye engel saymadığı durumlar. Hepsi sahte sürücü veya elle hazırlanmış kayıtla gösterildi, gerçek kullanımda görülmedi.
+İncelemelerde bulunan ve kullanıcının 28.12.2026'da birleştirmeye engel saymadığı durumlar. Hepsi sahte sürücü, elle hazırlanmış kayıt veya canlı denemeyle gösterildi; normal kullanımda görülmedi.
 
 | Önem | Ne zaman olur | Sonucu | Ne yapılır | Kaynak |
 |---|---|---|---|---|
@@ -13,5 +13,7 @@
 | MEDIUM | Rapor, başka bir Windows hesabının boşluklu adını tırnaksız bir yolda içerir | Panelde adın ikinci sözcüğü görünebilir. Bu bilgisayarın kendi hesabı tam gizlenir | Paneli yalnız kendi bilgisayarında aç | I13, 5. tur, Codex |
 | LOW | Ajan, inceleme isteğinden bir süre sonra başlatılır | Paneldeki "İnceliyor, 10 dk" süresi istekten başladığı için uzun görünür | Süreyi yaklaşık say | I13, 5. tur, Codex |
 | MEDIUM | İnceleyen ajan proje klasörünün dışındaki bir dosyayı okur | İçeriği raporuna yazabilir. Dosya yazması engellidir | Raporu paylaşmadan önce oku; hassas dosyaları bu kullanıcı hesabında açık bırakma | I16, 4. tur, DeepSeek |
+| MEDIUM | Codex incelemesi kabuk aracıyla çalışır | Program çalıştırabilir ve bilgisayardaki yerel adreslere ulaşabilir; dış siteye ulaşamadı (tek deneme) | Codex'i güvenilmeyen projelerde çalıştırma; düzeltme sürücüde bekliyor | I07, 6. tur, DeepSeek |
+| MEDIUM | Ajan kendi ortamındaki `KOMMUNAI_SPAWNED` işaretini siler veya değiştirir | Spawn engeli kalkar; `new`, `review` gibi komutlar çalışabilir | İşareti teknik engel sayma; gerçek sınır ajan CLI'sinin sandbox'ı | I07, 6. tur, DeepSeek |
 | LOW | `taskkill` bir ajanın süreç ağacını tam kapatamaz | Ajanın başlattığı bir alt program açık kalabilir. Normalde Windows Job Object hepsini kapatır | Artık programı Görev Yöneticisi'nden kapat | I15, 1. tur, Codex |
 | MEDIUM | Aynı projede yönetici ve normal pencere birlikte kullanılır | Çalışan inceleme bitmiş sanılabilir | Bir projede hep aynı tür pencere kullan | I15, 3. tur, Antigravity |
