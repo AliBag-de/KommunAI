@@ -20,7 +20,7 @@ I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modelle
 | [I11](../tasks/I11.md) | Pilot sonuçlarını ölçme ve karşılaştırma | Codex | DeepSeek | Gemini | I05, I10 |
 | [I12](../tasks/I12.md) | Süreç denetimi: süre aşımı, iptal, çıkış kodu | DeepSeek | Claude, Codex | Antigravity | I01 |
 | [I13](../tasks/I13.md) | Yalnız gösteren yerel panel | Antigravity | Codex, Claude | - | I02 |
-| I14 | Güvenlik düzeltmeleri: çekirdek | Gemini, sonra DeepSeek | Codex, Claude | - | I02, I07 |
+| [I14](../tasks/I14.md) | Güvenlik düzeltmeleri: çekirdek | Gemini, sonra DeepSeek | Codex, Claude | - | I02, I07 |
 | [I15](../tasks/I15.md) | Güvenlik düzeltmeleri: süreç yönetimi | DeepSeek | Codex, Antigravity | - | I12, I07 |
 | [I16](../tasks/I16.md) | Güvenlik düzeltmeleri: ajan sürücüleri | Claude | Codex, DeepSeek | - | I03, I07 |
 
