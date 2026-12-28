@@ -1363,6 +1363,7 @@ class KommunEngine:
                 EXIT_PERMISSION_DENIED: 5,
                 EXIT_TIMEOUT: 4,
                 EXIT_VALIDATION_FAILED: 3,
+                EXIT_NOT_FOUND: 2,
                 EXIT_CONFLICT: 2,
                 EXIT_OK: 1,
             }
@@ -5320,15 +5321,16 @@ class KommunEngine:
 
     def _try_send_codex_queue(self, session_id: str, message: str) -> str:
         pair_codex = os.environ.get("PAIR_CODEX")
-        codex_bin: str | None = None
         if pair_codex:
             p = Path(pair_codex)
-            if p.is_absolute() and p.is_file():
-                codex_bin = str(p)
-        if not codex_bin:
+            if not (p.is_absolute() and p.is_file()):
+                # PAIR_CODEX was set explicitly; never silently fall back to PATH.
+                return "SKIPPED"
+            codex_bin = str(p)
+        else:
             codex_bin = shutil.which("codex")
-        if not codex_bin:
-            return "SKIPPED"
+            if not codex_bin:
+                return "SKIPPED"
 
         # Check whether this codex binary supports the 'queue' subcommand before dispatching.
         try:

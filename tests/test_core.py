@@ -697,18 +697,48 @@ class Contract(Repo):
 
     def test_codex_queue_policy_and_pair_path(self):
         self.start()
-        # 1. Unallowed codex is SKIPPED
-        self.sql("UPDATE agents SET allowed=0 WHERE agent_id='codex'")
-        self.sql("UPDATE notifications SET state='PENDING'")
-        self.e.reconcile()
-        self.assertEqual(self.one("SELECT state FROM notifications WHERE target_agent='codex'"), ("SKIPPED",))
+        self.sql("UPDATE agents SET session_id='codex-session' WHERE agent_id='codex'")
+        self.sql("INSERT OR REPLACE INTO notifications (notification_id, task_id, round_num, "
+                 "target_role, target_agent, event_type, payload_json, state, attempt_count, created_at) "
+                 "VALUES ('T:r1:CODEX_QUEUE', 'T', 1, 'WRITER', 'codex', 'ROUND_REVIEWED', '{}', "
+                 "'PENDING', 0, '2024-01-01T00:00:00Z')")
 
-        # 2. PAIR_CODEX not existing absolute path -> falls back to which or SKIPPED
-        self.sql("UPDATE agents SET allowed=1 WHERE agent_id='codex'")
-        self.sql("UPDATE notifications SET state='PENDING'")
-        with patch.dict(os.environ, {"PAIR_CODEX": "relative_or_non_existent.exe"}):
+        def rearm():
+            self.sql("UPDATE notifications SET state='PENDING', claim_token=NULL, claiming_pid=NULL, "
+                     "claimed_at=NULL, dispatched_at=NULL, attempt_count=0 "
+                     "WHERE notification_id='T:r1:CODEX_QUEUE'")
+
+        state = "SELECT state FROM notifications WHERE notification_id='T:r1:CODEX_QUEUE'"
+        with patch.object(KommunEngine, "_try_send_codex_queue", return_value="SENT") as sender:
+            # 1. Unallowed codex: SKIPPED and no real Codex process is attempted.
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='codex'")
+            rearm()
             self.e.reconcile()
-            self.assertEqual(self.one("SELECT state FROM notifications WHERE target_agent='codex'"), ("SKIPPED",))
+            self.assertEqual(self.one(state), ("SKIPPED",))
+            sender.assert_not_called()
+
+            # 2. require_local violation: SKIPPED and no real Codex process is attempted.
+            self.sql("UPDATE agents SET allowed=1, locality='cloud' WHERE agent_id='codex'")
+            self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '1')")
+            rearm()
+            self.e.reconcile()
+            self.assertEqual(self.one(state), ("SKIPPED",))
+            sender.assert_not_called()
+
+            # 3. Allowed+local: exactly one queue attempt with the bound session id.
+            self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '0')")
+            rearm()
+            self.e.reconcile()
+            self.assertEqual(self.one(state), ("SENT",))
+            sender.assert_called_once()
+            self.assertEqual(sender.call_args.kwargs["session_id"], "codex-session")
+
+        # 4. Invalid PAIR_CODEX never falls back to PATH and never runs a process.
+        with patch("kommunai.core.shutil.which") as which, patch("kommunai.core.subprocess.run") as run:
+            with patch.dict(os.environ, {"PAIR_CODEX": "relative_or_non_existent.exe"}):
+                self.assertEqual(self.e._try_send_codex_queue("codex-session", "msg"), "SKIPPED")
+        which.assert_not_called()
+        run.assert_not_called()
 
     def test_agents_bind_audit_and_confirmation(self):
         denied = KommunEngine(self.root, drivers=self.drivers, confirm_fn=lambda _: False)
@@ -724,4 +754,3 @@ class Contract(Repo):
         self.assertEqual(details["agent_id"], "codex")
         self.assertEqual(details["old_session_id"], "old-session")
         self.assertEqual(details["new_session_id"], "new-session")
-
