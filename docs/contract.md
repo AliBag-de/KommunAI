@@ -177,7 +177,7 @@ Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
   - `--expected-round <N>` **zorunludur** ve komut çağrıldığı andaki `tasks.current_round` değerini ifade eder. `--summary` tek satır olmalıdır (satır sonu içeremez -> `EXIT_USAGE` = 2).
   - **Git Commit ve Ağaç Doğrulaması (Her İki Yolda):** `--commit` tam 40 küçük hex karakter (`^[0-9a-f]{40}$`) biçiminde olmalı (`EXIT_USAGE` = 2) ve depoda gerçek bir commit nesnesi olduğu `resolved_commit = git rev-parse --verify --quiet <commit>^{commit}` ile doğrulanmalıdır. Nesne bulunamazsa **veya Git'in çözdüğü `resolved_commit` kimliği verilen `--commit` kimliğiyle birebir aynı değilse (örneğin açıklamalı bir etiket / annotated tag nesnesi verildiyse)** iki yolda da `EXIT_NOT_FOUND` (`4`) döner. Karşılık gelen 40-hex ağaç kimliği `tree_sha` doğrudan `git rev-parse <commit>^{tree}` ile Git'ten çözülür.
   - `BEGIN IMMEDIATE` başlatılır ve **tüm önkoşullar kilit altında yeniden okunur**:
-    1. `writer_lock` tablosunda bu görev veya `<writer_id>` için açık kilit **bulunmamalıdır** (varsa `EXIT_CONFLICT` = 5).
+    1. `writer_lock` tablosunda bu görev veya `<writer_id>` için açık kilit **bulunmamalıdır** (varsa `EXIT_CONFLICT` = 5). İstisna: MCP `submit_for_review` çağrısında yazarın bu görevdeki kendi kilidi, devirle aynı işlemde silinir; devir başarısızsa kilit kalır.
     2. `tasks.status == 'OPEN'`, `tasks.turn_role == 'WRITER'`, `tasks.turn_owner == <writer_id>` ve `tasks.current_round == <N>` olmalıdır (eşleşmezse ikinci eşzamanlı `pass` burada kesin olarak `EXIT_CONFLICT` = 5 alır).
   - **Yol A (`--to-review`) Geçişi (`commit_sha`, `tree_sha`, `writer_summary` ve atamalar aynı işlemde kaydedilir):**
     - **Durum A1 (1. Tur veya Açık `WRITING` Turu):** Eğer `rounds(task_id, N).state == 'WRITING'` ise:
@@ -339,7 +339,7 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 - **Kullanıcı onayı isteyen işler MCP'de yoktur:** `init`, `agents allow/configure/bind`, `close`, `reopen`, `reassign`, `unlock --force-by-user`. Gerekince araç, kullanıcının kendi terminalinde çalıştıracağı tam komutu döner.
 - **Kurulum (bilgisayara bir kez):** `kommunai mcp-setup <claude|codex|agy>` ilgili programın kendi `mcp add` komutunu çalıştırır; önce komutu gösterir ve kullanıcı onayı ister. DeepSeek Harness'te böyle bir komut bulunamadı, ilk sürümde yok; inceleyen olarak çalışmayı sürdürür.
 - **Önceki bulgular:** 2. turdan itibaren inceleme isteği, inceleyenin bir önceki turdaki kendi raporunu içerir ("bunlar kapandı mı, yeni hata var mı"). Başkasının raporunu içermez.
-- **Süreler ve sınırlar:** açık turda yalnız atama durumları döner. Kendi başlattığı süreç yoksa `NOT_RUNNING`, 15 saniye boyunca canlı yürütücü görülmezse verilir. Rapor başına en çok 30.000, inceleme isteğindeki önceki rapor için 20.000 karakter taşınır.
+- **Süreler ve sınırlar:** açık turda yalnız atama durumları döner. `NOT_RUNNING`, 15 saniye boyunca canlı yürütücü görülmezse verilir; başlatılan sürecin kimliği geçici klasörde tutulur, böylece yeni açılan sunucu da onu görür. İzin eksikse sonuç kullanıcı komutlarını da taşır. Rapor başına en çok 30.000, inceleme isteğindeki önceki rapor için 20.000 karakter taşınır.
 - **Hatalar:** araç sonucu `ok`, `code` ve gerekirse `error`, `commands_for_user` taşır. MCP üzerinden kullanıcı onayı verilemez.
 
 ## 4. SQLite Veritabanı Şeması ve Durum Makineleri
@@ -933,6 +933,7 @@ class KommunEngine:
         expected_round: int,
         commit_sha: str,
         summary: str,
+        release_own_lock: bool = False,  # yalnız MCP (3.13)
     ) -> CommandResult: ...
 
     def run_review(

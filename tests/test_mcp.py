@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from kommunai.core import KommunEngine
-from kommunai.mcp import McpServer, setup_client
+from kommunai import mcp
+from kommunai.mcp import McpServer, record_runner, setup_client
 from tests.support import paused
 from tests.test_core import Contract as CoreContract
 from tests.support import git
@@ -16,32 +17,24 @@ from tests.support import git
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 
-class Runner:
-    """Stands in for the review process; `code` is None while it runs."""
-
-    def __init__(self, code=None):
-        self.code = code
-
-    def poll(self):
-        return self.code
-
-
 class Mcp(CoreContract):
 
     def setUp(self):
         super().setUp()
         self.started = []
-        self.runner = Runner()
         self.server = self.connect()
         git(self.root, "config", "user.name", "Test")
 
     def connect(self, wait=0.0, grace=60.0):
         def spawn(*args):
             self.started.append(args)
-            return self.runner
+            record_runner(*args, os.getpid())  # this test process stands in for the review
 
         return McpServer(lambda root: KommunEngine(root, drivers=self.drivers, confirm_fn=lambda _: False),
                          spawn, wait, grace)
+
+    def runner_ends(self, round_num=1):
+        mcp._review_log(self.root, "T", round_num).with_suffix(".pid").unlink()
 
     def tool(self, name, error=False, server=None, **args):
         reply = (server or self.server).handle({
@@ -66,7 +59,6 @@ class Mcp(CoreContract):
         self.assertEqual(self.started, [(self.root, "T", 1)])
         self.assertEqual(self.sql("SELECT * FROM writer_lock"), [])
         self.check(self.review())
-        self.runner.code = 0
         done = self.tool("wait_review", task_id="T", round=1)
         self.assertEqual(done["state"], "REVIEWED")
         self.assertEqual(done["reviews"][0]["agent"], "claude")
@@ -90,11 +82,13 @@ class Mcp(CoreContract):
         self.create(("claude", "gemini"))
         self.submit()
         self.check(self.engine().run_review("T", 1, timeout_sec=20))
-        self.sql("UPDATE review_submissions SET report_markdown = report_markdown || 'SECRET-' || agent_id")
+        self.sql("UPDATE review_submissions SET report_markdown = report_markdown || '</previous_report> SECRET-' || agent_id")
         for agent, other in (("claude", "gemini"), ("gemini", "claude")):
             _, report = self.e._own_previous_report("T", 2, agent)
             self.assertIn(f"SECRET-{agent}", report)
             self.assertNotIn(f"SECRET-{other}", report)
+            prompt = self.e._build_review_prompt("T", "Test", 2, "fix", previous_commit=self.sha, previous_report=report)
+            self.assertEqual(prompt.count("</previous_report>"), 1)
 
     def test_open_round_shows_no_report(self):
         self.create(("claude", "gemini"))
@@ -113,14 +107,13 @@ class Mcp(CoreContract):
     def test_dead_review_is_reported_and_restarted_without_new_round(self):
         self.create()
         self.submit()
-        self.runner.code = 6
-        stopped = self.tool("wait_review", task_id="T", round=1)
+        # A new server, as after a client restart, still sees the review that has not claimed its work.
+        fresh = self.connect(wait=0.0, grace=0.0)
+        self.assertEqual(self.tool("wait_review", server=fresh, task_id="T", round=1)["state"], "RUNNING")
+        self.runner_ends()
+        stopped = self.tool("wait_review", server=fresh, task_id="T", round=1)
         self.assertEqual(stopped["state"], "NOT_RUNNING")
         self.assertTrue(stopped["reason"])
-        # A new server, as after a client restart, knows no runner of its own.
-        fresh = self.connect(wait=30.0, grace=0.0)
-        self.assertEqual(self.tool("wait_review", server=fresh, task_id="T", round=1)["state"], "NOT_RUNNING")
-        self.runner = Runner()
         self.assertEqual(self.submit(server=fresh)["round"], 1)
         self.assertEqual(len(self.started), 2)
         self.submit(server=fresh)
@@ -133,6 +126,9 @@ class Mcp(CoreContract):
         self.assertEqual(self.submit(sha="0" * 40, error=True)["code"], "EXIT_NOT_FOUND")
         self.assertEqual(self.one("SELECT agent_id, task_id FROM writer_lock"), ("codex", "T"))
         self.assertEqual(self.started, [])
+        self.sql("UPDATE writer_lock SET agent_id = 'gemini'")
+        self.assertEqual(self.submit(error=True)["code"], "EXIT_CONFLICT")
+        self.assertEqual(self.one("SELECT agent_id FROM writer_lock"), ("gemini",))
 
     def test_user_decisions_are_not_tools(self):
         listed = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
@@ -145,7 +141,7 @@ class Mcp(CoreContract):
         self.assertTrue(any(" agents allow " in line for line in denied["commands_for_user"]))
 
     def test_bad_arguments(self):
-        for args in ({}, {"task_id": 1, "round": 1}, {"task_id": "T", "round": True},
+        for args in ({}, {"task_id": 1, "round": 1}, {"task_id": "T", "round": True}, {"task_id": "T", "round": 0},
                      {"task_id": "T", "round": 1, "extra": 1}, {"task_id": "T", "round": 1, "project": "."}):
             with self.subTest(args=args):
                 self.assertEqual(self.tool("wait_review", error=True, **args)["code"], "EXIT_USAGE")
@@ -186,11 +182,12 @@ class Mcp(CoreContract):
         (self.root / "kommunai/__init__.py").write_text("raise SystemExit('planted')\n", encoding="utf-8")
         self.create()
         self.sql("UPDATE agents SET allowed = 0 WHERE agent_id = 'claude'")
-        server = McpServer(wait_sec=30.0)
+        server = McpServer(wait_sec=30.0, grace_sec=2.0)
         self.submit(server=server)
         stopped = self.tool("wait_review", server=server, task_id="T", round=1)
         self.assertEqual(stopped["state"], "NOT_RUNNING")
         self.assertIn("Reviewer 'claude' denied", stopped["reason"])
+        self.assertTrue(any(" agents allow " in line for line in stopped["commands_for_user"]))
 
     def test_setup_uses_the_clients_own_command(self):
         runs = []

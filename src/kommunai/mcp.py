@@ -18,7 +18,7 @@ import threading
 import time
 from typing import Any, BinaryIO, Callable
 
-from ._win32 import interactive_console_confirm, is_process_alive_and_matching
+from ._win32 import get_process_start_time_iso, interactive_console_confirm, is_process_alive_and_matching
 from .core import (
     CODE_NAMES,
     EXIT_CONFLICT,
@@ -71,7 +71,7 @@ _WRITER = {"agent": {"type": "string", "description": "Your agent id as the writ
 _HANDOFF = {
     **_TASK,
     **_WRITER,
-    "round": {"type": "integer", "description": "Current round of the task; 1 for the first submission"},
+    "round": {"type": "integer", "minimum": 1, "description": "Current round of the task; 1 for the first submission"},
     "commit": {"type": "string", "description": "Full 40-character commit SHA"},
     "summary": {"type": "string", "description": "One line: what changed"},
 }
@@ -104,7 +104,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     _tool(
         "wait_review",
         "Wait up to 45 seconds for the reports of a round. Call again while the state is RUNNING.",
-        {**_TASK, "round": {"type": "integer", "description": "Round returned by submit_for_review"}},
+        {**_TASK, "round": {"type": "integer", "minimum": 1, "description": "Round returned by submit_for_review"}},
     ),
     _tool("submit_to_user", "Hand the reviewed, clean commit to the user for the final decision.", _HANDOFF),
 )
@@ -136,12 +136,12 @@ def _argument_error(name: str, args: Any) -> str | None:
             return f"unknown argument: {key}."
         valid = {
             "string": isinstance(value, str),
-            "integer": isinstance(value, int) and not isinstance(value, bool),
+            "integer": isinstance(value, int) and not isinstance(value, bool) and value >= 1,
             "boolean": isinstance(value, bool),
             "array": isinstance(value, list) and all(isinstance(item, str) for item in value),
         }[kind]
         if not valid:
-            return f"argument '{key}' must be of type {kind}."
+            return f"argument '{key}' must be of type {kind}{' and at least 1' if kind == 'integer' else ''}."
     return None
 
 
@@ -154,14 +154,39 @@ def _review_log(root: Path, task_id: str, round_num: int) -> Path:
     return Path(tempfile.gettempdir()) / "kommunai-mcp" / f"{key}-{task_id}-r{round_num}.log"
 
 
-def _spawn_review(root: Path, task_id: str, round_num: int) -> subprocess.Popen[bytes]:
+def _permission_commands(root: Path) -> list[str]:
+    return [
+        _user_command(root, "agents", "list"),
+        _user_command(root, "agents", "configure", "<agent>", "--model", '"<model>"', "--reason", '"<why>"'),
+        _user_command(root, "agents", "allow", "<all allowed agents, comma separated>"),
+        _user_command(root, "check", "<agent>"),
+    ]
+
+
+def record_runner(root: Path, task_id: str, round_num: int, pid: int) -> None:
+    """Let any server, also one started later, see a review that has not claimed its work yet."""
+    record = {"pid": pid, "started_at": get_process_start_time_iso(pid)}
+    path = _review_log(root, task_id, round_num).with_suffix(".pid")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _recorded_runner_alive(root: Path, task_id: str, round_num: int) -> bool:
+    try:
+        record = json.loads(_review_log(root, task_id, round_num).with_suffix(".pid").read_text("utf-8"))
+        return is_process_alive_and_matching(record["pid"], record["started_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _spawn_review(root: Path, task_id: str, round_num: int) -> None:
     """Start `kommunai review` in its own process, apart from the MCP streams."""
     # -P and the explicit path keep a kommunai/ folder in the project from being imported.
     package_parent = str(Path(__file__).resolve().parents[1])
     code = "import sys; sys.path.insert(0, sys.argv.pop(1)); from kommunai.cli import main; sys.exit(main())"
     argv = [
         sys.executable, "-P", "-c", code, package_parent,
-        "--root", str(root), "--json", "review", task_id, "--round", str(round_num),
+        "--root", str(root), "--json", "review", "--round", str(round_num), "--", task_id,
     ]
     log = _review_log(root, task_id, round_num)
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -175,16 +200,17 @@ def _spawn_review(root: Path, task_id: str, round_num: int) -> subprocess.Popen[
 
         try:
             # Outlive the client when its job object allows that.
-            return start(subprocess.CREATE_BREAKAWAY_FROM_JOB)
+            process = start(subprocess.CREATE_BREAKAWAY_FROM_JOB)
         except PermissionError:
-            return start(0)
+            process = start(0)
+    record_runner(root, task_id, round_num, process.pid)
 
 
 class McpServer:
     def __init__(
         self,
         engine_factory: Callable[[Path], KommunEngine] | None = None,
-        spawn_review: Callable[[Path, str, int], Any] = _spawn_review,
+        spawn_review: Callable[[Path, str, int], None] = _spawn_review,
         wait_sec: float = WAIT_SEC,
         grace_sec: float = START_GRACE_SEC,
     ) -> None:
@@ -195,7 +221,6 @@ class McpServer:
         self._grace_sec = grace_sec
         self._stop = threading.Event()
         self._submit_lock = threading.Lock()
-        self._runners: dict[tuple[str, str, int], Any] = {}
 
     # Protocol ---------------------------------------------------------
 
@@ -291,12 +316,7 @@ class McpServer:
         except Exception as exc:  # A tool failure must not end the server.
             return _result(EXIT_INTERNAL, name, f"{type(exc).__name__}: {exc}")
         if result.exit_code == EXIT_PERMISSION_DENIED:
-            result.data["commands_for_user"] = [
-                _user_command(root, "agents", "list"),
-                _user_command(root, "agents", "configure", "<agent>", "--model", '"<model>"', "--reason", '"<why>"'),
-                _user_command(root, "agents", "allow", "<all allowed agents, comma separated>"),
-                _user_command(root, "check", "<agent>"),
-            ]
+            result.data["commands_for_user"] = _permission_commands(root)
         return result
 
     def _status(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
@@ -333,19 +353,16 @@ class McpServer:
         with self._submit_lock:
             open_round = self._open_review(root, task_id, agent, args["round"], commit)
             if open_round is None:
-                # Only a lock this writer holds is released; otherwise pass reports the conflict.
-                released = engine.unlock_task(agent, task_id).ok
-                passed = engine.pass_turn(task_id, agent, "review", args["round"], commit, args["summary"])
+                passed = engine.pass_turn(
+                    task_id, agent, "review", args["round"], commit, args["summary"], release_own_lock=True
+                )
                 if not passed.ok:
-                    if released:
-                        engine.lock_task(agent, task_id)
                     return passed
                 open_round = int(passed.data["round"])
             data = {"task_id": task_id, "round": open_round, "commit": commit, "state": "RUNNING"}
-            key = (str(root), task_id, open_round)
-            if not self._is_running(root, key):
+            if not self._is_running(root, task_id, open_round):
                 try:
-                    self._runners[key] = self._spawn_review(root, task_id, open_round)
+                    self._spawn_review(root, task_id, open_round)
                 except OSError as exc:
                     return _result(
                         EXIT_INTERNAL, "submit_for_review", f"The review could not be started: {exc}",
@@ -373,13 +390,12 @@ class McpServer:
             return None
         return int(row["round_num"])
 
-    def _is_running(self, root: Path, key: tuple[str, str, int]) -> bool:
-        runner = self._runners.get(key)
-        if runner is not None and runner.poll() is None:
+    def _is_running(self, root: Path, task_id: str, round_num: int) -> bool:
+        if _recorded_runner_alive(root, task_id, round_num):
             return True
         conn = connect_ro(root / "coordination" / "state.db")
         try:
-            return self._has_live_runner(self._assignments(conn, key[1], key[2]))
+            return self._has_live_runner(self._assignments(conn, task_id, round_num))
         finally:
             conn.close()
 
@@ -407,12 +423,8 @@ class McpServer:
 
     def _wait_review(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
         task_id, round_num = args["task_id"], args["round"]
-        key = (str(root), task_id, round_num)
         started = quiet_since = time.monotonic()
         while True:
-            runner = self._runners.get(key)
-            # Read before the database: a runner that ends in between has already saved its result.
-            runner_alive = runner is not None and runner.poll() is None
             conn = connect_ro(root / "coordination" / "state.db")
             try:
                 conn.execute("BEGIN")
@@ -442,11 +454,13 @@ class McpServer:
             # The round is open: only states, never a verdict or a report.
             data["reviewers"] = {str(item["agent_id"]): str(item["state"]) for item in rows}
             now = time.monotonic()
-            if runner_alive or self._has_live_runner(rows):
+            if self._has_live_runner(rows) or _recorded_runner_alive(root, task_id, round_num):
                 quiet_since = now
-            elif runner is not None or now - quiet_since >= self._grace_sec:
+            elif now - quiet_since >= self._grace_sec:
                 data["state"] = "NOT_RUNNING"
-                data["reason"] = self._last_error(root, task_id, round_num)
+                exit_code, data["reason"] = self._last_error(root, task_id, round_num)
+                if exit_code == EXIT_PERMISSION_DENIED:
+                    data["commands_for_user"] = _permission_commands(root)
                 data["next"] = "Call submit_for_review again with the same round and commit."
                 return _result(0, "wait_review", None, data)
             if now - started >= self._wait_sec or self._stop.is_set():
@@ -472,20 +486,20 @@ class McpServer:
         return item
 
     @staticmethod
-    def _last_error(root: Path, task_id: str, round_num: int) -> str:
+    def _last_error(root: Path, task_id: str, round_num: int) -> tuple[int | None, str]:
         try:
             lines = _review_log(root, task_id, round_num).read_text("utf-8", "replace").split("\n")
         except OSError:
-            return "The review process is not running."
+            return None, "The review process is not running."
         for line in reversed(lines):
             try:
                 envelope = json.loads(line)
             except ValueError:
                 continue
             if isinstance(envelope, dict) and envelope.get("error"):
-                return str(envelope["error"])
+                return envelope.get("exit_code"), str(envelope["error"])
         tail = " ".join(line.strip() for line in lines if line.strip())[-500:]
-        return tail or "The review process ended without a result."
+        return None, tail or "The review process ended without a result."
 
 
 # One-time setup in an MCP client -------------------------------------
