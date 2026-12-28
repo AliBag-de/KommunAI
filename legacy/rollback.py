@@ -1,7 +1,8 @@
-"""Take a migrated project back to the old pair.sh. No work is deleted.
+"""Take a migrated project back to the old pair.sh. Nothing is deleted.
 
 Usage: python legacy/rollback.py PROJECT-FOLDER
 The new database and its task views move to coordination/v2-backup-<time>/.
+If it was interrupted, run it again.
 """
 import shutil
 import sqlite3
@@ -21,6 +22,9 @@ def roll_back(project: Path) -> Path:
     coordination = project / "coordination"
     database = coordination / "state.db"
     if not database.is_file():
+        backups = sorted(coordination.glob("v2-backup-*"))
+        if backups and is_marked(coordination):
+            return finish(coordination, backups[-1])  # An earlier run was interrupted.
         raise SystemExit("ERROR: no coordination/state.db here; nothing changed")
     if not (coordination / "TEMPLATE.md").is_file():
         raise SystemExit("ERROR: this project never used the old pair.sh; nothing changed")
@@ -29,7 +33,6 @@ def roll_back(project: Path) -> Path:
         for reason, query in BLOCKERS.items():
             if db.execute(query).fetchone():
                 raise SystemExit(f"ERROR: {reason}; nothing changed")
-        task_ids = [row[0] for row in db.execute("SELECT task_id FROM tasks")]
         # Empties the -wal file, so that state.db alone is complete.
         if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
             raise SystemExit("ERROR: the database is in use; nothing changed")
@@ -48,17 +51,29 @@ def roll_back(project: Path) -> Path:
         rest = coordination / f"state.db{suffix}"
         if rest.exists():
             rest.rename(backup / rest.name)
+    return finish(coordination, backup)
+
+
+def is_marked(coordination: Path) -> bool:
+    owner = coordination / ".lock" / "owner"
+    return owner.is_file() and owner.read_bytes() == b"kommunai-v2\n"
+
+
+def finish(coordination: Path, backup: Path) -> Path:
+    db = sqlite3.connect(backup / "state.db")
+    task_ids = [row[0] for row in db.execute("SELECT task_id FROM tasks")]
+    db.close()
     for task_id in task_ids:
         view = coordination / "tasks" / f"{task_id}.md"
         if view.exists():
             view.rename(backup / view.name)
-    (coordination / "pair.sh").rename(backup / "pair.sh")
+    script = coordination / "pair.sh"
+    if script.exists() and not (backup / "pair.sh").exists():
+        script.rename(backup / "pair.sh")
     shutil.copyfile(OLD_SCRIPT, coordination / "pair.sh")
     # Last step: until here the old script cannot give out its lock.
-    owner = coordination / ".lock" / "owner"
-    if owner.is_file() and owner.read_bytes() == b"kommunai-v2\n":
-        owner.unlink()
-        owner.parent.rmdir()
+    if is_marked(coordination):
+        (coordination / ".lock").rename(backup / ".lock")
     return backup
 
 

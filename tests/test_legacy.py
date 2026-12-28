@@ -105,8 +105,8 @@ class LegacyTests(unittest.TestCase):
         command = [self.sh, (HOME / "scripts/pair.sh").as_posix(), "init", "--migrate-v1"]
         runs = [subprocess.Popen(command, cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 for _ in range(3)]
-        for run in runs:
-            run.communicate(timeout=60)
+        output = b"".join(run.communicate(timeout=60)[0] for run in runs)
+        self.assertEqual(output.count(b"migrated_v1=1"), 1, output)
         codes = sorted(run.returncode for run in runs)
         self.assertEqual(codes[0], 0, codes)
         self.assertTrue((self.coord / ".lock/owner").exists())
@@ -127,7 +127,13 @@ class LegacyTests(unittest.TestCase):
         db.commit()
         self.assertIn("not closed", self.roll_back(code=1))
         db.execute("UPDATE tasks SET status='CLOSED'")
-        db.commit()
+        for table, message in (("writer_lock", "lock is taken"), ("review_assignments", "review is running")):
+            info = db.execute(f"PRAGMA table_info({table})").fetchall()
+            db.execute(f"INSERT INTO {table} ({','.join(r[1] for r in info)}) VALUES ({','.join('1' for _ in info)})")
+            db.commit()
+            self.assertIn(message, self.roll_back(code=1))
+            db.execute(f"DELETE FROM {table}")
+            db.commit()
         db.execute("BEGIN")
         db.execute("SELECT * FROM tasks").fetchall()
         self.assertIn("in use", self.roll_back(code=1))  # Another program has it open.
@@ -137,6 +143,17 @@ class LegacyTests(unittest.TestCase):
         (self.coord / "tasks/NEW-1.md").write_text("view", "utf-8")
         self.roll_back()
         self.assertNotIn("NEW-1", self.new("status"))
+
+    def test_interrupted_rollback_can_be_repeated(self):
+        self.close_and_migrate()
+        backup = self.coord / "v2-backup-20260101T000000Z"
+        backup.mkdir()
+        (self.coord / "state.db").rename(backup / "state.db")  # Stopped right after its first step.
+        self.assertIn("ROLLED_BACK", self.roll_back())
+        self.assertFalse((self.coord / ".lock").exists())
+        self.assertIn("LOCK_OK", self.new("lock", "claude", "OLD-1"))
+        self.assertIn("nothing changed", self.roll_back(code=1))  # A real old lock stays.
+        self.assertTrue((self.coord / ".lock/owner").exists())
 
     def test_project_without_old_layout_is_left_alone(self):
         self.close_and_migrate()

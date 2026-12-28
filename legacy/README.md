@@ -11,6 +11,7 @@
 
 1. Yeni düzende açık görevleri kapat, yazma kilidini bırak. Çalışan ajan kalmasın.
 2. `python <KommunAI>/legacy/rollback.py <proje klasörü>`
-3. Denetle: `sh coordination/pair.sh status` komutu `LOCK: free` yazmalı.
+3. Yarıda kesilirse aynı komutu yeniden çalıştır.
+4. Denetle: `sh coordination/pair.sh status` komutu `LOCK: free` yazmalı.
 
-Geçişte eski kilit bilerek dolu bırakılır (`kommunai-v2`), iki düzen aynı anda kilit veremez. Geri dönüş yalnız bu işareti siler. Yeni veritabanı, görev özetleri ve yönlendirici `coordination/v2-backup-<zaman>/` altına taşınır, inceleme raporları `coordination/reviews/` içinde kalır. Baştan yeni düzenle kurulmuş projede geri dönülecek eski düzen olmadığı için betik durur.
+Geçişte eski kilit bilerek dolu bırakılır (`kommunai-v2`), iki düzen aynı anda kilit veremez. Hiçbir şey silinmez. Yeni veritabanı, görev özetleri, yönlendirici ve kilit işareti `coordination/v2-backup-<zaman>/` altına taşınır, inceleme raporları `coordination/reviews/` içinde kalır. Baştan yeni düzenle kurulmuş projede geri dönülecek eski düzen olmadığı için betik durur.
