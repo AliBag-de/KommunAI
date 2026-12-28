@@ -17,3 +17,4 @@
 | MEDIUM | Ajan kendi ortamındaki `KOMMUNAI_SPAWNED` işaretini siler veya değiştirir | Spawn engeli kalkar; `new`, `review` gibi komutlar çalışabilir | İşareti teknik engel sayma; gerçek sınır ajan CLI'sinin sandbox'ı | I07, 6. tur, DeepSeek |
 | LOW | `taskkill` bir ajanın süreç ağacını tam kapatamaz | Ajanın başlattığı bir alt program açık kalabilir. Normalde Windows Job Object hepsini kapatır | Artık programı Görev Yöneticisi'nden kapat | I15, 1. tur, Codex |
 | MEDIUM | Aynı projede yönetici ve normal pencere birlikte kullanılır | Çalışan inceleme bitmiş sanılabilir | Bir projede hep aynı tür pencere kullan | I15, 3. tur, Antigravity |
+| LOW | İki açık program aynı görevi aynı anda MCP ile incelemeye verir veya süreç kaydı geçici klasöre yazılamaz | İki inceleme süreci başlayabilir; her ajan yine bir kez çalışır, ama hata nedeni kaybolabilir | Görevi tek programdan yönet | I18, 2. tur, DeepSeek |

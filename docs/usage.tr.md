@@ -88,7 +88,21 @@ kommunai reopen T01 --reason "ek değişiklik istendi"
 
 Salt-okunur durum için `kommunai status` (veya `--json`), yarım kalan süreçleri temizleyip görünümleri yenilemek için `kommunai reconcile` kullanın.
 
-## 4. Yerel Panel
+## 4. Ajan içinden kullanım (MCP)
+
+Kurulumu bilgisayarda bir kez yapın; komutu gösterir ve onay kodu ister:
+
+```powershell
+kommunai mcp-setup claude   # veya codex, agy
+```
+
+Programı yeniden açın ve projede ajana örneğin şunu yazın: "Bu işi KommunAI ile yap: <iş>. Yazan sensin, inceleyen <ajan>." Ajan görevi açar, inceleme ister, sonucu bekler, düzeltir ve temiz olunca size devreder. Proje önce 2. bölümdeki gibi kurulmuş olmalıdır. İzin verme ve görev kapatma MCP'de yoktur; ajan komutu yazar, siz terminalde çalıştırırsınız.
+
+- Codex her KommunAI aracı için ve `.git` klasörüne yazan `git commit` için onayınızı isteyebilir.
+- DeepSeek (`dsh`) MCP ile iş başlatamaz, inceleyen olarak çalışır.
+- Kaldırmak için: `claude mcp remove kommunai`, `codex mcp remove kommunai` veya `agy mcp remove kommunai`.
+
+## 5. Yerel Panel
 
 Yalnız gösteren, veritabanına yazmayan yerel web arayüzü (`127.0.0.1` dinler, süren turun raporlarını tur kapanana kadar gizler):
 
@@ -97,7 +111,7 @@ python -m kommunai.panel --root .
 # İsteğe bağlı: --port <sayı> --no-browser
 ```
 
-## 5. Sık Görülen Çıkış Kodları
+## 6. Sık Görülen Çıkış Kodları
 
 | Kod | Adı | Anlamı ve ne yapılır |
 |---|---|---|
@@ -112,6 +126,6 @@ python -m kommunai.panel --root .
 | `9` | `EXIT_TIMEOUT` | `wait` veya `check` süre aşımı; `--timeout` değerini artırın. |
 | `10` | `EXIT_INTERNAL` | Windows dışı işletim sistemi veya beklenmeyen Git/SQLite/sistem hatası. |
 
-## 6. İlgili Belgeler
+## 7. İlgili Belgeler
 
 - Bilinen sınırlar: [known-limits.md](known-limits.md) · Komut sözleşmesi: [contract.md](contract.md) · Pilot sonuçları: [pilot-results.md](pilot-results.md)
