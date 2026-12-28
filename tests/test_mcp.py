@@ -140,6 +140,17 @@ class Mcp(CoreContract):
         self.assertEqual(denied["code"], "EXIT_PERMISSION_DENIED")
         self.assertTrue(any(" agents allow " in line for line in denied["commands_for_user"]))
 
+    def test_old_incomplete_round_offers_no_decision(self):
+        self.create()
+        self.submit()
+        self.sql("UPDATE rounds SET state = 'INCOMPLETE'")
+        self.assertIn("commands_for_user", self.tool("wait_review", task_id="T", round=1))
+        self.sql("INSERT INTO rounds (task_id, round_num, state, opened_at) VALUES ('T', 2, 'WRITING', 'now')")
+        self.sql("UPDATE tasks SET current_round = 2")
+        old = self.tool("wait_review", task_id="T", round=1)
+        self.assertEqual(old["state"], "INCOMPLETE")
+        self.assertNotIn("commands_for_user", old)
+
     def test_unusual_task_ids(self):
         record_runner(self.root, "T", 1, os.getpid())
         self.addCleanup(mcp._review_log(self.root, "T", 1).with_suffix(".pid").unlink)

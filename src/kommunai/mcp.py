@@ -439,7 +439,11 @@ class McpServer:
             try:
                 conn.execute("BEGIN")
                 row = conn.execute(
-                    "SELECT state, commit_sha FROM rounds WHERE task_id = ? AND round_num = ?",
+                    """
+                    SELECT r.state, r.commit_sha, r.round_num = t.current_round AND t.status <> 'CLOSED' AS undecided
+                      FROM rounds r JOIN tasks t ON t.task_id = r.task_id
+                     WHERE r.task_id = ? AND r.round_num = ?
+                    """,
                     (task_id, round_num),
                 ).fetchone()
                 rows = self._assignments(conn, task_id, round_num)
@@ -454,7 +458,7 @@ class McpServer:
             if state != "REVIEWING":
                 data["state"] = state
                 data["reviews"] = [self._review(root, task_id, round_num, item) for item in rows]
-                if state == "INCOMPLETE":
+                if state == "INCOMPLETE" and row["undecided"]:
                     data["commands_for_user"] = [
                         _decision_command(root, "reopen", task_id, "why"),
                         _decision_command(root, "close", task_id, "why"),
