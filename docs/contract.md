@@ -18,7 +18,7 @@
 5. **Çalıştırma Modeli ve Özyineleme Engeli:**
    - İlk sürümde **inceleyen ajanlar yalnızca tek görevlik alt süreç (one-shot subprocess)** olarak `kommunai review` tarafından başlatılır.
    - **Yazar ajanlar** KommunAI tarafından alt süreç olarak başlatılmaz; kullanıcının etkileşimli açık oturumunda çalışır ve `lock`, `unlock`, `pass`, `wait` komutlarını kullanır.
-   - KommunAI bir inceleyici süreci başlattığında ortama `KOMMUNAI_ACTIVE_AGENT=<agent_id>`, `KOMMUNAI_SPAWNED=1` ve `PYTHONDONTWRITEBYTECODE=1` değişkenlerini ekler. `KOMMUNAI_SPAWNED=1` iken hiçbir alt süreç `init`, `agents`, `check`, `new`, `lock`, `unlock`, `pass`, `review`, `reconcile`, `close`, `reopen`, `reassign` komutlarını çalıştıramaz (`EXIT_PERMISSION_DENIED` = 6).
+   - KommunAI bir inceleyici süreci başlattığında ortama `KOMMUNAI_ACTIVE_AGENT=<agent_id>`, `KOMMUNAI_SPAWNED=1` ve `PYTHONDONTWRITEBYTECODE=1` değişkenlerini ekler. `KOMMUNAI_SPAWNED=1` iken hiçbir alt süreç `init`, `agents`, `check`, `new`, `lock`, `unlock`, `pass`, `review`, `reconcile`, `close`, `reopen`, `reassign`, `mcp-setup` komutlarını çalıştıramaz (`EXIT_PERMISSION_DENIED` = 6).
 6. **Kullanıcı Komutları ve Yetki Sınırı:**
    - Aynı işletim sistemi kullanıcısı altında açık bir ajan terminalinde `KOMMUNAI_SPAWNED` bulunmayacağından, kullanıcıya özel komutların (`init --allow-agents`, `agents allow`, `agents configure`, `unlock --force-by-user`, `close`, `reopen`, `reassign`) ayrımı teknik bir OS izolasyonuna değil, **işbirliği kuralına + etkileşimli terminal onayına + denetim kaydına (`audit_log` tablosu)** dayanır.
    - Terminal onayı öncelikle standart girdi/çıktı TTY kontrolünü (`sys.stdin.isatty()`) veya Windows Git Bash (mintty) altında doğrudan Windows konsol aygıtını (`CONIN$` / `CONOUT$`) açarak rastgele üretilen kısa doğrulama kodunu okur; etkileşimli konsol hiç açılamıyorsa **veya kullanıcı 120 saniye içinde doğrulama kodunu girmezse** komut hiçbir veritabanı kilidi tutmadan `EXIT_PERMISSION_DENIED` (6) ile reddedilir (`I04` Windows testlerinde hem PowerShell hem Git Bash altında sınanır). *(Not: `CONIN$` aynı konsola bağlı açık bir ajan kabuğuna karşı kriptografik/OS güvenlik duvarı değildir; `KOMMUNAI_SPAWNED` taşımayan açık ajan kabuğunun kullanıcı komutlarını çağırmaması işbirliği kuralı ve `audit_log` denetimiyle korunur.)*
@@ -319,6 +319,28 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
    - **Çıktı:** `REASSIGNED <TASK-ID> writer=<w> reviewers=<r1,...> turn_owner=<id|->` | **Çıkış Kodları:** `0`, `2`, `3`, `4`, `5`, `6`
 
 ---
+
+### 3.13 MCP sunucusu ve `mcp-setup` (Kullanıcı Onayı, 28.12.2026)
+
+- **Süreç:** `python -m kommunai.mcp`, MCP stdio (satır başına bir JSON-RPC iletisi), yalnız standart kütüphane. Onu açan programla açılır ve kapanır. `KOMMUNAI_SPAWNED=1` iken hemen kapanır.
+- **Proje:** her araç zorunlu `project` alır: `state.db` bulunan bir deponun tam yolu. Sunucu proje saklamaz, tahmin etmez.
+- **Araçlar:** hepsi aynı çekirdeği çağırır, kuralları değiştirmez; sonuçta çıkış kodu ve komutun verisi vardır.
+
+| Araç | İş |
+|---|---|
+| `status` | Görevler, tur, sıra, ajanların izin ve yazma engeli durumu |
+| `new_task` | `new` |
+| `start_writing` | `lock` |
+| `submit_for_review` | varsa kendi kilidini bırakır, `pass --to-review`, sonra incelemeyi arka planda başlatır; hemen döner |
+| `wait_review` | en çok 45 saniye bekler; tur kapandıysa raporların tamamını, kapanmadıysa `RUNNING` döner; rapor sızdırmaz |
+| `submit_to_user` | `pass --to-user` |
+
+- **Arka plan incelemesi:** ayrı süreçte `python -m kommunai --root <proje> review <görev>`; girdisi ve çıktısı MCP akışından ayrıdır. İstemci kapanırken onu da kapatabilir; bu yüzden garanti "hep sürer" değil, "kayıt kaybolmaz ve yeniden başlatılabilir"dir. İnceleme başlamadıysa veya yürüten süreç öldüyse `wait_review` `RUNNING` yerine `NOT_RUNNING` ve nedenini döner; `submit_for_review` aynı tur ve commit ile yeniden çağrılınca pass'i yinelemeden yalnız incelemeyi başlatır.
+- **Kullanıcı onayı isteyen işler MCP'de yoktur:** `init`, `agents allow/configure/bind`, `close`, `reopen`, `reassign`, `unlock --force-by-user`. Gerekince araç, kullanıcının kendi terminalinde çalıştıracağı tam komutu döner.
+- **Kurulum (bilgisayara bir kez):** `kommunai mcp-setup <claude|codex|agy>` ilgili programın kendi `mcp add` komutunu çalıştırır; önce komutu gösterir ve kullanıcı onayı ister. DeepSeek Harness'te böyle bir komut bulunamadı, ilk sürümde yok; inceleyen olarak çalışmayı sürdürür.
+- **Önceki bulgular:** 2. turdan itibaren inceleme isteği, inceleyenin bir önceki turdaki kendi raporunu içerir ("bunlar kapandı mı, yeni hata var mı"). Başkasının raporunu içermez.
+- **Süreler ve sınırlar:** açık turda yalnız atama durumları döner. Kendi başlattığı süreç yoksa `NOT_RUNNING`, 15 saniye boyunca canlı yürütücü görülmezse verilir. Rapor başına en çok 30.000, inceleme isteğindeki önceki rapor için 20.000 karakter taşınır.
+- **Hatalar:** araç sonucu `ok`, `code` ve gerekirse `error`, `commands_for_user` taşır. MCP üzerinden kullanıcı onayı verilemez.
 
 ## 4. SQLite Veritabanı Şeması ve Durum Makineleri
 

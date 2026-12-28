@@ -13,6 +13,7 @@ from .core import (
     EXIT_USAGE,
     KommunEngine,
 )
+from .mcp import SETUP_CLIENTS, setup_client
 from .types import CommandResult
 
 LF = chr(10)
@@ -179,6 +180,9 @@ def _build_parser() -> _ContractArgumentParser:
     p_new.add_argument("--reviewers", required=True, dest="reviewers_csv")
     p_new.add_argument("--optional-reviewers", default=None, dest="opt_reviewers_csv")
     p_new.add_argument("--core", dest="is_core", action="store_true")
+
+    p_mcp = sub.add_parser("mcp-setup", command_label="mcp-setup")
+    p_mcp.add_argument("client", choices=SETUP_CLIENTS)
 
     # 3.5 lock
     p_lock = sub.add_parser("lock", command_label="lock")
@@ -393,6 +397,8 @@ def main(argv: list[str] | None = None) -> int:
                 optional_reviewers=opt_revs,
                 is_core=bool(ns.is_core),
             )
+        elif cmd == "mcp-setup":
+            res = setup_client(str(ns.client))
         elif cmd == "lock":
             res = engine.lock_task(agent_id=str(ns.agent_id), task_id=str(ns.task_id))
         elif cmd == "unlock":
