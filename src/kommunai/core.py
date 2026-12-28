@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import hashlib
 import importlib
 import json
 import os
@@ -354,6 +355,64 @@ class _TaskViewFileLock:
             self._thread_lock.release()
 
 
+def _snapshot_directory(root: Path) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {}
+    if not root.exists():
+        return {"": ("missing", uuid.uuid4().hex)}
+
+    def _walk_error(err: OSError) -> None:
+        snapshot[f"__unreadable_dir_{uuid.uuid4().hex}"] = ("unreadable_dir", str(err))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
+        dp = Path(dirpath)
+        if dp != root:
+            try:
+                rel_dir = dp.relative_to(root).as_posix()
+                snapshot[rel_dir] = ("dir",)
+            except Exception:
+                snapshot[f"__dir_err_{uuid.uuid4().hex}"] = ("unreadable_dir", uuid.uuid4().hex)
+
+        for d in dirnames:
+            try:
+                rel_sub = (dp / d).relative_to(root).as_posix()
+                snapshot[rel_sub] = ("dir",)
+            except Exception:
+                snapshot[f"__dir_err_{uuid.uuid4().hex}"] = ("unreadable_dir", uuid.uuid4().hex)
+
+        for f in filenames:
+            fpath = dp / f
+            try:
+                rel_f = fpath.relative_to(root).as_posix()
+            except Exception:
+                snapshot[f"__file_err_{uuid.uuid4().hex}"] = ("unreadable", uuid.uuid4().hex)
+                continue
+
+            try:
+                if fpath.is_symlink():
+                    snapshot[rel_f] = ("symlink", os.readlink(fpath))
+                else:
+                    data = fpath.read_bytes()
+                    snapshot[rel_f] = ("file", hashlib.sha256(data).hexdigest())
+            except Exception:
+                snapshot[rel_f] = ("unreadable", uuid.uuid4().hex)
+
+    return snapshot
+
+
+def _is_git_read_command(args: list[str]) -> bool:
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-c":
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a in ("status", "rev-parse", "diff", "log", "show", "cat-file")
+    return False
+
+
 class KommunEngine:
     def __init__(
         self,
@@ -589,7 +648,23 @@ class KommunEngine:
                 return post_err
             migrated = migrated or migrated_after
 
-            coord_dir.mkdir(parents=True, exist_ok=True)
+            if not migrated:
+                try:
+                    coord_dir.mkdir(parents=True, exist_ok=False)
+                except FileExistsError:
+                    _, conflict_err = self._check_v1_and_init_preconditions(
+                        coord_dir, db_path, v1_lock, migrate_v1
+                    )
+                    if conflict_err is not None:
+                        return conflict_err
+                    return self._err(
+                        EXIT_CONFLICT,
+                        "init",
+                        f"Coordination directory '{coord_dir}' was created concurrently by another process.",
+                    )
+            else:
+                coord_dir.mkdir(parents=True, exist_ok=True)
+
             v1_lock_fd: int | None = None
             try:
                 if migrated:
@@ -1239,6 +1314,7 @@ class KommunEngine:
         try:
             self._git_init_empty_repo(temp_dir)
             head_before, tree_before = self._git_rev_parse_head_and_tree(temp_dir)
+            initial_snapshot = _snapshot_directory(temp_dir)
 
             t0 = time.monotonic()
             try:
@@ -1249,14 +1325,18 @@ class KommunEngine:
                 driver_exc = exc
             measured_ms = max(0, int((time.monotonic() - t0) * 1000))
 
+            post_snapshot = _snapshot_directory(temp_dir)
             repo_dirty = False
-            try:
-                head_after, tree_after = self._git_rev_parse_head_and_tree(temp_dir)
-                porcelain = self._git_status_porcelain_ignored(temp_dir)
-                if head_after != head_before or tree_after != tree_before or porcelain != "":
-                    repo_dirty = True
-            except Exception:
+            if post_snapshot != initial_snapshot:
                 repo_dirty = True
+            else:
+                try:
+                    head_after, tree_after = self._git_rev_parse_head_and_tree(temp_dir)
+                    porcelain = self._git_status_porcelain_ignored(temp_dir)
+                    if head_after != head_before or tree_after != tree_before or porcelain != "":
+                        repo_dirty = True
+                except Exception:
+                    repo_dirty = True
         finally:
             _rmtree_windows(temp_dir)
 
@@ -2325,34 +2405,41 @@ class KommunEngine:
                         active_claims.clear()
 
                     if stray_claims:
-                        conn_rel = connect_rw(self._db_path)
-                        try:
-                            with immediate_transaction(conn_rel):
-                                for stray_id, (stray_tok, stray_att) in stray_claims:
-                                    conn_rel.execute(
-                                        """
-                                        UPDATE review_assignments
-                                           SET state = 'PENDING',
-                                               attempt_count = attempt_count - 1,
-                                               runner_pid = NULL,
-                                               runner_started_at = NULL,
-                                               active_pid = NULL,
-                                               active_pid_started_at = NULL,
-                                               claim_token = NULL,
-                                               started_at = NULL
-                                         WHERE task_id = ?
-                                           AND round_num = ?
-                                           AND agent_id = ?
-                                           AND attempt_count = ?
-                                           AND claim_token = ?
-                                           AND state = 'RUNNING'
-                                        """,
-                                        (task_id, target_round, stray_id, stray_att, stray_tok),
-                                    )
-                        except Exception:
-                            pass
-                        finally:
-                            conn_rel.close()
+                        for retry_att in range(5):
+                            conn_rel: sqlite3.Connection | None = None
+                            try:
+                                conn_rel = connect_rw(self._db_path)
+                                with immediate_transaction(conn_rel):
+                                    now_rel = self._now()
+                                    for stray_id, (stray_tok, stray_att) in stray_claims:
+                                        self._revert_running_claim_in_tx(
+                                            conn=conn_rel,
+                                            task_id=task_id,
+                                            round_num=target_round,
+                                            agent_id=stray_id,
+                                            attempt_count=stray_att,
+                                            claim_token=stray_tok,
+                                        )
+                                        self._skip_unstarted_claim_in_tx(
+                                            conn=conn_rel,
+                                            task_id=task_id,
+                                            round_num=target_round,
+                                            agent_id=stray_id,
+                                            attempt_count=stray_att,
+                                            claim_token=stray_tok,
+                                            finished_at=now_rel,
+                                            where_state="CLOSED_LATE",
+                                        )
+                                break
+                            except Exception:
+                                if retry_att < 4:
+                                    time.sleep(0.05)
+                            finally:
+                                if conn_rel is not None:
+                                    try:
+                                        conn_rel.close()
+                                    except Exception:
+                                        pass
 
             if denied_mandatory_agents:
                 first_denied_id = next(iter(denied_mandatory_agents))
@@ -2797,9 +2884,9 @@ class KommunEngine:
                     raise err
 
             driver_out: DriverOutput | None = None
-            git_head_after = commit_sha
-            git_tree_after = tree_sha
-            git_clean = True
+            git_head_after = ""
+            git_tree_after = ""
+            git_clean = False
             prep_or_run_error: Exception | None = None
 
             try:
@@ -2859,7 +2946,9 @@ class KommunEngine:
 
                 if worktree_dir.exists():
                     git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
-                    git_clean = self._git_status_porcelain_ignored(worktree_dir) == ""
+                    porcelain = self._git_status_porcelain_ignored(worktree_dir)
+                    if porcelain == "":
+                        git_clean = True
             except Exception as exc:
                 prep_or_run_error = exc
             finally:
@@ -3064,8 +3153,21 @@ class KommunEngine:
                     worktree_ok=worktree_ok,
                 )
             except Exception as post_exc:
+                rec_err: Exception | None = None
+                try:
+                    self._recover_uncommitted_submission(
+                        task_id=task_id,
+                        round_num=round_num,
+                        agent_id=agent_id,
+                        claimed_attempt=claimed_attempt,
+                        claim_token=claim_token,
+                        error_reason=f"SUBMISSION_FAILED: {post_exc}",
+                    )
+                except Exception as rec_exc:
+                    rec_err = rec_exc
+
                 with worker_system_errors_lock:
-                    worker_system_errors.append(post_exc)
+                    worker_system_errors.append(rec_err or post_exc)
                 with active_claims_lock:
                     active_claims.pop(agent_id, None)
                 return
@@ -3104,6 +3206,173 @@ class KommunEngine:
             "tagged finding lines; write plain text such as 'None.' with zero tagged finding lines.)",
         ]
         return LF.join(lines)
+
+    @staticmethod
+    def _revert_running_claim_in_tx(
+        conn: sqlite3.Connection,
+        task_id: str,
+        round_num: int,
+        agent_id: str,
+        attempt_count: int,
+        claim_token: str,
+        last_error: str | None = None,
+    ) -> int:
+        cur = conn.execute(
+            """
+            UPDATE review_assignments
+               SET state = 'PENDING',
+                   attempt_count = attempt_count - 1,
+                   runner_pid = NULL,
+                   runner_started_at = NULL,
+                   active_pid = NULL,
+                   active_pid_started_at = NULL,
+                   claim_token = NULL,
+                   started_at = NULL,
+                   last_error = COALESCE(?, last_error)
+             WHERE task_id = ?
+               AND round_num = ?
+               AND agent_id = ?
+               AND attempt_count = ?
+               AND claim_token = ?
+               AND state = 'RUNNING'
+            """,
+            (last_error, task_id, round_num, agent_id, attempt_count, claim_token),
+        )
+        return cur.rowcount
+
+    @staticmethod
+    def _clear_closed_late_claim_in_tx(
+        conn: sqlite3.Connection,
+        task_id: str,
+        round_num: int,
+        agent_id: str,
+        attempt_count: int,
+        claim_token: str,
+        last_error: str | None = None,
+    ) -> int:
+        cur = conn.execute(
+            """
+            UPDATE review_assignments
+               SET runner_pid = NULL,
+                   runner_started_at = NULL,
+                   active_pid = NULL,
+                   active_pid_started_at = NULL,
+                   claim_token = NULL,
+                   last_error = COALESCE(?, last_error)
+             WHERE task_id = ?
+               AND round_num = ?
+               AND agent_id = ?
+               AND state = 'CLOSED_LATE'
+               AND attempt_count = ?
+               AND claim_token = ?
+            """,
+            (last_error, task_id, round_num, agent_id, attempt_count, claim_token),
+        )
+        return cur.rowcount
+
+    @staticmethod
+    def _skip_unstarted_claim_in_tx(
+        conn: sqlite3.Connection,
+        task_id: str,
+        round_num: int,
+        agent_id: str,
+        attempt_count: int,
+        claim_token: str,
+        finished_at: str | None = None,
+        last_error: str | None = None,
+        where_state: str = "CLOSED_LATE",
+    ) -> int:
+        cur = conn.execute(
+            """
+            UPDATE review_assignments
+               SET state = 'SKIPPED',
+                   finished_at = COALESCE(finished_at, ?),
+                   runner_pid = NULL,
+                   runner_started_at = NULL,
+                   active_pid = NULL,
+                   active_pid_started_at = NULL,
+                   claim_token = NULL,
+                   last_error = COALESCE(?, last_error)
+             WHERE task_id = ?
+               AND round_num = ?
+               AND agent_id = ?
+               AND attempt_count = ?
+               AND claim_token = ?
+               AND state = ?
+            """,
+            (finished_at, last_error, task_id, round_num, agent_id, attempt_count, claim_token, where_state),
+        )
+        return cur.rowcount
+
+    def _recover_uncommitted_submission(
+        self,
+        task_id: str,
+        round_num: int,
+        agent_id: str,
+        claimed_attempt: int,
+        claim_token: str,
+        error_reason: str,
+    ) -> None:
+        max_attempts = 5
+        backoff_sec = 0.05
+        last_exc: Exception | None = None
+
+        for attempt in range(max_attempts):
+            conn: sqlite3.Connection | None = None
+            try:
+                conn = connect_rw(self._db_path)
+                with immediate_transaction(conn):
+                    row = conn.execute(
+                        """
+                        SELECT state, attempt_count, claim_token
+                          FROM review_assignments
+                         WHERE task_id = ?
+                           AND round_num = ?
+                           AND agent_id = ?
+                           AND attempt_count = ?
+                           AND claim_token = ?
+                        """,
+                        (task_id, round_num, agent_id, claimed_attempt, claim_token),
+                    ).fetchone()
+
+                    if row is None:
+                        return
+
+                    st = str(row["state"])
+                    if st == "RUNNING":
+                        self._revert_running_claim_in_tx(
+                            conn=conn,
+                            task_id=task_id,
+                            round_num=round_num,
+                            agent_id=agent_id,
+                            attempt_count=claimed_attempt,
+                            claim_token=claim_token,
+                            last_error=error_reason,
+                        )
+                    elif st == "CLOSED_LATE":
+                        self._clear_closed_late_claim_in_tx(
+                            conn=conn,
+                            task_id=task_id,
+                            round_num=round_num,
+                            agent_id=agent_id,
+                            attempt_count=claimed_attempt,
+                            claim_token=claim_token,
+                            last_error=error_reason,
+                        )
+                return
+            except Exception as exc:
+                last_exc = exc
+                if attempt < max_attempts - 1:
+                    time.sleep(backoff_sec)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        if last_exc is not None:
+            raise last_exc
 
     def _record_attempt_and_evaluate_barrier(
         self,
@@ -3252,22 +3521,13 @@ class KommunEngine:
                         valid_late_submission_id = int(cur_sub.lastrowid)
 
                     # Clear CLOSED_LATE ownership ONLY if attempt_count and claim_token match.
-                    conn.execute(
-                        """
-                        UPDATE review_assignments
-                           SET runner_pid = NULL,
-                               runner_started_at = NULL,
-                               active_pid = NULL,
-                               active_pid_started_at = NULL,
-                               claim_token = NULL
-                         WHERE task_id = ?
-                           AND round_num = ?
-                           AND agent_id = ?
-                           AND state = 'CLOSED_LATE'
-                           AND attempt_count = ?
-                           AND claim_token = ?
-                        """,
-                        (task_id, round_num, agent_id, claimed_attempt, claim_token),
+                    self._clear_closed_late_claim_in_tx(
+                        conn=conn,
+                        task_id=task_id,
+                        round_num=round_num,
+                        agent_id=agent_id,
+                        attempt_count=claimed_attempt,
+                        claim_token=claim_token,
                     )
                     should_retry = False
 
@@ -3981,8 +4241,25 @@ class KommunEngine:
             try:
                 with immediate_transaction(conn):
                     now = self._now()
-                    if cand["state"] == "RUNNING":
-                        next_state = "PENDING" if att < 2 else "FAILED"
+                    curr_asg = conn.execute(
+                        """
+                        SELECT state, attempt_count
+                          FROM review_assignments
+                         WHERE task_id = ?
+                           AND round_num = ?
+                           AND agent_id = ?
+                           AND claim_token IS ?
+                        """,
+                        (tid, rnum, aid, cand["claim_token"]),
+                    ).fetchone()
+                    if curr_asg is None:
+                        continue
+
+                    curr_state = str(curr_asg["state"])
+                    curr_att = int(curr_asg["attempt_count"])
+
+                    if curr_state == "RUNNING":
+                        next_state = "PENDING" if curr_att < 2 else "FAILED"
                         fin_at = now if next_state == "FAILED" else None
                         cur = conn.execute(
                             """
@@ -4008,7 +4285,7 @@ class KommunEngine:
                             closed = self._evaluate_mandatory_barrier_in_tx(conn, tid, rnum, now)
                             if closed:
                                 tasks_needing_views.add(tid)
-                    elif cand["state"] == "CLOSED_LATE":
+                    elif curr_state == "CLOSED_LATE":
                         cur = conn.execute(
                             """
                             UPDATE review_assignments
@@ -4937,11 +5214,23 @@ class KommunEngine:
         _write_text_atomic_lf(target, normalized)
         return True
 
-    def _git_run(self, repo_dir: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-        env = dict(os.environ)
+    def _git_run(
+        self,
+        repo_dir: Path,
+        args: list[str],
+        check: bool = True,
+        read_only: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("GIT_") or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
+        }
         env["GIT_TERMINAL_PROMPT"] = "0"
+        if read_only or _is_git_read_command(args):
+            env["GIT_OPTIONAL_LOCKS"] = "0"
         return subprocess.run(
-            ["git", "-C", str(repo_dir), *args],
+            ["git", "-C", str(repo_dir), "-c", "core.fsmonitor=false", *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -4973,18 +5262,33 @@ class KommunEngine:
         )
 
     def _git_rev_parse(self, repo_dir: Path, spec: str) -> str:
-        res = self._git_run(repo_dir, ["rev-parse", "--verify", "--quiet", spec], check=True)
+        res = self._git_run(
+            repo_dir,
+            ["rev-parse", "--verify", "--quiet", spec],
+            check=True,
+            read_only=True,
+        )
         return res.stdout.strip()
 
     def _git_rev_parse_head_and_tree(self, repo_dir: Path) -> tuple[str, str]:
-        res = self._git_run(repo_dir, ["rev-parse", "HEAD", "HEAD^{tree}"], check=True)
+        res = self._git_run(
+            repo_dir,
+            ["rev-parse", "HEAD", "HEAD^{tree}"],
+            check=True,
+            read_only=True,
+        )
         parts = [ln.strip() for ln in res.stdout.replace(CR + LF, LF).split(LF) if ln.strip()]
         if len(parts) < 2:
             raise RuntimeError("git rev-parse did not return HEAD and tree SHAs.")
         return parts[0], parts[1]
 
     def _git_status_porcelain_ignored(self, repo_dir: Path) -> str:
-        res = self._git_run(repo_dir, ["status", "--porcelain", "--ignored"], check=True)
+        res = self._git_run(
+            repo_dir,
+            ["status", "--porcelain", "--ignored", "--untracked-files=all"],
+            check=True,
+            read_only=True,
+        )
         return res.stdout.strip()
 
     def _resolve_git_commit_and_tree(self, repo_dir: Path, commit_sha: str) -> tuple[str, str] | None:
@@ -4992,6 +5296,7 @@ class KommunEngine:
             repo_dir,
             ["rev-parse", "--verify", "--quiet", f"{commit_sha}^{{commit}}"],
             check=False,
+            read_only=True,
         )
         if res_commit.returncode != 0:
             return None
@@ -5000,6 +5305,7 @@ class KommunEngine:
             repo_dir,
             ["rev-parse", "--verify", "--quiet", f"{commit_sha}^{{tree}}"],
             check=False,
+            read_only=True,
         )
         if res_tree.returncode != 0:
             return None
