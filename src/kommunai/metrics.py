@@ -3,7 +3,7 @@
 import argparse
 from contextlib import closing
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sqlite3
 
@@ -11,8 +11,9 @@ from kommunai import db, reports
 
 
 RULE = (
-    "Same file, finding overlaps [line_start-3, line_end+3] inclusive. "
+    "Same Windows path, finding overlaps [line_start-3, line_end+3] inclusive. "
     "Choose nearest bug range, then smallest ID on ambiguous ties. "
+    "Other tied bugs are uncertain unless found elsewhere in the report. "
     "Each bug counts once. Only unmatched located findings are false alarms. "
     "Location only: description accuracy is not evaluated."
 )
@@ -44,38 +45,42 @@ def _findings(markdown):
 def _match(text, bugs):
     location = _LOCATION.match(text.partition("] ")[2].lstrip())
     if not location:
-        return None, False
+        return None, []
     path, first, last = location.groups()
     start, end = int(first), int(last or first)
     if not 1 <= start <= end:
-        return None, False
+        return None, []
+    path = PureWindowsPath(path)
     candidates = []
     for bug in bugs:
-        if bug["file"].removeprefix("./") != path.removeprefix("./"):
+        if PureWindowsPath(bug["file"]) != path:
             continue
         distance = max(0, bug["line_start"] - end, start - bug["line_end"])
         if distance <= 3:
             candidates.append((distance, bug["id"]))
     if not candidates:
-        return [], False
+        return [], []
     candidates.sort()
-    tied = len(candidates) > 1 and candidates[0][0] == candidates[1][0]
-    return [candidates[0][1]], tied
+    nearest, winner = candidates[0]
+    return [winner], [bug_id for distance, bug_id in candidates[1:] if distance == nearest]
 
 
 def _score(row, bugs):
     found = set()
+    uncertain = set()
     findings = []
     for text in _findings(row["report_markdown"]):
-        matches, ambiguous = _match(text, bugs)
+        matches, alternatives = _match(text, bugs)
+        uncertain.update(alternatives)
         findings.append({"text": text, "matches": matches or [],
-                         "unlocated": matches is None, "ambiguous": ambiguous})
+                         "unlocated": matches is None, "ambiguous": bool(alternatives)})
         found.update(matches or [])
     return {
         "attempt": row["attempt_num"],
         "duration_ms": row["duration_ms"],
         "found": sorted(found),
-        "missed": sorted({bug["id"] for bug in bugs} - found),
+        "uncertain": sorted(uncertain - found),
+        "missed": sorted({bug["id"] for bug in bugs} - found - uncertain),
         "false_alarms": sum(not f["matches"] and not f["unlocated"] for f in findings),
         "unlocated": sum(f["unlocated"] for f in findings),
         "findings": findings,
@@ -208,6 +213,7 @@ def _render(result):
                 label = "accepted" if report is agent["accepted"] else "late"
                 yield (f"    {label} #{report['attempt']} | duration_ms={report['duration_ms']}"
                        f" | found={_ids(report['found'])} | missed={_ids(report['missed'])}"
+                       f" | uncertain={_ids(report['uncertain'])}"
                        f" | false_alarms={report['false_alarms']} | unlocated={report['unlocated']}")
                 for item in report["findings"]:
                     label = "unlocated" if item["unlocated"] else ", ".join(item["matches"]) or "false alarm"

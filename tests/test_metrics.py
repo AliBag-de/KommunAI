@@ -94,11 +94,25 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(report["false_alarms"], 0)
         self.assertEqual(report["unlocated"], 1)
 
+    def test_windows_paths(self):
+        self.assign("one")
+        self.submit("one", "- [LOW] lib\\a.py:10\n- [LOW] LIB/A.PY:40")
+        self.assertEqual(self.result()["found"], ["A", "B"])
+
     def test_nearest_and_tie(self):
         bugs = [dict(id=i, file="a", line_start=n, line_end=n+2)
                 for i, n in [("B", 14), ("A", 10)]]
-        self.assertEqual(metrics._match("- [LOW] a:14", bugs), (["B"], False))
-        self.assertEqual(metrics._match("- [LOW] a:13", bugs), (["A"], True))
+        row = dict(attempt_num=1, duration_ms=1,
+                   report_markdown="## Findings\n- [LOW] a:12\n- [LOW] a:13")
+        report = metrics._score(row, bugs)
+        self.assertTrue(report["findings"][1]["ambiguous"])
+        self.assertEqual(report["found"], ["A"])
+        self.assertEqual(report["uncertain"], ["B"])
+        self.assertEqual(report["missed"], [])
+        row["report_markdown"] += "\n- [LOW] a:14"
+        report = metrics._score(row, bugs)
+        self.assertEqual(report["found"], ["A", "B"])
+        self.assertEqual(report["uncertain"], [])
 
     def test_closed_before_key(self):
         for status in ("OPEN", "AWAITING_USER", None):
