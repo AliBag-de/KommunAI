@@ -72,6 +72,7 @@ class ReviewRequest:
     tree_sha: str
     worktree_dir: Path
     prompt_text: str
+    expected_locality: str       # "cloud" | "local", from the claimed agent settings
     timeout_sec: float = 900.0
     cancel_event: threading.Event | None = None
     on_process_start: Callable[[ProcessStartInfo], None] | None = None
