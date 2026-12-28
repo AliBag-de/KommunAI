@@ -373,17 +373,43 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(AgyDriver().parse_output(log("disk is full")).refusals, ())
 
     def test_dsh(self):
-        def parse(denied):
-            return DshDriver().parse_output(output(
-                {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PATH}},
-                {"type": "tool_result", "callId": "a", "status": "error", "error": {"code": "FS_SANDBOX_DENIED"}},
-                {"type": "tool_call", "callId": "b", "tool": "pwsh", "input": {"command": SHELL}},
-                {"type": "tool_result", "callId": "b", "status": "completed",
-                 "result": f"Out-File: Access to the path '{denied}' is denied.\n[sandbox: file access denied]"},
-                {"type": "final", "text": "done"}))
+        def proves(*tools, text="done"):
+            calls = [{"type": "tool_call", "callId": str(n), "tool": tool, "input": {"file_path": FILE_PATH}}
+                     for n, tool in enumerate(tools)]
+            denied = {"type": "tool_result", "callId": "0", "error": {"code": "FS_SANDBOX_DENIED"}}
+            answer = DshDriver().parse_output(output(*calls, denied, {"type": "final", "text": text}))
+            return answer.proves_write_block(Path("C:/r"))
 
-        self.assert_refused(parse(f"C:\\r\\{SHELL_PROBE}"))
-        self.assertFalse(parse("C:\\other").proves_write_block(Path("C:/r")))
+        self.assertTrue(proves("write"))
+        self.assertFalse(proves("read"))  # No write was tried.
+        self.assertFalse(proves("write", "pwsh"))  # The restrictions did not work.
+        self.assertFalse(proves("write", text=""))
+        fs = "- id: tool-fs\n  name: '@deepseek-ai/dsh-tool-fs'\n"
+        off = "- id: tool-pwsh\n  name: '@deepseek-ai/dsh-tool-pwsh'\n  disabled: true\n"
+        extra = "- id: my-shell\n  name: 'x/dsh-tool-pwsh-persistent'\n"
+        warning = 'patch: entry "tool-pwsh" not found'
+        script = "import sys; print({!r}); sys.stderr.write({!r})"
+        for config, errors, safe in ((fs + off, "", True), (fs + off, warning, False),
+                                     (fs + off + extra, "", False), (off, "", False), ("", "", False)):
+            with self.subTest(config=config, errors=errors), tempfile.TemporaryDirectory() as scratch, \
+                    patch("kommunai.drivers.agents.resolve_command",
+                          return_value=[sys.executable, "-c", script.format(config, errors)]):
+                launch = DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
+                if not safe:
+                    self.assertRaises(DriverError, DshDriver().verify_launch, launch, 30)
+                    continue
+                DshDriver().verify_launch(launch, 30)
+                self.assertTrue(Path(launch.env["DSH_HOME"]).is_relative_to(scratch))
+                entries = json.loads(Path(launch.argv[launch.argv.index("--patch") + 1]).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as repo, patch("kommunai.drivers.base.run_process") as agent, \
+                patch("kommunai.drivers.agents.resolve_command",
+                      return_value=[sys.executable, "-c", "import time; time.sleep(9)"]):
+            result, _ = DshDriver()._run(["x"], "m", Path(repo), 0.3)
+        self.assertEqual((result.timed_out, result.termination_reason), (True, "TIMEOUT"))
+        agent.assert_not_called()
+        disabled = {entry["id"] for entry in entries if entry.get("disabled")}
+        self.assertLessEqual({"tool-bash", "tool-pwsh", "tool-subagent", "tool-workflow",
+                              "tool-registry-ptc", "tool-web"}, disabled)
 
     def test_noise_is_ignored(self):
         for driver in get_default_drivers().values():
@@ -452,7 +478,7 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(agent=driver.agent_id), tempfile.TemporaryDirectory() as temp, \
                     patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
                 launch = driver.build_launch([prompt], "the-model", Path(temp), Path(temp))
-                files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir())
+                files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir() if p.is_file())
                 self.assertNotIn("quoted", " ".join(launch.argv))
                 self.assertIn("prompt", launch.stdin_text)
                 self.assertIn("the-model", " ".join(launch.argv) + files)

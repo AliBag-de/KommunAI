@@ -8,6 +8,7 @@ from unittest.mock import patch
 from functools import partial
 
 from kommunai.core import KommunEngine
+from kommunai.db import connect_ro
 from tests.support import FakeDriver, MODELS, Repo, git, paused, race
 from tests.windows import exited
 
@@ -398,9 +399,8 @@ class Contract(Repo):
         def inspect(req):
             path = req.worktree_dir
             observed.append((path, git(path, "rev-parse", "HEAD"), git(path, "branch", "--show-current")))
-            if req.attempt_num == 1:
-                (path / "unexpected").touch()
 
+        self.drivers["claude"].responses = ("empty", "ok")
         self.drivers["claude"].hook = inspect
         self.drivers["gemini"].responses = ("cancel", "ok")
         self.check(self.review("claude"))
@@ -412,7 +412,7 @@ class Contract(Repo):
                 self.assertFalse(req.worktree_dir.exists())
         self.assertEqual(self.sql("SELECT disposition, rejection_reason FROM review_submissions "
                                   "ORDER BY agent_id, attempt_num"),
-                         [("REJECTED", "DIRTY_WORKTREE"), ("ACCEPTED", None),
+                         [("REJECTED", "EMPTY_OUTPUT"), ("ACCEPTED", None),
                           ("REJECTED", "CANCELLED"), ("ACCEPTED", None)])
         self.assertEqual(self.one("SELECT state, attempt_count, finished_at IS NOT NULL "
                                   "FROM review_assignments WHERE agent_id='agy'"), ("SKIPPED", 0, 1))
@@ -619,3 +619,315 @@ class Contract(Repo):
                 self.assertEqual(result.stdout_line, line)
                 for key, value in fields.items():
                     self.assertEqual(result.data[key], value)
+
+    def test_check_spawned_forbidden(self):
+        with patch.dict(os.environ, {"KOMMUNAI_SPAWNED": "1", "KOMMUNAI_ACTIVE_AGENT": "claude"}):
+            result = self.e.check_agents("claude")
+            self.check(result, 6)
+            self.assertIn("forbidden inside spawned reviewer subprocess", result.error)
+
+    def test_check_agent_eligibility(self):
+        # 1. Not allowed -> 6
+        self.sql("UPDATE agents SET allowed=0 WHERE agent_id='claude'")
+        res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("not allowed", res.error)
+        self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+        # 2. Model unknown -> 6
+        self.sql("UPDATE agents SET allowed=1, configured_model='unknown' WHERE agent_id='claude'")
+        res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("unknown", res.error)
+        self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+        # 3. require_local violation -> 6
+        self.sql("UPDATE agents SET configured_model='claude-test', locality='cloud' WHERE agent_id='claude'")
+        self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '1')")
+        res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("require_local", res.error)
+        self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+        # 4. BREACHED or UNVERIFIED is NOT an obstacle for check
+        self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '0')")
+        self.sql("UPDATE agents SET write_block_status='BREACHED', write_block_override=0 WHERE agent_id='claude'")
+        res = self.e.check_agents("claude")
+        self.check(res, 0)
+        self.assertEqual(len(self.drivers["claude"].checks), 1)
+
+    def test_check_locality_of_mismatch(self):
+        self.drivers["claude"].locality_of = lambda model: "local"
+        self.sql("UPDATE agents SET locality='cloud' WHERE agent_id='claude'")
+        res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("locality", res.error)
+        self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+    def test_check_all_fresh_read_and_skipped_unallowed(self):
+        def revoke(_repo):
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='gemini'")
+
+        self.drivers["agy"].check_hook = revoke
+        res = self.e.check_agents(check_all=True)
+        self.check(res, 6)
+        self.assertIn("CHECK gemini SKIPPED write_block=UNVERIFIED reason=agent is not allowed",
+                      res.stdout_line)
+        self.assertEqual(len(self.drivers["gemini"].checks), 0)
+        self.assertGreater(len(self.drivers["claude"].checks), 0)
+
+    def test_agents_allow_confirmation_prompt(self):
+        captured = []
+        engine = KommunEngine(self.root, drivers=self.drivers,
+                              confirm_fn=lambda prompt: (captured.append(prompt), True)[1])
+        res = engine.agents_allow(["claude"], require_local=True,
+                                  allow_unverified_write_block=True, reason="verified isolation")
+        self.check(res, 0)
+        self.assertTrue(captured)
+        prompt = captured[0]
+        self.assertIn("require_local: 0 -> 1", prompt)
+        self.assertIn("allow_unverified_write_block", prompt)
+        self.assertIn("verified isolation", prompt)
+
+    def test_dirty_worktree_breach(self):
+        self.start(["claude"])
+        self.drivers["claude"].hook = lambda req: (req.worktree_dir / "stray.txt").touch()
+        res = self.review("claude")
+        self.check(res, 8)
+        self.assertEqual(self.policy()[0], "BREACHED")
+        self.assertEqual(self.one("SELECT state, attempt_count FROM review_assignments "
+                                  "WHERE agent_id='claude'"), ("FAILED", 1))
+        self.assertEqual(self.sql("SELECT disposition, rejection_reason FROM review_submissions "
+                                  "WHERE agent_id='claude'"), [("REJECTED", "DIRTY_WORKTREE")])
+
+    def test_codex_queue_policy_and_pair_path(self):
+        self.start()
+        self.sql("UPDATE agents SET session_id='codex-session' WHERE agent_id='codex'")
+        self.sql("INSERT OR REPLACE INTO notifications (notification_id, task_id, round_num, "
+                 "target_role, target_agent, event_type, payload_json, state, attempt_count, created_at) "
+                 "VALUES ('T:r1:CODEX_QUEUE', 'T', 1, 'WRITER', 'codex', 'ROUND_REVIEWED', '{}', "
+                 "'PENDING', 0, '2024-01-01T00:00:00Z')")
+
+        def rearm():
+            self.sql("UPDATE notifications SET state='PENDING', claim_token=NULL, claiming_pid=NULL, "
+                     "claimed_at=NULL, dispatched_at=NULL, attempt_count=0 "
+                     "WHERE notification_id='T:r1:CODEX_QUEUE'")
+
+        state = "SELECT state FROM notifications WHERE notification_id='T:r1:CODEX_QUEUE'"
+        with patch.object(KommunEngine, "_try_send_codex_queue", return_value="SENT") as sender:
+            # 1. Unallowed codex: SKIPPED and no real Codex process is attempted.
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='codex'")
+            rearm()
+            self.e.reconcile()
+            self.assertEqual(self.one(state), ("SKIPPED",))
+            sender.assert_not_called()
+
+            # 2. require_local violation: SKIPPED and no real Codex process is attempted.
+            self.sql("UPDATE agents SET allowed=1, locality='cloud' WHERE agent_id='codex'")
+            self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '1')")
+            rearm()
+            self.e.reconcile()
+            self.assertEqual(self.one(state), ("SKIPPED",))
+            sender.assert_not_called()
+
+            # 3. Allowed+local: exactly one queue attempt with the bound session id.
+            self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '0')")
+            rearm()
+            self.e.reconcile()
+            self.assertEqual(self.one(state), ("SENT",))
+            sender.assert_called_once()
+            self.assertEqual(sender.call_args.kwargs["session_id"], "codex-session")
+
+        # 4. Invalid PAIR_CODEX never falls back to PATH and never runs a process.
+        with patch("kommunai.core.shutil.which") as which, patch("kommunai.core.subprocess.run") as run:
+            with patch.dict(os.environ, {"PAIR_CODEX": "relative_or_non_existent.exe"}):
+                self.assertEqual(self.e._try_send_codex_queue("codex-session", "msg"), "SKIPPED")
+        which.assert_not_called()
+        run.assert_not_called()
+
+    def test_agents_bind_audit_and_confirmation(self):
+        denied = KommunEngine(self.root, drivers=self.drivers, confirm_fn=lambda _: False)
+        self.check(denied.agents_bind("codex", "session-123"), 6)
+
+        self.sql("UPDATE agents SET session_id='old-session' WHERE agent_id='codex'")
+        self.check(self.e.agents_bind("codex", "new-session"))
+        self.assertEqual(self.one("SELECT session_id FROM agents WHERE agent_id='codex'"), ("new-session",))
+        audit = self.one("SELECT command, details_json FROM audit_log "
+                         "WHERE command='agents bind' ORDER BY audit_id DESC LIMIT 1")
+        self.assertEqual(audit[0], "agents bind")
+        details = json.loads(audit[1])
+        self.assertEqual(details["agent_id"], "codex")
+        self.assertEqual(details["old_session_id"], "old-session")
+        self.assertEqual(details["new_session_id"], "new-session")
+
+    def test_breach_on_write_with_retryable_error(self):
+        self.start(["claude"])
+        driver = self.drivers["claude"]
+        driver.responses = ("empty", "ok")
+        driver.hook = lambda req: (req.worktree_dir / "stray.txt").touch()
+        self.check(self.review("claude"), 8)
+        self.assertEqual(self.policy()[0], "BREACHED")
+        self.assertEqual(len(driver.calls), 1)
+        self.assertEqual(self.one("SELECT state, attempt_count FROM review_assignments "
+                                  "WHERE agent_id='claude'"), ("FAILED", 1))
+        self.assertEqual(self.one("SELECT rejection_reason FROM review_submissions "
+                                  "WHERE agent_id='claude'"), ("EMPTY_OUTPUT",))
+
+    def test_git_measurement_error_is_not_breach(self):
+        self.start(["claude"])
+        original = KommunEngine._git_status_porcelain_ignored
+        measurements = []
+
+        def flaky(engine_self, repo_dir):
+            measurements.append(repo_dir)
+            if len(measurements) == 1:
+                raise RuntimeError("probe failed")
+            return original(engine_self, repo_dir)
+
+        with patch.object(KommunEngine, "_git_status_porcelain_ignored", new=flaky):
+            # Tek review cagrisi iki denemeyi kendisi yapar: ilki olcum hatasiyla
+            # DIRTY_WORKTREE olur, ikinci deneme temiz olcer ve kabul edilir.
+            self.check(self.review("claude"))
+        self.assertEqual(len(measurements), 2)
+        self.assertEqual(self.policy()[0], "UNVERIFIED")
+        self.assertEqual(self.sql("SELECT disposition, rejection_reason FROM review_submissions "
+                                  "WHERE agent_id='claude' ORDER BY attempt_num"),
+                         [("REJECTED", "DIRTY_WORKTREE"), ("ACCEPTED", None)])
+
+    def test_head_change_is_write_evidence_when_status_fails(self):
+        self.start(["claude"])
+        driver = self.drivers["claude"]
+
+        def commit_in_worktree(req):
+            (req.worktree_dir / "stray.txt").write_text("x", encoding="utf-8")
+            git(req.worktree_dir, "add", "stray.txt")
+            git(req.worktree_dir, "commit", "-qm", "agent commit")
+
+        driver.hook = commit_in_worktree
+        with patch.object(KommunEngine, "_git_status_porcelain_ignored",
+                          side_effect=RuntimeError("status failed")):
+            self.review("claude")
+        self.assertEqual(self.policy()[0], "BREACHED")
+
+    def test_driver_exception_is_not_write_evidence(self):
+        self.start(["claude"])
+        with patch.object(self.drivers["claude"], "run_review",
+                          side_effect=RuntimeError("driver failed")):
+            self.review("claude")
+        self.assertNotEqual(self.policy()[0], "BREACHED")
+
+    def test_late_write_with_retryable_error_breaches(self):
+        self.start(["claude"], ["gemini"])
+        driver = self.drivers["gemini"]
+        driver.responses = ("empty",)
+        driver.hook = lambda req: (req.worktree_dir / "late.txt").touch()
+        with paused(driver, lambda: self.review("gemini"), "after_pid") as late:
+            self.check(self.review("claude"))
+            self.check(self.e.close_task("T", "done"))
+        self.check(late.result())
+        self.assertEqual(self.one("SELECT write_block_status FROM agents "
+                                  "WHERE agent_id='gemini'"), ("BREACHED",))
+
+    def test_check_single_agent_fresh_read(self):
+        original = self.e._git_init_empty_repo
+
+        def prepare(path):
+            original(path)
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='claude'")
+
+        with patch.object(KommunEngine, "_git_init_empty_repo", side_effect=prepare):
+            res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("agent is not allowed", res.error)
+        self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+    def test_check_reads_agent_and_policy_in_one_snapshot(self):
+        statements = []
+
+        def recorder(path):
+            conn = connect_ro(path)
+
+            class Proxy:
+                def execute(self, sql, *args):
+                    statements.append(sql)
+                    return conn.execute(sql, *args)
+
+                def __getattr__(self, name):
+                    return getattr(conn, name)
+
+            return Proxy()
+
+        with patch("kommunai.core.connect_ro", side_effect=recorder):
+            self.check(self.e.check_agents("claude"))
+        self.assertFalse([s for s in statements
+                          if s.strip().startswith("SELECT value FROM project_config")])
+        self.assertTrue([s for s in statements
+                         if "FROM agents a" in s and "require_local" in s])
+
+    def test_skipped_line_carries_write_block_on_both_rejection_paths(self):
+        self.sql("UPDATE agents SET allowed=0, write_block_override=0, "
+                 "write_block_status='BREACHED' WHERE agent_id='claude'")
+        res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("CHECK claude SKIPPED write_block=BREACHED reason=agent is not allowed",
+                      res.stdout_line)
+        self.assertEqual(res.data["results"][0]["write_block"], "BREACHED")
+
+        self.sql("UPDATE agents SET allowed=1 WHERE agent_id='claude'")
+        original = self.e._git_init_empty_repo
+
+        def revoke(path):
+            original(path)
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='claude'")
+
+        with patch.object(KommunEngine, "_git_init_empty_repo", side_effect=revoke):
+            res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("CHECK claude SKIPPED write_block=BREACHED reason=agent is not allowed",
+                      res.stdout_line)
+
+    def test_codex_queue_rechecks_before_send(self):
+        self.start()
+        self.sql("UPDATE agents SET session_id='codex-session' WHERE agent_id='codex'")
+        self.sql("INSERT OR REPLACE INTO notifications (notification_id, task_id, round_num, "
+                 "target_role, target_agent, event_type, payload_json, state, attempt_count, created_at) "
+                 "VALUES ('T:r1:CODEX_QUEUE', 'T', 1, 'WRITER', 'codex', 'ROUND_REVIEWED', '{}', "
+                 "'PENDING', 0, '2024-01-01T00:00:00Z')")
+        codex = self.root / "codex.exe"
+        codex.write_text("", encoding="utf-8")
+
+        def probe(argv, **kwargs):
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='codex'")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch.dict(os.environ, {"PAIR_CODEX": str(codex)}), \
+                patch("kommunai.core.subprocess.run", side_effect=probe), \
+                patch("kommunai.core._load_process_module", side_effect=ImportError):
+            self.e.reconcile()
+        self.assertEqual(self.one("SELECT state FROM notifications "
+                                  "WHERE notification_id='T:r1:CODEX_QUEUE'"), ("SKIPPED",))
+
+    def test_agents_bind_reads_old_session_inside_update(self):
+        self.sql("UPDATE agents SET session_id='A' WHERE agent_id='codex'")
+
+        def confirm(_prompt):
+            self.sql("UPDATE agents SET session_id='B' WHERE agent_id='codex'")
+            return True
+
+        engine = KommunEngine(self.root, drivers=self.drivers, confirm_fn=confirm)
+        self.check(engine.agents_bind("codex", "C"))
+        details = json.loads(self.one("SELECT details_json FROM audit_log "
+                                      "WHERE command='agents bind' ORDER BY audit_id DESC LIMIT 1")[0])
+        self.assertEqual((details["old_session_id"], details["new_session_id"]), ("B", "C"))
+
+    def test_agents_allow_conflict_when_policy_changed(self):
+        self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '0')")
+
+        def confirm(_prompt):
+            self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '1')")
+            return True
+
+        engine = KommunEngine(self.root, drivers=self.drivers, confirm_fn=confirm)
+        res = engine.agents_allow(["claude"], require_local=False)
+        self.check(res, 5)
+        self.assertEqual(self.one("SELECT value FROM project_config WHERE key='require_local'"), ("1",))

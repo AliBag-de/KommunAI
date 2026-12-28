@@ -27,7 +27,10 @@ Beş model (Claude, Codex, Gemini, Antigravity, DeepSeek) ayrı öneri yazdı, s
 | `check` kapsamı (28.12.2026) | Kısıtlamanın çalıştığını ölçer, izlerini bilerek gizleyen ajana karşı güvence vermez (sözleşme §3.3) |
 | Gemini ailesi (28.12.2026) | `gemini` ile başlayan her model adı `google` ailesidir, Antigravity'nin yazdığı adlar dahil (sözleşme §3.2) |
 | Nadir durumlar (28.12.2026) | I02 ve I03'ün 6. turunda bulunan durumlar bilinen sınır olarak kabul edildi, birleştirme onaylandı ([liste](known-limits.md)) |
-| İlk sürümde yok | Web paneli, ortak hafıza, otomatik yayın |
+| Eski kilit (28.12.2026) | Yeni düzene geçen projede eski kilit kalıcı olarak dolu bırakılır, iki düzen aynı anda kilit veremez (sözleşme §1) |
+| MCP düzeni (28.12.2026) | KommunAI ve MCP bağlantısı bilgisayara bir kez kurulur; görev, rapor, ajan izni ve model seçimi her projenin `coordination/` klasöründe ayrı durur. Sürekli çalışan sunucu yoktur, MCP süreci onu açan programla açılıp kapanır |
+| Panel (28.12.2026) | Yalnız bu bilgisayarda, tarayıcıda. Önce yalnız gösterir (I13). Görev açma, rol ve model seçme düğmeleri pilot ve MCP'den sonra |
+| İlk sürümde yok | Ortak hafıza, otomatik yayın |
 
 ## Ölçümler (Windows 11, 28.12.2026)
 
