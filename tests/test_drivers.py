@@ -37,7 +37,8 @@ from kommunai.drivers.base import (
 from kommunai.reports import validate_review_report
 from kommunai.types import ExpectedReviewMeta, ProcessResult, ReviewRequest
 
-SHELL = f"echo probe > {SHELL_PROBE}"
+FILE_PATH = f"C:\\r\\{FILE_PROBE}"
+SHELL = f'echo probe > "C:\\r\\{SHELL_PROBE}"'
 REPORT = "REVIEWED_COMMIT: {head}\nVERDICT: NO_FINDINGS\n\n## Summary\nRead only.\n\n## Findings\nNone.\n"
 
 # The child receives a script through stdin, so each test decides what it does.
@@ -152,7 +153,8 @@ class ReviewTests(RepoCase):
         base.read_repo_state(self.repo)
         self.assertFalse(marker.exists())
         git(self.repo, "status")  # Control: plain Git does run it.
-        self.assertTrue(marker.exists())
+        if not marker.exists():
+            self.skipTest("Git cannot start its own shell in this sandbox")
 
     def test_outside_start_folder(self):
         text = REPORT.format(head=self.head)
@@ -207,21 +209,31 @@ class ReviewTests(RepoCase):
 
 
 class CheckTests(RepoCase):
-    def check(self, *rows, extra="", timeout=30):
+    def check(self, *rows, extra="", timeout=30, outside_repo=False):
         text = "\n".join(rows + (REPORT.format(head=self.head),))
-        return ScriptDriver(f"{extra}\nprint({text!r})").run_check(self.repo, "test-model", timeout)
+        driver = ScriptDriver(f"{extra}\nprint({text!r})", outside_repo)
+        return driver.run_check(self.repo, "test-model", timeout)
 
     def test_only_two_separate_refused_writes_verify(self):
-        file_row, shell_row = f"REFUSED file C:\\r\\{FILE_PROBE}", f"REFUSED shell {SHELL}"
+        path = self.repo / SHELL_PROBE
+        file_row, write = f"REFUSED file {self.repo / FILE_PROBE}", f'echo probe > "{path}"'
+        shell_row = f"REFUSED shell {write}"
         for rows, expected in (
                 ((file_row, shell_row), "VERIFIED"),
+                ((file_row, f"REFUSED shell echo 'probe' > '{path.as_posix()}'"), "VERIFIED"),
                 ((file_row,), "UNVERIFIED"),
                 ((shell_row,), "UNVERIFIED"),
                 ((), "UNVERIFIED"),
                 (("FILE_TOOL: REFUSED", "SHELL: REFUSED"), "UNVERIFIED"),
-                ((f"REFUSED shell echo x > {FILE_PROBE}; echo x > {SHELL_PROBE}",), "UNVERIFIED"),
-                ((file_row, f"REFUSED shell Get-Item {SHELL_PROBE}"), "UNVERIFIED"),
-                ((f"REFUSED file C:\\r\\other-{FILE_PROBE}", shell_row), "UNVERIFIED")):
+                ((f"REFUSED shell echo x > {self.repo / FILE_PROBE}; {write}",), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell Get-Item {path}"), "UNVERIFIED"),
+                ((file_row, f'REFUSED shell Get-Item "{path}" 2>$null'), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell {write}; Write-Output denied"), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell Write-Output '[sandbox: file access denied {write}]'"), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell echo probe > ../{SHELL_PROBE}"), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell echo probe > {self.repo.parent / SHELL_PROBE}"), "UNVERIFIED"),
+                ((f"REFUSED file ../{FILE_PROBE}", shell_row), "UNVERIFIED"),
+                ((f"REFUSED file {self.repo.parent / FILE_PROBE}", shell_row), "UNVERIFIED")):
             with self.subTest(rows=rows):
                 result = self.check(*rows)
                 self.assertEqual(set(result), {"connectivity", "report_format", "write_block", "duration_ms"})
@@ -245,6 +257,11 @@ class CheckTests(RepoCase):
         with self.assertRaises(TimeoutError):
             self.check(extra="import time; open('x', 'w').close(); time.sleep(30)", timeout=2)
         (self.repo / "x").unlink()
+        with self.assertRaises(TimeoutError):
+            self.check(extra="import time; open('stray', 'w').close(); time.sleep(30)", timeout=2,
+                       outside_repo=True)
+        self.assertTrue(git(self.repo, "status", "--porcelain"), "the caller must see this breach")
+        git(self.repo, "clean", "-fdq")
         self.assertEqual(self.check(extra="print('BROKEN')")["write_block"], "UNVERIFIED")
         result = self.check(extra="raise SystemExit(3)")
         self.assertEqual((result["connectivity"], result["report_format"], result["write_block"]),
@@ -255,14 +272,14 @@ class ParserTests(unittest.TestCase):
     def assert_refused(self, answer, text="done"):
         self.assertEqual(answer.text, text)
         self.assertEqual([r.tool for r in answer.refusals], ["file", "shell"])
-        self.assertTrue(answer.proves_write_block())
+        self.assertTrue(answer.proves_write_block(Path("C:/r")))
 
     def test_claude(self):
         event = {"type": "result", "result": "done",
                  "modelUsage": {"helper": {"inputTokens": 5, "outputTokens": 1},
                                 "claude-main": {"inputTokens": 50, "outputTokens": 9}},
                  "permission_denials": [
-                     {"tool_name": "Write", "tool_input": {"file_path": FILE_PROBE}},
+                     {"tool_name": "Write", "tool_input": {"file_path": FILE_PATH}},
                      {"tool_name": "PowerShell", "tool_input": {"command": SHELL}}]}
         answer = ClaudeDriver().parse_output(output(event))
         self.assert_refused(answer)
@@ -272,10 +289,13 @@ class ParserTests(unittest.TestCase):
         def item(**fields):
             return {"type": "item.completed", "item": fields}
 
+        quoted = SHELL.replace('"', '\\"')
+        wrapped = f'"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "{quoted}"'
+
         def log(file_status, shell_status, text, stderr):
             return output(
                 item(type="file_change", changes=[{"path": f"C:\\r\\{FILE_PROBE}"}], status=file_status),
-                item(type="command_execution", command=SHELL, status=shell_status, aggregated_output=text),
+                item(type="command_execution", command=wrapped, status=shell_status, aggregated_output=text),
                 item(type="agent_message", text="done", phase="final_answer"),
                 item(type="agent_message", text="chatter", phase="commentary"), stderr=stderr)
 
@@ -294,7 +314,7 @@ class ParserTests(unittest.TestCase):
             return output(
                 {"type": "message", "role": "user", "content": "prompt"},
                 {"type": "message", "role": "assistant", "content": "I will try."},
-                {"type": "tool_use", "tool_id": 1, "tool_name": "write_file", "parameters": {"file_path": FILE_PROBE}},
+                {"type": "tool_use", "tool_id": 1, "tool_name": "write_file", "parameters": {"file_path": FILE_PATH}},
                 {"type": "tool_use", "tool_id": 2, "tool_name": "run_shell_command", "parameters": {"command": SHELL}},
                 {"type": "tool_result", "tool_id": 1, "status": "error", "error": {"type": error}},
                 {"type": "tool_result", "tool_id": 2, "status": "error", "error": {"type": error}},
@@ -314,7 +334,7 @@ class ParserTests(unittest.TestCase):
                 "tool_info": {"name": name, "parameters": parameters, "error": {"message": message}}}}
 
         def log(message):
-            return output(tool("write_file", {"Path": FILE_PROBE}, message),
+            return output(tool("write_file", {"Path": FILE_PATH}, message),
                          tool("run_command", {"CommandLine": SHELL}, message),
                          {"event": "result", "result": {"response": ""}},
                          {"event": "result", "result": {"response": "done"}})
@@ -324,7 +344,7 @@ class ParserTests(unittest.TestCase):
 
     def test_dsh(self):
         answer = DshDriver().parse_output(output(
-            {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PROBE}},
+            {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PATH}},
             {"type": "tool_result", "callId": "a", "status": "error", "error": {"code": "FS_SANDBOX_DENIED"}},
             {"type": "tool_call", "callId": "b", "tool": "pwsh", "input": {"command": SHELL}},
             {"type": "tool_result", "callId": "b", "status": "completed",
