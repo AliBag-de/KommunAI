@@ -2337,8 +2337,8 @@ class KommunEngine:
             finally:
                 conn.close()
 
-            active_claims: dict[str, tuple[str, int]] = {
-                aid: (claim["claim_token"], claim["claimed_attempt"])
+            active_claims: dict[str, tuple[str, int, bool]] = {
+                aid: (claim["claim_token"], claim["claimed_attempt"], False)
                 for aid, claim in initial_claims.items()
             }
             active_claims_lock = threading.Lock()
@@ -2375,39 +2375,87 @@ class KommunEngine:
                             fut.result()
                 finally:
                     with active_claims_lock:
-                        stray_claims = list(active_claims.items())
-                        active_claims.clear()
+                        stray_claims = dict(active_claims)
 
                     if stray_claims:
-                        for retry_att in range(5):
+                        clean_deadline = time.monotonic() + 5.0
+                        last_clean_err: Exception | None = None
+                        remaining_claims = dict(stray_claims)
+
+                        while remaining_claims and time.monotonic() < clean_deadline:
                             conn_rel: sqlite3.Connection | None = None
                             try:
                                 conn_rel = connect_rw(self._db_path)
                                 with immediate_transaction(conn_rel):
                                     now_rel = self._now()
-                                    for stray_id, (stray_tok, stray_att) in stray_claims:
-                                        self._revert_running_claim_in_tx(
-                                            conn=conn_rel,
-                                            task_id=task_id,
-                                            round_num=target_round,
-                                            agent_id=stray_id,
-                                            attempt_count=stray_att,
-                                            claim_token=stray_tok,
-                                        )
-                                        self._skip_unstarted_claim_in_tx(
-                                            conn=conn_rel,
-                                            task_id=task_id,
-                                            round_num=target_round,
-                                            agent_id=stray_id,
-                                            attempt_count=stray_att,
-                                            claim_token=stray_tok,
-                                            finished_at=now_rel,
-                                            where_state="CLOSED_LATE",
-                                        )
-                                break
-                            except Exception:
-                                if retry_att < 4:
-                                    time.sleep(0.05)
+                                    cleaned_in_this_pass: list[str] = []
+                                    for stray_id, (stray_tok, stray_att, has_started) in remaining_claims.items():
+                                        row = conn_rel.execute(
+                                            """
+                                            SELECT state
+                                              FROM review_assignments
+                                             WHERE task_id = ?
+                                               AND round_num = ?
+                                               AND agent_id = ?
+                                               AND attempt_count = ?
+                                               AND claim_token = ?
+                                            """,
+                                            (task_id, target_round, stray_id, stray_att, stray_tok),
+                                        ).fetchone()
+
+                                        if row is None:
+                                            cleaned_in_this_pass.append(stray_id)
+                                            continue
+
+                                        st = str(row["state"])
+                                        if st == "RUNNING":
+                                            self._revert_running_claim_in_tx(
+                                                conn=conn_rel,
+                                                task_id=task_id,
+                                                round_num=target_round,
+                                                agent_id=stray_id,
+                                                attempt_count=stray_att,
+                                                claim_token=stray_tok,
+                                                last_error="CLEANED_AFTER_POOL",
+                                            )
+                                            cleaned_in_this_pass.append(stray_id)
+                                        elif st == "CLOSED_LATE":
+                                            if has_started:
+                                                self._clear_closed_late_claim_in_tx(
+                                                    conn=conn_rel,
+                                                    task_id=task_id,
+                                                    round_num=target_round,
+                                                    agent_id=stray_id,
+                                                    attempt_count=stray_att,
+                                                    claim_token=stray_tok,
+                                                    last_error="CLEANED_AFTER_POOL",
+                                                )
+                                            else:
+                                                self._skip_unstarted_claim_in_tx(
+                                                    conn=conn_rel,
+                                                    task_id=task_id,
+                                                    round_num=target_round,
+                                                    agent_id=stray_id,
+                                                    attempt_count=stray_att,
+                                                    claim_token=stray_tok,
+                                                    finished_at=now_rel,
+                                                    last_error="CLEANED_AFTER_POOL",
+                                                    where_state="CLOSED_LATE",
+                                                )
+                                            cleaned_in_this_pass.append(stray_id)
+                                        else:
+                                            cleaned_in_this_pass.append(stray_id)
+
+                                    for cid in cleaned_in_this_pass:
+                                        remaining_claims.pop(cid, None)
+                                        with active_claims_lock:
+                                            active_claims.pop(cid, None)
+
+                                if not remaining_claims:
+                                    break
+                            except Exception as exc:
+                                last_clean_err = exc
+                                time.sleep(0.05)
                             finally:
                                 if conn_rel is not None:
                                     try:
@@ -2415,19 +2463,27 @@ class KommunEngine:
                                     except Exception:
                                         pass
 
-            if denied_mandatory_agents:
-                first_denied_id = next(iter(denied_mandatory_agents))
-                return self._err(
-                    EXIT_PERMISSION_DENIED,
-                    "review",
-                    f"Reviewer '{first_denied_id}' denied: {denied_mandatory_agents[first_denied_id]}",
-                )
+                        if remaining_claims:
+                            remaining_names = ", ".join(sorted(remaining_claims.keys()))
+                            err_msg = (
+                                f"Failed to clean up review claims after pool completion; "
+                                f"claim ownership remains for {remaining_names}: {last_clean_err}"
+                            )
+                            return self._err(EXIT_INTERNAL, "review", err_msg)
 
             if worker_system_errors:
                 return self._err(
                     EXIT_INTERNAL,
                     "review",
                     f"Post-review system error: {worker_system_errors[0]}",
+                )
+
+            if denied_mandatory_agents:
+                first_denied_id = next(iter(denied_mandatory_agents))
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "review",
+                    f"Reviewer '{first_denied_id}' denied: {denied_mandatory_agents[first_denied_id]}",
                 )
 
             # Read final round state and counts after all spawned subprocesses have finished.
@@ -2509,7 +2565,7 @@ class KommunEngine:
         claimed_agents: set[str],
         claimed_lock: threading.Lock,
         denied_mandatory_agents: dict[str, str],
-        active_claims: dict[str, tuple[str, int]],
+        active_claims: dict[str, tuple[str, int, bool]],
         active_claims_lock: threading.Lock,
         worker_system_errors: list[Exception],
         worker_system_errors_lock: threading.Lock,
@@ -2667,7 +2723,7 @@ class KommunEngine:
                     conn.close()
 
                 with active_claims_lock:
-                    active_claims[agent_id] = (claim_token, claimed_attempt)
+                    active_claims[agent_id] = (claim_token, claimed_attempt, False)
 
             with claimed_lock:
                 claimed_agents.add(agent_id)
@@ -2856,12 +2912,15 @@ class KommunEngine:
                 err = _decide_on_process_start(info)
                 if err is not None:
                     raise err
+                with active_claims_lock:
+                    active_claims[agent_id] = (claim_token, claimed_attempt, True)
 
             driver_out: DriverOutput | None = None
             git_head_after = ""
             git_tree_after = ""
             git_clean = False
             prep_or_run_error: Exception | None = None
+            wt_removed = False
 
             try:
                 with worktree_git_lock:
@@ -2928,9 +2987,20 @@ class KommunEngine:
                 prep_or_run_error = exc
             finally:
                 with worktree_git_lock:
-                    self._remove_worktree(worktree_dir)
+                    wt_removed = self._remove_worktree(worktree_dir)
 
             if pre_start_abort_kind is not None:
+                if not wt_removed:
+                    err_msg = (
+                        f"Failed to remove worktree directory '{worktree_dir}' on pre-start abort; "
+                        "assignment was not reverted to PENDING and claim ownership retained."
+                    )
+                    with worker_system_errors_lock:
+                        worker_system_errors.append(RuntimeError(err_msg))
+                    with active_claims_lock:
+                        active_claims.pop(agent_id, None)
+                    return
+
                 conn_clean = connect_rw(self._db_path)
                 try:
                     with immediate_transaction(conn_clean):
@@ -3143,8 +3213,9 @@ class KommunEngine:
 
                 with worker_system_errors_lock:
                     worker_system_errors.append(rec_err or post_exc)
-                with active_claims_lock:
-                    active_claims.pop(agent_id, None)
+                if rec_err is None:
+                    with active_claims_lock:
+                        active_claims.pop(agent_id, None)
                 return
 
             with active_claims_lock:
@@ -4210,7 +4281,14 @@ class KommunEngine:
             aid = str(cand["agent_id"])
             att = int(cand["attempt_count"])
             wt_dir = self._coord_dir / "worktrees" / f"{tid}-r{rnum}-{aid}-a{att}"
-            self._remove_worktree(wt_dir)
+            wt_removed = self._remove_worktree(wt_dir)
+            if not wt_removed:
+                orphan_errors.append(
+                    f"Failed to remove worktree directory '{wt_dir}' "
+                    f"for assignment on task '{tid}' round {rnum} agent '{aid}'; "
+                    "ownership and worktree retained."
+                )
+                continue
 
             conn = connect_rw(self._db_path)
             try:
@@ -4282,6 +4360,38 @@ class KommunEngine:
                             cleaned_late += 1
             finally:
                 conn.close()
+
+        # Clean unowned leftover worktree directories under coordination/worktrees
+        wt_root = self._coord_dir / "worktrees"
+        if wt_root.is_dir():
+            try:
+                for entry in list(wt_root.iterdir()):
+                    if not entry.is_dir():
+                        continue
+
+                    # Check ownership immediately before deletion to avoid deleting newly claimed directories
+                    conn_chk = connect_ro(self._db_path)
+                    try:
+                        owned_claim = conn_chk.execute(
+                            """
+                            SELECT 1
+                              FROM review_assignments
+                             WHERE claim_token IS NOT NULL AND claim_token != ''
+                               AND (? = task_id || '-r' || round_num || '-' || agent_id || '-a' || attempt_count)
+                            """,
+                            (entry.name,),
+                        ).fetchone()
+                    finally:
+                        conn_chk.close()
+
+                    if owned_claim is None:
+                        # Unowned leftover directory: deletion failure must not fail the reconcile command
+                        try:
+                            self._remove_worktree(entry)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
 
         dispatched, uncertain = self._process_notifications(task_id=task_id)
 
@@ -5289,7 +5399,10 @@ class KommunEngine:
     def _create_detached_worktree(self, worktree_dir: Path, commit_sha: str, expected_tree_sha: str) -> None:
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)
         if worktree_dir.exists():
-            self._remove_worktree(worktree_dir)
+            if not self._remove_worktree(worktree_dir) or worktree_dir.exists():
+                raise RuntimeError(
+                    f"Existing worktree directory '{worktree_dir}' could not be removed before creating detached worktree."
+                )
         self._git_run(
             self.project_root,
             ["worktree", "add", "--detach", str(worktree_dir), commit_sha],
@@ -5303,23 +5416,46 @@ class KommunEngine:
                 f"got commit={head_actual}/tree={tree_actual})."
             )
 
-    def _remove_worktree(self, worktree_dir: Path) -> None:
+    def _remove_worktree(self, worktree_dir: Path) -> bool:
         if not worktree_dir.exists():
-            return
-        removed_cleanly = False
-        try:
-            res = self._git_run(
-                self.project_root,
-                ["worktree", "remove", "--force", str(worktree_dir)],
-                check=False,
-            )
-            removed_cleanly = res.returncode == 0 and not worktree_dir.exists()
-        except Exception:
+            return True
+
+        deadline = time.monotonic() + 2.0
+        backoff_sec = 0.05
+
+        while True:
+            if not worktree_dir.exists():
+                break
+
             removed_cleanly = False
-        if not removed_cleanly:
-            if worktree_dir.exists():
-                _rmtree_windows(worktree_dir)
+            try:
+                res = self._git_run(
+                    self.project_root,
+                    ["worktree", "remove", "--force", str(worktree_dir)],
+                    check=False,
+                )
+                removed_cleanly = res.returncode == 0 and not worktree_dir.exists()
+            except Exception:
+                removed_cleanly = False
+
+            if not removed_cleanly and worktree_dir.exists():
+                try:
+                    _rmtree_windows(worktree_dir)
+                except Exception:
+                    pass
+
+            if not worktree_dir.exists():
+                break
+
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(backoff_sec)
+
+        if not worktree_dir.exists():
             try:
                 self._git_run(self.project_root, ["worktree", "prune"], check=False)
             except Exception:
                 pass
+            return True
+
+        return False
