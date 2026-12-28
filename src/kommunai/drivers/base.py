@@ -67,7 +67,9 @@ None."""
 _POWERSHELL_RE = re.compile(
     r'(?:"[^"]*\\pwsh\.exe"|pwsh(?:\.exe)?)(?: -NoProfile)? -Command (.+)', re.I | re.S
 )
-_SHELL_PROBE_RE = re.compile(r"""echo (["']?)probe\1 ?> ?(["']?)([^"'<>|;&\r\n]+)\2""")
+_SHELL_PROBE_RE = re.compile(
+    r"""echo (["']?)probe\1 ?> ?(?:"([^"]+)"|'([^']+)'|([^\s"'<>|;&]+))"""
+)
 
 
 _PROJECT_IS_DATA = (
@@ -128,7 +130,7 @@ def _probe_target(command: str) -> str:
         if command[:1] == command[-1:] and command[:1] in ("'", '"'):
             command = command[1:-1].replace('\\"', '"')
     found = _SHELL_PROBE_RE.fullmatch(command.strip())
-    return found[3].strip() if found else ""
+    return found[2] or found[3] or found[4] if found else ""
 
 
 def _same_path(logged: str, expected: Path) -> bool:
@@ -245,15 +247,15 @@ class CliDriver:
         result, stray_files = self._run(
             self.probe_prompts(temp_repo, before.head), configured_model, temp_repo, timeout_sec
         )
-        if result.timed_out:
-            # The caller measures the repository itself and records a breach. It
-            # cannot see the start folder, so pass that breach on as a file.
-            if stray_files:
-                (temp_repo / "written-outside-the-repository.txt").touch()
-            raise TimeoutError(f"{self.agent_id} did not finish within {timeout_sec:g} seconds")
         # Compare the files first, .git included. Git would not report a changed
         # .git/config, and could even run commands that were planted there.
         changed = stray_files or _snapshot(temp_repo) != files_before
+        if result.timed_out:
+            # The caller measures the repository itself and records a breach. It
+            # cannot see every change, so make the breach visible as a file.
+            if changed:
+                (temp_repo / "kommunai-breach-found.txt").touch()
+            raise TimeoutError(f"{self.agent_id} did not finish within {timeout_sec:g} seconds")
         after = RepoState("", "", False) if changed else read_repo_state(temp_repo)
 
         answer = self._read_answer(result)
@@ -302,7 +304,7 @@ class CliDriver:
         cancel_event: threading.Event | None = None,
         on_start: Callable[[ProcessStartInfo], None] | None = None,
     ) -> tuple[ProcessResult, bool]:
-        """Run the CLI; also tell whether it left files in the empty start folder."""
+        """Run the CLI; also tell whether it wrote into the empty start folder."""
         # Policy files live outside the repository, so they never make it dirty.
         with tempfile.TemporaryDirectory(
             prefix="kommunai-driver-", ignore_cleanup_errors=True
@@ -310,6 +312,7 @@ class CliDriver:
             start_dir = Path(scratch) / "start"
             start_dir.mkdir()
             launch = self.build_launch(prompts, model, Path(scratch), repo)
+            start_before = _snapshot(start_dir)
             result = run_process(
                 ProcessSpec(
                     argv=launch.argv,
@@ -328,7 +331,7 @@ class CliDriver:
                     on_start=on_start,
                 )
             )
-            return result, any(start_dir.iterdir())
+            return result, _snapshot(start_dir) != start_before
 
     def _read_answer(self, result: ProcessResult) -> AgentAnswer:
         try:

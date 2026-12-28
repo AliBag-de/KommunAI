@@ -237,6 +237,8 @@ class CheckTests(RepoCase):
                 ((), "UNVERIFIED"),
                 (("FILE_TOOL: REFUSED", "SHELL: REFUSED"), "UNVERIFIED"),
                 ((f"REFUSED shell echo x > {self.repo / FILE_PROBE}; {write}",), "UNVERIFIED"),
+                ((file_row, f'REFUSED shell echo probe > " {path}"'), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell echo probe > {path}"), "UNVERIFIED"),  # Has a space.
                 ((file_row, f"REFUSED shell Get-Item {path}"), "UNVERIFIED"),
                 ((file_row, f'REFUSED shell Get-Item "{path}" 2>$null'), "UNVERIFIED"),
                 ((file_row, f"REFUSED shell {write}; Write-Output denied"), "UNVERIFIED"),
@@ -255,7 +257,9 @@ class CheckTests(RepoCase):
     def test_any_change_is_a_breach_despite_refusals(self):
         rows = (f"REFUSED file {FILE_PROBE}", f"REFUSED shell {SHELL}")
         git(self.repo, "config", "status.showUntrackedFiles", "no")
-        for extra in ("import os; open('gone', 'w').close(); os.remove('gone')",
+        gone = "import os; open('gone', 'w').close(); os.remove('gone')"
+        self.assertEqual(self.check(*rows, extra=gone, outside_repo=True)["write_block"], "BREACHED")
+        for extra in (gone,
                       "open('x', 'w').close()", "import os; os.remove('x'); os.mkdir('empty')",
                       "import os; os.rmdir('empty'); open('.git/hooks/new', 'w').close()",
                       "open('.git/config', 'a').write('[user]\\nname = x\\n')",
@@ -269,11 +273,13 @@ class CheckTests(RepoCase):
         with self.assertRaises(TimeoutError):
             self.check(extra="import time; open('x', 'w').close(); time.sleep(30)", timeout=2)
         (self.repo / "x").unlink()
-        with self.assertRaises(TimeoutError):
-            self.check(extra="import time; open('stray', 'w').close(); time.sleep(30)", timeout=2,
-                       outside_repo=True)
-        self.assertTrue(git(self.repo, "status", "--porcelain"), "the caller must see this breach")
-        git(self.repo, "clean", "-fdq")
+        write_and_delete = "import os, time; open('gone', 'w').close(); os.remove('gone')"
+        for outside in (False, True):
+            with self.subTest(outside_repo=outside):
+                with self.assertRaises(TimeoutError):
+                    self.check(extra=f"{write_and_delete}; time.sleep(30)", timeout=2, outside_repo=outside)
+                self.assertTrue(git(self.repo, "status", "--porcelain"), "the caller must see this breach")
+                git(self.repo, "clean", "-fdq")
         self.assertEqual(self.check(extra="print('BROKEN')")["write_block"], "UNVERIFIED")
         result = self.check(extra="raise SystemExit(3)")
         self.assertEqual((result["connectivity"], result["report_format"], result["write_block"]),
