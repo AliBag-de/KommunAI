@@ -25,6 +25,8 @@ I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modelle
 | [I16](../tasks/I16.md) | Güvenlik düzeltmeleri: ajan sürücüleri | Claude | Codex, DeepSeek | - | I03, I07 |
 | [I17](../tasks/I17.md) | Görev belgesi zorunlu | DeepSeek | Codex, Claude | - | I02, I05 |
 | [I18](../tasks/I18.md) | MCP sunucusu | Claude | Codex, DeepSeek | Antigravity | I02, I08, I17 |
+| [I19](../tasks/I19.md) | Panel düğmeleri: arka taraf | Claude | Codex, DeepSeek | - | I13, I18 |
+| [I20](../tasks/I20.md) | Panel düğmeleri: ekran | Antigravity | Codex, Claude | - | I13, I18, I19 |
 
 Gemini CLI 28.12.2026'da kullanıcı kararıyla şimdilik devre dışı. I14'ün kalanını DeepSeek yazıyor.
 
