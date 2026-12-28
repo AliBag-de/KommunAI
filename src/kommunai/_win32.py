@@ -19,12 +19,6 @@ STILL_ACTIVE = 259
 WAIT_OBJECT_0 = 0x00000000
 WAIT_TIMEOUT = 0x00000102
 
-_ERROR_INVALID_PARAMETER = 87
-
-_PROCESS_ALIVE = "alive"
-_PROCESS_ABSENT = "absent"
-_PROCESS_UNKNOWN = "unknown"
-
 _EPOCH_AS_FILETIME = 116444736000000000
 _HUNDREDS_OF_NANOSECONDS = 10000000
 
@@ -103,20 +97,8 @@ def _filetime_to_datetime(ft: FILETIME) -> datetime:
 
 def get_process_start_datetime(pid: int) -> datetime | None:
     """Return UTC start datetime if pid is currently alive on Windows, else None."""
-    state, started = _query_process_start(pid)
-    if state != _PROCESS_ALIVE:
-        return None
-    return started
-
-
-def _query_process_start(pid: int) -> tuple[str, datetime | None]:
-    """Return the process state and its UTC start time.
-
-    ``unknown`` means the process could not be queried (for example access
-    denied); callers must not treat that as a dead process.
-    """
     if sys.platform != "win32" or pid <= 0:
-        return _PROCESS_ABSENT, None
+        return None
     k32 = _k32()
     has_sync = True
     h_proc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
@@ -124,23 +106,19 @@ def _query_process_start(pid: int) -> tuple[str, datetime | None]:
         has_sync = False
         h_proc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h_proc:
-        if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER:
-            return _PROCESS_ABSENT, None
-        return _PROCESS_UNKNOWN, None
+        return None
 
     try:
         if has_sync:
             wait_res = k32.WaitForSingleObject(h_proc, 0)
-            if wait_res == WAIT_OBJECT_0:
-                return _PROCESS_ABSENT, None
             if wait_res != WAIT_TIMEOUT:
-                return _PROCESS_UNKNOWN, None
+                return None
         else:
             exit_code = wintypes.DWORD(0)
             if not k32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code)):
-                return _PROCESS_UNKNOWN, None
+                return None
             if exit_code.value != STILL_ACTIVE:
-                return _PROCESS_ABSENT, None
+                return None
 
         creation = FILETIME()
         exit_ft = FILETIME()
@@ -153,8 +131,8 @@ def _query_process_start(pid: int) -> tuple[str, datetime | None]:
             ctypes.byref(kernel_ft),
             ctypes.byref(user_ft),
         ):
-            return _PROCESS_UNKNOWN, None
-        return _PROCESS_ALIVE, _filetime_to_datetime(creation)
+            return None
+        return _filetime_to_datetime(creation)
     finally:
         k32.CloseHandle(h_proc)
 
@@ -185,18 +163,12 @@ def _parse_iso_utc(value: str) -> tuple[datetime, bool] | None:
 
 
 def is_process_alive_and_matching(pid: int | None, expected_started_at: str | None) -> bool:
-    """Verify that pid is alive and its OS creation time matches expected_started_at.
-
-    Only a missing process or a different creation time counts as dead.  A
-    process that cannot be queried keeps its ownership claim.
-    """
+    """Verify that pid is alive and its OS creation time matches expected_started_at."""
     if pid is None or pid <= 0:
         return False
-    state, actual_dt = _query_process_start(pid)
-    if state == _PROCESS_ABSENT:
+    actual_dt = get_process_start_datetime(pid)
+    if actual_dt is None:
         return False
-    if state == _PROCESS_UNKNOWN or actual_dt is None:
-        return True
     if expected_started_at is None:
         return True
     parsed = _parse_iso_utc(expected_started_at)
@@ -232,23 +204,21 @@ def terminate_orphan_process_tree(pid: int | None, expected_started_at: str | No
     if not is_process_alive_and_matching(pid, expected_started_at):
         return True
 
-    tree_killed = False
     try:
-        completed = subprocess.run(
+        subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(pid)],
             capture_output=True,
             text=True,
             timeout=15.0,
             check=False,
         )
-        tree_killed = completed.returncode == 0
     except Exception:
-        tree_killed = False
+        pass
 
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
         if not is_process_alive_and_matching(pid, expected_started_at):
-            return tree_killed
+            return True
         time.sleep(0.05)
 
     # Direct fallback via Win32 TerminateProcess if taskkill did not finish it.
@@ -262,9 +232,6 @@ def terminate_orphan_process_tree(pid: int | None, expected_started_at: str | No
             finally:
                 k32.CloseHandle(h_proc)
 
-    if not tree_killed:
-        # Only the root may have been stopped; the tree is not verified dead.
-        return False
     return not is_process_alive_and_matching(pid, expected_started_at)
 
 

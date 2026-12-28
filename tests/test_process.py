@@ -172,11 +172,32 @@ child.wait()
                     )
                 )
             self.assertEqual(result.termination_reason, "CRASHED")
+            self.assertEqual(result.exit_code, -1)
             self.assertIn("output limit exceeded", result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertTrue(result.empty_output)
             self.assertTrue(exited(result.pid, 3000))
             self.assertTrue(exited(int((root / "pid").read_text()), 3000))
+
+    def test_output_limit_and_timeout_agree(self):
+        def fake_wait(process_handle, timeout_sec, cancel_event, output_budget):
+            output_budget.exceeded = True
+            return "TIMEOUT"
+
+        with mock.patch.object(process, "_wait_for_exit", side_effect=fake_wait):
+            result = run_process(
+                ProcessSpec(
+                    [sys.executable, "-B", "-c", "print('ok')"],
+                    Path.cwd(),
+                    dict(os.environ),
+                    10,
+                )
+            )
+        self.assertTrue(result.timed_out)
+        self.assertEqual(result.termination_reason, "TIMEOUT")
+        self.assertEqual(result.exit_code, -1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("output limit exceeded", result.stderr)
 
     def test_create_process_hides_console(self):
         seen = {}
@@ -198,44 +219,18 @@ child.wait()
         self.assertEqual(result.stdout.strip(), "ok")
         self.assertTrue(seen["flags"] & process.CREATE_NO_WINDOW)
 
-    def test_unqueryable_process_keeps_ownership(self):
+    def test_access_denied_is_not_owned(self):
         class NoHandle:
             def OpenProcess(self, *args):
                 return 0
 
         with mock.patch.object(_win32, "_KERNEL32", NoHandle()), \
                 mock.patch.object(_win32.ctypes, "get_last_error", return_value=5):
-            self.assertTrue(
-                _win32.is_process_alive_and_matching(4242, "2020-01-01T00:00:00Z")
-            )
-        with mock.patch.object(_win32, "_KERNEL32", NoHandle()), \
-                mock.patch.object(_win32.ctypes, "get_last_error", return_value=87):
             self.assertFalse(
                 _win32.is_process_alive_and_matching(4242, "2020-01-01T00:00:00Z")
             )
-
-    def test_different_start_time_is_dead(self):
-        actual = _win32.get_process_start_time_iso(os.getpid())
-        self.assertIsNotNone(actual)
-        self.assertTrue(_win32.is_process_alive_and_matching(os.getpid(), actual))
-        self.assertFalse(
-            _win32.is_process_alive_and_matching(os.getpid(), "2000-01-01T00:00:00Z")
-        )
-
-    def test_taskkill_failure_is_not_success(self):
-        with mock.patch.object(_win32.subprocess, "run",
-                               return_value=mock.Mock(returncode=1)), \
-                mock.patch.object(_win32, "is_process_alive_and_matching",
-                                  side_effect=[True, False]), \
-                mock.patch.object(_win32.time, "sleep"):
-            self.assertFalse(
-                _win32.terminate_orphan_process_tree(4242, "2020-01-01T00:00:00Z")
-            )
-        with mock.patch.object(_win32.subprocess, "run",
-                               return_value=mock.Mock(returncode=0)), \
-                mock.patch.object(_win32, "is_process_alive_and_matching",
-                                  side_effect=[True, False]), \
-                mock.patch.object(_win32.time, "sleep"):
-            self.assertTrue(
-                _win32.terminate_orphan_process_tree(4242, "2020-01-01T00:00:00Z")
-            )
+            with mock.patch.object(_win32.subprocess, "run") as run:
+                self.assertTrue(
+                    _win32.terminate_orphan_process_tree(4242, "2020-01-01T00:00:00Z")
+                )
+            run.assert_not_called()

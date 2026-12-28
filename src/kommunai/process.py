@@ -637,14 +637,22 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
     elif state.output_budget.exceeded:
         # Never expose a partial answer: a truncated report is not valid.
         stdout = ""
-        stderr = (
+        exit_code = -1
+        detail = (
             f"output limit exceeded ({_MAX_OUTPUT_BYTES} bytes); "
             "process tree stopped"
         )
-        exit_code = state.exit_code
-        # "OUTPUT_LIMIT" is internal only; the contract's reason is CRASHED
-        # and the cause is carried by the stderr text above.
-        termination_reason = "CRASHED"
+        if state.timed_out:
+            # A timeout may land in the same wait as the limit.  The contract
+            # checks ``timed_out`` before the reason (section 5.2), so a
+            # CRASHED result here would contradict it.
+            termination_reason = "TIMEOUT"
+            stderr = f"{detail}; timeout expired"
+        else:
+            # "OUTPUT_LIMIT" is internal only; the contract's reason is
+            # CRASHED and the cause is carried by the stderr text above.
+            termination_reason = "CRASHED"
+            stderr = detail
     else:
         if state.read_errors:
             extra = "\n".join(state.read_errors)
