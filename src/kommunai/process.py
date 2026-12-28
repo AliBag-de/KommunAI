@@ -642,7 +642,9 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
             "process tree stopped"
         )
         exit_code = state.exit_code
-        termination_reason = "OUTPUT_LIMIT"
+        # "OUTPUT_LIMIT" is internal only; the contract's reason is CRASHED
+        # and the cause is carried by the stderr text above.
+        termination_reason = "CRASHED"
     else:
         if state.read_errors:
             extra = "\n".join(state.read_errors)
