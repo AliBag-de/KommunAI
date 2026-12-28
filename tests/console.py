@@ -16,6 +16,7 @@ def main(mode):
         root = Path(folder)
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        env.pop("KOMMUNAI_SPAWNED", None)
         cmd = [sys.executable, "-B", "-m", "kommunai", "--root", folder]
         subprocess.run(cmd + ["init"], env=env, check=True, timeout=10)
         start = time.monotonic()

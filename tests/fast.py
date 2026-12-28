@@ -24,16 +24,15 @@ def run(group):
 def main():
     start = time.monotonic()
     tests = list(names(unittest.defaultTestLoader.discover("tests", top_level_dir=".")))
-    core = [name for name in tests if name.startswith("tests.test_core.")]
-    # Each priority case runs five isolated Git checks. Give it a separate worker.
-    priority = [name for name in core if name.endswith(".test_check_priority")]
-    rest = [name for name in core if name not in priority]
-    groups = [priority] + [rest[i::6] for i in range(6)]
-    other = [name for name in tests if name not in core]
-    # Keep CLI, process and helper tests together to limit simultaneous processes.
-    groups.append(other)
-    with ThreadPoolExecutor(len(groups)) as pool:
+    timed = ("tests.test_process.", "tests.test_tools.")
+    priority = [name for name in tests if name.endswith(".test_check_priority")]
+    rest = [name for name in tests if not name.startswith(timed) and name not in priority]
+    groups = [priority] + [rest[i::5] for i in range(5)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
         codes = list(pool.map(run, filter(bool, groups)))
+        # No Git-heavy core workers while the process deadlines are running.
+        groups = [[name for name in tests if name.startswith(prefix)] for prefix in timed]
+        codes.extend(pool.map(run, filter(bool, groups)))
     print(f"{len(tests)} tests in {time.monotonic() - start:.2f}s")
     return int(any(codes) or not tests)
 

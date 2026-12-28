@@ -17,6 +17,9 @@ class Reports(Repo):
             ("agent: claude", "agent: agy", "WRONG_AGENT"),
             (self.sha, "0" * 40, "WRONG_COMMIT"),
             (self.tree, "0" * 40, "WRONG_TREE"),
+            (self.sha, "z" * 40, "WRONG_COMMIT"),
+            (self.tree, self.tree[:8], "WRONG_TREE"),
+            ("provider: anthropic", "provider: ", "INVALID_PROVIDER_OR_LOCALITY"),
             ("round: 1", "round: one", "WRONG_ROUND"),
             ("task_id: T", "task_id T", "MISSING_HEADER"),
             ("model: claude-test", "model: ", "MISSING_MODEL"),
@@ -37,6 +40,8 @@ class Reports(Repo):
                 result = validate_review_report(report.replace(original, replacement), expected)
                 self.assertEqual((result.is_valid, result.error_code), (False, error))
 
+        both = report.replace(self.sha, "bad").replace(self.tree, "bad")
+        self.assertEqual(validate_review_report(both, expected).error_code, "WRONG_COMMIT")
         prefix = report.split("## Findings")[0] + "## Findings\n"
         for body, tagged in [
             ("- [HIGH] detail", True), ("- [MEDIUM] detail", True), ("- [LOW] detail", True),
@@ -53,7 +58,7 @@ class Reports(Repo):
                     self.assertEqual(result.is_valid, valid, result)
                     if not valid:
                         self.assertEqual(result.error_code, "INVALID_VERDICT")
-        for title in ("# pLaN", "## Implementation Plan: test", "### Proposed Plan", "###### Uygulama Plani"):
+        for title in ("# pLaN", "## Implementation Plan: test", "### Proposed Plan", "###### Uygulama Plan\u0131"):
             with self.subTest(title=title):
                 self.assertEqual(validate_review_report(report + title + "\n", expected).error_code,
                                  "PLAN_OUTPUT_REJECTED")

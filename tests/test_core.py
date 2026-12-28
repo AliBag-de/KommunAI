@@ -1,3 +1,10 @@
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from unittest.mock import patch
 from functools import partial
 
 from kommunai.core import KommunEngine
@@ -13,12 +20,17 @@ class Contract(Repo):
 
     def check(self, result, code=0):
         self.assertEqual((result.exit_code, result.ok), (code, code == 0), result)
+        names = ("OK - USAGE NOT_INITIALIZED NOT_FOUND CONFLICT PERMISSION_DENIED "
+                 "VALIDATION_FAILED INCOMPLETE TIMEOUT INTERNAL")
+        self.assertEqual(result.code, "EXIT_" + names.split()[code])
+        self.assertEqual(bool((result.error or "").strip()), bool(code))
 
     def setUp(self):
         super().setUp()
         self.drivers = {a: FakeDriver(a) for a in MODELS}
         self.e = self.engine()
-        self.check(self.e.init_project(list(MODELS)))
+        self.initial = self.e.init_project(list(MODELS))
+        self.check(self.initial)
         for agent, (_, model) in MODELS.items():
             self.check(self.e.agents_configure(agent, model, reason="fixture"))
         self.check(self.e.agents_allow(list(MODELS), allow_unverified_write_block=True,
@@ -96,10 +108,14 @@ class Contract(Repo):
         self.check(first.result())
         self.assertFalse(list(self.reports.rglob("*.md")))
         self.assertNotIn("- Review claude", self.task.read_text("utf-8"))
+        self.drivers["gemini"].model_source = "reported"
         self.check(self.review("gemini"))
         self.assertEqual(self.one("SELECT count(*) FROM review_submissions WHERE disposition='ACCEPTED'"), (2,))
         self.assertEqual(len(list(self.reports.rglob("*.md"))), 2)
-        self.assertIn("claude-test (unverified / dogrulanmadi)", self.task.read_text("utf-8"))
+        view = self.task.read_text("utf-8")
+        self.assertIn("claude-test (unverified / dogrulanmadi)", view)
+        self.assertIn("gemini-test (verified) | model_source=reported", view)
+        self.assertLess(view.index("- Review claude"), view.index("- Review gemini"))
         self.check(self.handoff(), 5)
         git(self.root, "commit", "--allow-empty", "-qm", "change")
         self.check(self.handoff("user", git(self.root, "rev-parse", "HEAD")), 5)
@@ -157,8 +173,11 @@ class Contract(Repo):
             self.check(result)
         self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWED",))
         self.assertEqual(self.one("SELECT count(*) FROM notifications WHERE event_type='ROUND_REVIEWED'"), (1,))
-        self.assertEqual(self.one("SELECT notification_id, target_role FROM notifications "
-                                  "WHERE event_type='ROUND_REVIEWED'"), ("T:r1:ROUND_REVIEWED", "WRITER"))
+        row = self.one("SELECT notification_id, target_role, target_agent, state, payload_json "
+                       "FROM notifications WHERE event_type='ROUND_REVIEWED'")
+        self.assertEqual(row[:4], ("T:r1:ROUND_REVIEWED", "WRITER", "codex", "SKIPPED"))
+        payload = json.loads(row[4])
+        self.assertEqual((payload["task_id"], payload["round_num"], payload["commit_sha"]), ("T", 1, self.sha))
         self.assertEqual(self.one("SELECT count(DISTINCT agent_id) FROM review_submissions "
                                   "WHERE disposition='ACCEPTED'"), (2,))
 
@@ -175,7 +194,12 @@ class Contract(Repo):
                           ("TIMEOUT", "EMPTY_OUTPUT", "WRONG_COMMIT", "NON_ZERO_EXIT")])
         self.assertEqual(self.one("SELECT status, turn_role FROM tasks"), ("AWAITING_USER", "USER"))
         self.check(self.e.wait_turn("T", "user", interval_sec=.01, timeout_sec=.2))
-        self.check(self.e.reopen_task("T", "retry"))
+        reopened = self.e.reopen_task("T", "retry")
+        self.check(reopened)
+        self.assertEqual(reopened.stdout_line, "REOPENED T new_round=2 turn=codex")
+        self.assertEqual(self.one("SELECT status, current_round, turn_role, turn_owner FROM tasks"),
+                         ("OPEN", 2, "WRITER", "codex"))
+        self.assertEqual(self.one("SELECT task_id FROM audit_log WHERE reason='retry'"), ("T",))
         self.assertEqual(self.sql("SELECT state FROM rounds ORDER BY round_num"),
                          [("INCOMPLETE",), ("WRITING",)])
 
@@ -199,6 +223,9 @@ class Contract(Repo):
         first = self.e.reconcile()
         self.check(first)
         self.assertEqual(first.data["notifications_uncertain"], 1)
+        self.assertEqual(self.one("SELECT status, turn_role, turn_owner FROM tasks"), ("AWAITING_USER", "USER", None))
+        self.assertEqual(self.one("SELECT notification_id, target_role, target_agent FROM notifications "
+                                  "WHERE event_type='ROUND_INCOMPLETE'"), ("T:r1:ROUND_INCOMPLETE", "USER", None))
         self.assertEqual(self.e.get_status().data["uncertain_notifications"], 1)
         self.check(self.e.reconcile())
         self.assertEqual(self.one("SELECT state FROM review_assignments"), ("FAILED",))
@@ -221,7 +248,10 @@ class Contract(Repo):
             path.unlink()
         self.sql("UPDATE review_assignments SET state='CLOSED_LATE', runner_pid=2147483647, "
                  "runner_started_at='2000-01-01T00:00:00Z', claim_token='late' WHERE agent_id='gemini'")
-        self.check(self.e.reconcile())
+        restored = self.e.reconcile()
+        self.check(restored)
+        self.assertEqual(restored.data["cleaned_late_assignments"], 1)
+        self.assertGreaterEqual(restored.data["views_rendered"], 2)
         self.assertEqual(self.one(f"SELECT last_error, {OWNERS} FROM review_assignments WHERE agent_id='gemini'"),
                          ("RUNNER_CRASHED_LATE",) + (None,) * 5)
         self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWED",))
@@ -267,6 +297,9 @@ class Contract(Repo):
         self.assertFalse(any(d.calls for d in self.drivers.values()))
         self.check(self.review())
         self.assertFalse(self.drivers["gemini"].calls)
+        self.assertEqual(len(self.drivers["claude"].calls), 1)
+        self.assertEqual(self.one("SELECT agent_id, disposition FROM review_submissions"), ("claude", "ACCEPTED"))
+        self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWED",))
         self.assertEqual(self.one("SELECT state, last_error, finished_at IS NOT NULL FROM review_assignments "
                                   "WHERE agent_id='gemini'"), ("SKIPPED", "PERMISSION_OR_CONFIG_DENIED", 1))
 
@@ -278,9 +311,11 @@ class Contract(Repo):
         self.check(denied.agents_configure("claude", "claude-new", reason="change"), 6)
         self.check(denied.reassign_task("T", "swap", writer_id="dsh"), 6)
         self.check(self.e.lock_task("codex", "T"))
-        self.check(denied.unlock_task("codex", "T", force_by_user=True, reason="force"), 6)
+        self.check(denied.unlock_task("claude", "T", force_by_user=True, reason="force"), 6)
         self.check(self.e.reassign_task("T", "busy", writer_id="dsh"), 5)
-        self.check(self.e.unlock_task("codex", "T"))
+        self.assertEqual(self.one("SELECT agent_id FROM writer_lock"), ("codex",))
+        self.check(self.e.unlock_task("claude", "T", force_by_user=True, reason="approved"))
+        self.assertFalse(self.sql("SELECT 1 FROM writer_lock"))
         self.check(denied.close_task("T", "stop"), 6)
         self.assertEqual(before, self.sql("SELECT * FROM agents ORDER BY agent_id"))
         self.assertEqual(self.one("SELECT status FROM tasks"), ("OPEN",))
@@ -307,7 +342,15 @@ class Contract(Repo):
         self.assertEqual(self.policy(), ("VERIFIED", 0, generation + 2))
         self.check(self.e.agents_configure("claude", "claude-final", reason="change"))
         self.assertEqual(self.policy(), ("UNVERIFIED", 0, generation + 3))
-        self.check(uncertain)
+        self.check(uncertain, 6)
+        self.assertRegex(uncertain.stdout_line,
+                         r"^CHECK claude connectivity=OK report_format=OK write_block=BREACHED duration_ms=\d+$")
+        self.assertEqual(uncertain.data["results"][0]["write_block"], "BREACHED")
+
+    def test_false_clean_claim(self):
+        self.drivers["claude"].check_hook = lambda root: (root / "unreported").touch()
+        self.check(self.e.check_agents("claude"), 6)
+        self.assertEqual(self.policy()[:2], ("BREACHED", 0))
 
     def test_check_generation(self):
         driver = self.drivers["claude"]
@@ -382,6 +425,17 @@ class Contract(Repo):
                                       "WHERE state='RUNNING' OR claim_token IS NOT NULL"))
         self.assertFalse(any(r.attempt_num == 1 for r in self.drivers["claude"].calls))
         self.assertIn(result.exit_code, (0, 8, 10))
+        self.check(result, result.exit_code)
+        accepted = self.sql("SELECT attempt_num FROM review_submissions WHERE disposition='ACCEPTED'")
+        state = self.one("SELECT state FROM rounds")[0]
+        assignment = self.one("SELECT state FROM review_assignments")[0]
+        if result.exit_code == 0:
+            self.assertEqual((state, assignment, accepted), ("REVIEWED", "ACCEPTED", [(2,)]))
+        elif result.exit_code == 8:
+            self.assertEqual((state, assignment, accepted), ("INCOMPLETE", "FAILED", []))
+        else:
+            self.assertFalse(accepted)
+            self.assertIn((state, assignment), [("REVIEWING", "PENDING"), ("INCOMPLETE", "FAILED")])
 
     def test_next_round(self):
         self.start(["claude"], ["gemini"])
@@ -406,8 +460,6 @@ class Contract(Repo):
                          [("PENDING", 0)] * 2)
 
     def test_orphan_and_reused_pid(self):
-        import subprocess
-        import sys
         from tests.windows import started_at
 
         self.start(["claude", "gemini"])
@@ -438,3 +490,122 @@ class Contract(Repo):
                 for child in (orphan, reused):
                     if child.poll() is None:
                         child.kill()
+
+    def test_notification_recovery(self):
+        self.start()
+        query = "SELECT * FROM notifications"
+        self.assertEqual(self.one("SELECT target_role, target_agent, state FROM notifications"),
+                         ("REVIEWER", None, "SKIPPED"))
+        self.sql("UPDATE notifications SET state='SENDING', claiming_pid=?, claim_token='live', "
+                 "claimed_at=created_at, dispatched_at=NULL", os.getpid())
+        before = self.one(query)
+        result = self.e.reconcile()
+        self.check(result)
+        self.assertEqual(self.one(query), before)
+        self.assertEqual(result.data["notifications_dispatched"], 0)
+        self.sql("UPDATE notifications SET state='PENDING', claiming_pid=NULL, claim_token=NULL, "
+                 "claimed_at=NULL, attempt_count=0")
+        self.assertEqual(self.e.get_status().data["pending_notifications"], 1)
+        for count in (1, 0):
+            result = self.e.reconcile()
+            self.check(result)
+            self.assertEqual(result.data["notifications_dispatched"], count)
+            self.assertEqual(self.one("SELECT state, attempt_count FROM notifications"), ("SKIPPED", 1))
+
+    def mandatory_change(self, change):
+        self.start(["claude", "gemini"])
+        self.check(self.review("gemini"))
+        driver = self.drivers["claude"]
+        driver.marker = self.root / "resumed"
+        with paused(driver, lambda: self.review("claude"), "before_pid") as pending:
+            self.sql(f"UPDATE agents SET {change} WHERE agent_id='claude'")
+        with self.subTest(outcome="exit"):
+            self.check(pending.result(), 6)
+        self.assertFalse(driver.marker.exists())
+        self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWING",))
+        self.assertEqual(self.one(f"SELECT state, attempt_count, {OWNERS} FROM review_assignments "
+                                  "WHERE agent_id='claude'"), ("PENDING", 0) + (None,) * 5)
+
+    def test_revoked_before_pid(self):
+        self.mandatory_change("allowed=0")
+
+    def test_generation_before_pid(self):
+        self.mandatory_change("config_generation=config_generation+1")
+
+    def test_orphan_failure(self):
+        from tests.windows import started_at
+
+        self.start(["claude", "gemini"])
+        with subprocess.Popen([sys.executable, "-B", "-c", "input()"], stdin=subprocess.PIPE) as child:
+            try:
+                self.sql("UPDATE review_assignments SET state='RUNNING', attempt_count=1, "
+                         "runner_pid=2147483647, runner_started_at='2000-01-01T00:00:00Z', claim_token=agent_id")
+                self.sql("UPDATE review_assignments SET active_pid=?, active_pid_started_at=? "
+                         "WHERE agent_id='claude'", child.pid, started_at(child.pid))
+                # Simulate a Windows refusal only for our own child.
+                with patch("kommunai.core.terminate_orphan_process_tree", side_effect=lambda pid, stamp: pid is None):
+                    with self.subTest(command="reconcile"):
+                        self.check(self.e.reconcile(), 10)
+                    with self.subTest(command="recovery"):
+                        self.assertEqual(self.sql("SELECT agent_id, state, active_pid, claim_token "
+                                                  "FROM review_assignments ORDER BY agent_id"),
+                                         [("claude", "RUNNING", child.pid, "claude"),
+                                          ("gemini", "PENDING", None, None)])
+                    for command in (self.handoff, partial(self.e.close_task, "T", "blocked")):
+                        with self.subTest(command=command):
+                            self.assertIn(command().exit_code, (5, 10))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    def test_command_results(self):
+        agents = self.e.agents_list()
+        self.check(agents)
+        self.assertIn("AGENT claude model=claude-test family=anthropic locality=cloud allowed=1 "
+                      "write_block=UNVERIFIED override=1 session=-", agents.stdout_line.splitlines())
+        created = self.e.new_task("T", "Test", "codex", ["claude"])
+        locked = self.e.lock_task("codex", "T")
+        with closing(sqlite3.connect(self.db)) as db:
+            version = db.execute("PRAGMA data_version").fetchone()
+            status = self.e.get_status("T")
+            self.assertEqual(db.execute("PRAGMA data_version").fetchone(), version)
+        task, = status.data["tasks"]
+        expected = dict(task_id="T", title="Test", status="OPEN", current_round=1, round_state="WRITING",
+                        turn_role="WRITER", turn_owner="codex", writer_id="codex", mandatory_accepted=0,
+                        mandatory_total=1, optional_accepted=0, optional_total=0, late_optional=0)
+        self.assertEqual({key: task[key] for key in expected}, expected)
+        stamp, = self.one("SELECT acquired_at FROM writer_lock")
+        lock = dict(held=True, agent_id="codex", task_id="T", acquired_at=stamp)
+        unlocked = self.e.unlock_task("codex", "T")
+        passed = self.handoff()
+        reviewed = self.review()
+        wake = self.e.wait_turn("T", "writer", "codex", .01, .5)
+        reconciled = self.e.reconcile()
+        counters = ("recovered_assignments", "cleaned_late_assignments", "notifications_dispatched",
+                    "notifications_uncertain", "views_rendered")
+        counts = dict.fromkeys(counters, 0)
+        counts["views_rendered"] = reconciled.data["views_rendered"]
+        self.assertGreaterEqual(counts["views_rendered"], 0)
+        for result, line, fields in [
+            (self.initial, f"INITIALIZED {self.db} migrated_v1=0", dict(db_path=str(self.db), migrated_v1=False)),
+            (created, "CREATED T round=1 writer=codex reviewers=claude turn=codex", {}),
+            (locked, "LOCKED T by codex", {}),
+            (status, "STATUS lock=codex:T pending_notifications=0 uncertain_notifications=0 stale_assignments=0\n"
+                     "TASK T status=OPEN round=1 round_state=WRITING turn_role=WRITER turn_owner=codex "
+                     "mandatory=0/1 optional=0/0 late_optional=0",
+             dict(lock=lock, pending_notifications=0, uncertain_notifications=0, stale_assignments=0)),
+            (unlocked, "UNLOCKED T", {}),
+            (passed, "PASSED T round=1 task_status=OPEN round_state=REVIEWING turn_role=REVIEWERS "
+                     f"commit={self.sha}", {}),
+            (reviewed, "REVIEW_RESULT T round=1 round_state=REVIEWED claimed=1 mandatory_accepted=1/1 "
+                       "optional_accepted=0/0", {}),
+            (wake, "WAKE T task_status=OPEN round=1 round_state=REVIEWED turn_role=WRITER turn_owner=codex",
+             dict(task_id="T", task_status="OPEN", round=1, round_state="REVIEWED",
+                  turn_role="WRITER", turn_owner="codex")),
+            (reconciled, "RECONCILED " + " ".join(f"{k}={v}" for k, v in counts.items()), counts),
+        ]:
+            with self.subTest(command=result.command):
+                self.check(result)
+                self.assertEqual(result.stdout_line, line)
+                for key, value in fields.items():
+                    self.assertEqual(result.data[key], value)

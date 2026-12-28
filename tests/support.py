@@ -69,6 +69,7 @@ class Repo(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.seed = root = Path(temp.name)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.pop("KOMMUNAI_SPAWNED", None)
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
                    GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
@@ -112,6 +113,7 @@ class FakeDriver:
         self.started = []
         self.finished = []
         self.marker = None
+        self.model_source = "requested"
         self.check_hook = None
         self.format_status = "OK"
         self.checks = []
@@ -159,7 +161,7 @@ class FakeDriver:
         if self.before_pid or self.after_pid or self.after_exit:
             probe = self.probe(req)
             if probe.termination_reason != "COMPLETED":
-                return DriverOutput(self.agent_id, req.configured_model, "requested",
+                return DriverOutput(self.agent_id, req.configured_model, self.model_source,
                                     self.provider, self.locality, head, tree, *revision(root),
                                     not git(root, "status", "--porcelain", "--ignored"), probe, "")
         if self.hook:
@@ -182,7 +184,7 @@ task_id: {req.task_id}
 round: {req.round_num}
 agent: {self.agent_id}
 model: {req.configured_model}
-model_source: requested
+model_source: {self.model_source}
 provider: {self.provider}
 locality: {self.locality}
 commit: {declared}
@@ -194,6 +196,6 @@ verdict: FINDINGS
 ---
 
 {body}"""
-        return DriverOutput(self.agent_id, req.configured_model, "requested",
+        return DriverOutput(self.agent_id, req.configured_model, self.model_source,
                             self.provider, self.locality, head, tree, after,
                             final_tree, clean, result, report if raw else "")

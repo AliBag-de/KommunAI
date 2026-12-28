@@ -11,9 +11,15 @@ from pathlib import Path
 from tests.support import Repo
 
 
+def cli_env():
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+    env.pop("KOMMUNAI_SPAWNED", None)
+    return env
+
+
 class CommandLine(Repo):
     def invoke(self, *args, expected=0, spawned=False):
-        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        env = cli_env()
         if spawned:
             env["KOMMUNAI_SPAWNED"] = "1"
         argv = ["kommunai", "--root", str(self.root), "--json", *args]
@@ -25,7 +31,7 @@ class CommandLine(Repo):
             self.assertEqual(result.returncode, expected, result.stderr)
             line, = result.stdout.decode("utf-8").splitlines()
         else:
-            with (patch.object(sys, "argv", argv), patch.dict(os.environ, env),
+            with (patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=True),
                   redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err,
                   self.assertRaises(SystemExit) as exit_info):
                 runpy.run_module("kommunai", run_name="__main__")
@@ -68,7 +74,7 @@ class CommandLine(Repo):
     def test_errors(self):
         self.invoke("status", expected=3)
         result = subprocess.run([sys.executable, "-B", "-m", "kommunai", "--root", str(self.root), "status"],
-                                env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")), capture_output=True, timeout=10)
+                                env=cli_env(), capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 3)
         self.assertRegex(result.stderr.decode().strip(), r"^ERROR \[EXIT_NOT_INITIALIZED\]: .+$")
         self.invoke("init")
