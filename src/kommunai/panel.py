@@ -471,6 +471,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     "agent_id": a["agent_id"],
                     "is_mandatory": a["is_mandatory"],
                     "state": a["state"],
+                    "started_at": a["started_at"],
                 }
                 for a in current_round_obj["assignments"]
             ]
@@ -480,6 +481,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     "agent_id": r["agent_id"],
                     "is_mandatory": r["is_mandatory"],
                     "state": None,
+                    "started_at": None,
                 }
                 for r in task_revs
             ]
@@ -572,9 +574,12 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 }
             )
 
+    project_name = Path(db_path).resolve().parent.parent.name
+
     return {
         "generated_at": _utc_now_iso(),
         "project": {
+            "name": project_name,
             "require_local": config_map.get("require_local") == "1",
             "schema_version": config_map.get("schema_version", ""),
         },

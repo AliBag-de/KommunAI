@@ -152,6 +152,14 @@
       letter-spacing: -0.01em;
     }
 
+    .project-name {
+      font-weight: 600;
+      color: var(--text);
+      padding: 1px 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+    }
+
     .header-meta {
       display: flex;
       flex-wrap: wrap;
@@ -633,6 +641,39 @@
       color: var(--text);
     }
 
+    .inline-code {
+      font-family: var(--font-mono);
+      font-size: 0.92em;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 0 3px;
+    }
+
+    .finding-item .inline-code {
+      background: var(--surface);
+    }
+
+    .summary-details {
+      margin-top: 10px;
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+    }
+
+    .summary-toggle {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-muted);
+      user-select: none;
+      margin-bottom: 4px;
+    }
+
+    .summary-toggle:hover {
+      color: var(--text);
+    }
+
     .sub-block {
       margin-top: 14px;
       padding-top: 10px;
@@ -702,6 +743,7 @@
     <div class="header-inner">
       <div class="brand">
         <h1 id="app-title">KommunAI Panel</h1>
+        <span class="project-name mono hidden" id="header-project"></span>
         <span class="badge badge-neutral" id="readonly-badge">Read-only</span>
       </div>
       <div class="header-meta">
@@ -852,6 +894,7 @@
         lock_on_task: { tr: "Bu görevde yazma kilidi: {agent}", en: "Writer lock held by: {agent}" },
         commit_label: { tr: "Commit: {sha}", en: "Commit: {sha}" },
         summary_heading: { tr: "Özet", en: "Summary" },
+        summary_expand_label: { tr: "Özet (uzun)", en: "Summary (long)" },
         findings_heading: { tr: "Bulgular", en: "Findings" },
         no_summary: { tr: "Özet metni yok.", en: "No summary provided." },
         no_findings_text: { tr: "Bulgu bildirilmedi.", en: "No findings reported." },
@@ -1001,6 +1044,60 @@
         return el("span", "badge badge-" + (tone || "neutral"), text);
       }
 
+      const INLINE_FORMAT_RE = /`([^`\n]+)`|\*\*([^*\n](?:[^\n]*?[^*\n])?)\*\*/g;
+
+      function appendFormattedText(container, text) {
+        const raw = String(text || "");
+        if (!raw) {
+          return;
+        }
+        INLINE_FORMAT_RE.lastIndex = 0;
+        let lastIndex = 0;
+        let match = INLINE_FORMAT_RE.exec(raw);
+        while (match !== null) {
+          if (match.index > lastIndex) {
+            container.appendChild(document.createTextNode(raw.slice(lastIndex, match.index)));
+          }
+          if (match[1] !== undefined) {
+            container.appendChild(el("code", "inline-code", match[1]));
+          } else if (match[2] !== undefined) {
+            container.appendChild(el("strong", "", match[2]));
+          }
+          lastIndex = INLINE_FORMAT_RE.lastIndex;
+          match = INLINE_FORMAT_RE.exec(raw);
+        }
+        if (lastIndex < raw.length) {
+          container.appendChild(document.createTextNode(raw.slice(lastIndex)));
+        }
+      }
+
+      function formatElapsed(startedAt, referenceIso) {
+        if (!startedAt) {
+          return "";
+        }
+        const startMs = Date.parse(startedAt);
+        if (isNaN(startMs)) {
+          return "";
+        }
+        const refMs = (referenceIso && !isNaN(Date.parse(referenceIso)))
+          ? Date.parse(referenceIso)
+          : Date.now();
+        const diffSec = Math.max(0, Math.floor((refMs - startMs) / 1000));
+        if (diffSec < 60) {
+          return LANG === "tr" ? (diffSec + " sn") : (diffSec + "s");
+        }
+        if (diffSec < 3600) {
+          const mins = Math.floor(diffSec / 60);
+          return LANG === "tr" ? (mins + " dk") : (mins + "m");
+        }
+        const hours = Math.floor(diffSec / 3600);
+        const remMins = Math.floor((diffSec % 3600) / 60);
+        if (LANG === "tr") {
+          return remMins > 0 ? (hours + " sa " + remMins + " dk") : (hours + " sa");
+        }
+        return remMins > 0 ? (hours + "h " + remMins + "m") : (hours + "h");
+      }
+
       function formatDuration(ms) {
         if (typeof ms !== "number" || !isFinite(ms)) {
           return "-";
@@ -1071,12 +1168,19 @@
         return base;
       }
 
-      function labelAssignmentState(state, isReviewing) {
-        if (!state) {
+      function labelAssignmentState(asgState, isReviewing, startedAt) {
+        if (!asgState) {
           return t("asg_waiting_round");
         }
         const prefix = isReviewing ? "asg_reviewing_" : "asg_closed_";
-        return t(prefix + state);
+        const base = t(prefix + asgState);
+        if (asgState === "RUNNING" && startedAt) {
+          const elapsed = formatElapsed(startedAt, state.data && state.data.generated_at);
+          if (elapsed) {
+            return base + ", " + elapsed;
+          }
+        }
+        return base;
       }
 
       function toneAssignmentState(state) {
@@ -1140,6 +1244,7 @@
         data: null,
         selectedTaskId: null,
         closedOpen: false,
+        summaryOpenMap: Object.create(null),
         connected: true,
         lastSuccessAt: null,
         inFlight: false
@@ -1148,6 +1253,7 @@
       const dom = {
         skipLink: document.getElementById("skip-link"),
         appTitle: document.getElementById("app-title"),
+        headerProject: document.getElementById("header-project"),
         readonlyBadge: document.getElementById("readonly-badge"),
         headerLock: document.getElementById("header-lock"),
         headerPolicy: document.getElementById("header-policy"),
@@ -1208,6 +1314,17 @@
       }
 
       function renderHeader(data) {
+        const projectName = (data.project && data.project.name) ? String(data.project.name) : "";
+        if (projectName) {
+          dom.headerProject.textContent = projectName;
+          dom.headerProject.classList.remove("hidden");
+          document.title = projectName + " · " + t("app_title");
+        } else {
+          dom.headerProject.textContent = "";
+          dom.headerProject.classList.add("hidden");
+          document.title = t("app_title");
+        }
+
         if (data.lock && data.lock.held) {
           dom.headerLock.textContent = t("lock_held", {
             agent: data.lock.agent_id,
@@ -1317,7 +1434,13 @@
 
         const top = el("div", "task-row-top");
         top.appendChild(el("span", "task-id", task.task_id));
-        top.appendChild(badge(labelTaskStatus(task.status), toneTaskStatus(task.status)));
+        if (task.status === "OPEN") {
+          top.appendChild(
+            badge(labelRoundState(task.current_round_state), toneRoundState(task.current_round_state))
+          );
+        } else {
+          top.appendChild(badge(labelTaskStatus(task.status), toneTaskStatus(task.status)));
+        }
         if (task.is_core) {
           top.appendChild(badge(t("core_badge"), "neutral"));
         }
@@ -1325,9 +1448,10 @@
         btn.appendChild(top);
 
         const meta = el("div", "task-row-meta");
-        meta.appendChild(
-          el("span", "", t("round_label", { n: task.current_round }) + " · " + labelRoundState(task.current_round_state))
-        );
+        const roundMetaText = task.status === "OPEN"
+          ? t("round_label", { n: task.current_round })
+          : t("round_label", { n: task.current_round }) + " · " + labelRoundState(task.current_round_state);
+        meta.appendChild(el("span", "", roundMetaText));
         meta.appendChild(el("span", "", t("turn_label", { who: labelTurn(task.turn_role, task.turn_owner) })));
         meta.appendChild(el("span", "", t("writer_label", { who: task.writer_id })));
         btn.appendChild(meta);
@@ -1341,7 +1465,10 @@
             item.appendChild(el("span", "", "(" + t("optional_tag") + ")"));
           }
           item.appendChild(
-            badge(labelAssignmentState(rev.state, isReviewing), toneAssignmentState(rev.state))
+            badge(
+              labelAssignmentState(rev.state, isReviewing, rev.started_at),
+              toneAssignmentState(rev.state)
+            )
           );
           revStrip.appendChild(item);
         });
@@ -1416,7 +1543,9 @@
           head.appendChild(el("code", "finding-loc", finding.location));
         }
         li.appendChild(head);
-        li.appendChild(el("div", "finding-desc", finding.description || finding.raw || ""));
+        const desc = el("div", "finding-desc");
+        appendFormattedText(desc, finding.description || finding.raw || "");
+        li.appendChild(desc);
         return li;
       }
 
@@ -1451,9 +1580,6 @@
         meta.appendChild(el("span", "", labelTermination(report.termination_reason)));
         col.appendChild(meta);
 
-        col.appendChild(el("div", "report-subhead", t("summary_heading")));
-        col.appendChild(el("p", "report-text", report.summary || t("no_summary")));
-
         col.appendChild(el("div", "report-subhead", t("findings_heading")));
         if (report.findings && report.findings.length > 0) {
           const list = el("ul", "findings-list");
@@ -1462,7 +1588,40 @@
           });
           col.appendChild(list);
         } else {
-          col.appendChild(el("p", "report-text", report.findings_notes || t("no_findings_text")));
+          const noteP = el("p", "report-text");
+          if (report.findings_notes) {
+            appendFormattedText(noteP, report.findings_notes);
+          } else {
+            noteP.textContent = t("no_findings_text");
+          }
+          col.appendChild(noteP);
+        }
+
+        const summaryText = report.summary || "";
+        const summaryLines = summaryText ? summaryText.split(/\r?\n/) : [];
+        if (summaryLines.length > 6 || summaryText.length > 400) {
+          const details = el("details", "summary-details");
+          const summaryKey = "sub-" + String(report.submission_id);
+          details.open = Boolean(state.summaryOpenMap[summaryKey]);
+          details.addEventListener("toggle", function () {
+            state.summaryOpenMap[summaryKey] = details.open;
+          });
+          const toggle = el("summary", "summary-toggle", t("summary_expand_label"));
+          toggle.dataset.focusKey = "summary-" + summaryKey;
+          details.appendChild(toggle);
+          const summaryBody = el("p", "report-text");
+          appendFormattedText(summaryBody, summaryText);
+          details.appendChild(summaryBody);
+          col.appendChild(details);
+        } else {
+          col.appendChild(el("div", "report-subhead", t("summary_heading")));
+          const summaryBody = el("p", "report-text");
+          if (summaryText) {
+            appendFormattedText(summaryBody, summaryText);
+          } else {
+            summaryBody.textContent = t("no_summary");
+          }
+          col.appendChild(summaryBody);
         }
 
         return col;
@@ -1492,7 +1651,9 @@
         col.appendChild(meta);
 
         if (report.summary) {
-          col.appendChild(el("p", "report-text", report.summary));
+          const rejSummary = el("p", "report-text");
+          appendFormattedText(rejSummary, report.summary);
+          col.appendChild(rejSummary);
         }
         return col;
       }
@@ -1517,7 +1678,10 @@
           tr.appendChild(el("td", "", asg.is_mandatory ? t("mandatory_tag") : t("optional_tag")));
           const statusTd = el("td");
           statusTd.appendChild(
-            badge(labelAssignmentState(asg.state, isReviewing), toneAssignmentState(asg.state))
+            badge(
+              labelAssignmentState(asg.state, isReviewing, asg.started_at),
+              toneAssignmentState(asg.state)
+            )
           );
           if (!isReviewing && asg.last_error) {
             statusTd.appendChild(el("div", "section-subtitle", t("reason_label", { reason: labelRejectionReason(asg.last_error) })));
@@ -1551,7 +1715,13 @@
         const titleRow = el("div", "detail-title-row");
         titleRow.appendChild(el("span", "task-id", task.task_id));
         titleRow.appendChild(el("h3", "", task.title));
-        titleRow.appendChild(badge(labelTaskStatus(task.status), toneTaskStatus(task.status)));
+        if (task.status === "OPEN") {
+          titleRow.appendChild(
+            badge(labelRoundState(task.current_round_state), toneRoundState(task.current_round_state))
+          );
+        } else {
+          titleRow.appendChild(badge(labelTaskStatus(task.status), toneTaskStatus(task.status)));
+        }
         if (task.is_core) {
           titleRow.appendChild(badge(t("core_badge"), "neutral"));
         }

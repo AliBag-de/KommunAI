@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import http.client
 import io
 import json
 from pathlib import Path
 import re
+import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -81,8 +83,20 @@ class _CustomReportDriver(FakeDriver):
 
 
 class PanelTest(Repo):
-    def setUp(self):
-        super().setUp()
+    @classmethod
+    def _fixture_sql(cls, query: str, *args) -> None:
+        with closing(sqlite3.connect(cls.fixture_db)) as conn, conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute(query, args)
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        fixture_tmp = tempfile.TemporaryDirectory(prefix="I13 fixture ")
+        cls.addClassCleanup(fixture_tmp.cleanup)
+        cls.fixture_root = Path(fixture_tmp.name).resolve()
+        cls.fixture_db = cls.fixture_root / "coordination" / "state.db"
+        shutil.copytree(cls.seed, cls.fixture_root, dirs_exist_ok=True)
 
         codex_closed_body = (
             "## Summary\n"
@@ -90,7 +104,7 @@ class PanelTest(Repo):
             "Reviewed commit carefully; unit tests not executed.\n\n"
             "## Findings\n"
             "- [LOW] docs/readme.md:4 - Minor wording issue.\n"
-            "- [HIGH] `src/kommunai/core.py:42` - Missing rowcount guard.\n"
+            "- [HIGH] `src/kommunai/core.py:42` - Missing `rowcount` **guard**.\n"
             "- [MEDIUM] sample file.txt:1 - Needs newline normalization.\n"
             "```markdown\n"
             "- [HIGH] fake/fenced.py:99 - Fenced example must not be parsed.\n"
@@ -109,7 +123,7 @@ class PanelTest(Repo):
             "- [HIGH] secret.py:7 - BLIND_SECRET_FINDING_SHOULD_NOT_LEAK\n"
         )
 
-        self.drivers = {
+        drivers = {
             "claude": _CustomReportDriver(
                 "claude",
                 model_source="reported",
@@ -131,43 +145,57 @@ class PanelTest(Repo):
             "agy": FakeDriver("agy"),
             "dsh": FakeDriver("dsh"),
         }
-        self.drivers["dsh"].write_block = "BREACHED"
+        drivers["dsh"].write_block = "BREACHED"
 
         engine = KommunEngine(
-            self.root,
-            drivers=self.drivers,
+            cls.fixture_root,
+            drivers=drivers,
             confirm_fn=lambda _: True,
         )
-        self.assertTrue(
-            engine.init_project(allow_agents=["claude", "codex", "gemini", "dsh"]).ok
+
+        def must_ok(result, label: str) -> None:
+            if not result.ok:
+                raise AssertionError(f"Fixture setup step failed ({label}): {result}")
+
+        must_ok(
+            engine.init_project(allow_agents=["claude", "codex", "gemini", "dsh"]),
+            "init_project",
         )
         for aid in ("claude", "codex", "gemini", "dsh"):
             _, model_name = MODELS[aid]
-            self.assertTrue(
-                engine.agents_configure(aid, model_name, "cloud", "test setup").ok
+            must_ok(
+                engine.agents_configure(aid, model_name, "cloud", "test setup"),
+                f"agents_configure:{aid}",
             )
 
-        self.assertTrue(engine.agents_bind("codex", "SECRET_SESSION_XYZ_999").ok)
-        self.assertTrue(engine.check_agents(agent_id="claude").ok)
-        self.assertTrue(engine.check_agents(agent_id="codex").ok)
-        self.assertTrue(engine.check_agents(agent_id="gemini").ok)
-        self.assertEqual(engine.check_agents(agent_id="dsh").exit_code, 6)
+        must_ok(
+            engine.agents_bind("codex", "SECRET_SESSION_XYZ_999"),
+            "agents_bind:codex",
+        )
+        must_ok(engine.check_agents(agent_id="claude"), "check:claude")
+        must_ok(engine.check_agents(agent_id="codex"), "check:codex")
+        must_ok(engine.check_agents(agent_id="gemini"), "check:gemini")
+        dsh_check = engine.check_agents(agent_id="dsh")
+        if dsh_check.exit_code != 6:
+            raise AssertionError(f"Expected dsh check exit code 6, got {dsh_check}")
 
         # 1. Task with closed REVIEWED round, late report, and rejected submission.
-        self.assertTrue(
+        must_ok(
             engine.new_task(
                 "T-CLOSED-ROUND",
                 "Closed round with findings",
                 "gemini",
                 ["claude", "codex"],
-            ).ok
+            ),
+            "new_task:T-CLOSED-ROUND",
         )
-        self.assertTrue(
+        must_ok(
             engine.pass_turn(
-                "T-CLOSED-ROUND", "gemini", "review", 1, self.sha, "Ready for review"
-            ).ok
+                "T-CLOSED-ROUND", "gemini", "review", 1, cls.sha, "Ready for review"
+            ),
+            "pass_turn:T-CLOSED-ROUND",
         )
-        self.assertTrue(engine.run_review("T-CLOSED-ROUND").ok)
+        must_ok(engine.run_review("T-CLOSED-ROUND"), "run_review:T-CLOSED-ROUND")
 
         late_md = (
             "---\n"
@@ -178,8 +206,8 @@ class PanelTest(Repo):
             "model_source: requested\n"
             "provider: ollama\n"
             "locality: cloud\n"
-            f"commit: {self.sha}\n"
-            f"tree: {self.tree}\n"
+            f"commit: {cls.sha}\n"
+            f"tree: {cls.tree}\n"
             "duration_ms: 900\n"
             "exit_code: 0\n"
             "termination_reason: COMPLETED\n"
@@ -188,7 +216,7 @@ class PanelTest(Repo):
             "## Summary\nLate optional note.\n\n"
             "## Findings\n- [LOW] late.py:3 - Late suggestion.\n"
         )
-        self.sql(
+        cls._fixture_sql(
             "INSERT INTO review_submissions ("
             "task_id, round_num, agent_id, attempt_num, claim_token, "
             "commit_sha, tree_sha, real_model, model_source, provider, locality, "
@@ -198,12 +226,12 @@ class PanelTest(Repo):
             "'requested', 'ollama', 'cloud', 900, 0, 'COMPLETED', 1, 'FINDINGS', "
             "'LATE_IGNORED', 'ROUND_ALREADY_CLOSED', ?, ?, '2026-12-28T10:00:00Z')",
             "T-CLOSED-ROUND",
-            self.sha,
-            self.tree,
+            cls.sha,
+            cls.tree,
             late_md,
             "stderr with C:\\Users\\secret_user\\late_trace.py",
         )
-        self.sql(
+        cls._fixture_sql(
             "INSERT INTO review_submissions ("
             "task_id, round_num, agent_id, attempt_num, claim_token, "
             "commit_sha, tree_sha, real_model, model_source, provider, locality, "
@@ -213,78 +241,104 @@ class PanelTest(Repo):
             "'requested', 'openai', 'cloud', 300, 1, 'NON_ZERO_EXIT', 1, NULL, "
             "'REJECTED', 'NON_ZERO_EXIT', '', ?, '2026-12-28T09:55:00Z')",
             "T-CLOSED-ROUND",
-            self.sha,
-            self.tree,
+            cls.sha,
+            cls.tree,
             "Traceback in C:\\Users\\secret_user\\boom.py",
         )
 
         # 2. Task with active REVIEWING round: one reviewer submitted, one still running.
-        self.assertTrue(
+        must_ok(
             engine.new_task(
                 "T-REVIEWING",
                 "Active blind review",
                 "gemini",
                 ["claude", "codex"],
-            ).ok
+            ),
+            "new_task:T-REVIEWING",
         )
-        self.assertTrue(
+        must_ok(
             engine.pass_turn(
-                "T-REVIEWING", "gemini", "review", 1, self.sha, "Blind check"
-            ).ok
+                "T-REVIEWING", "gemini", "review", 1, cls.sha, "Blind check"
+            ),
+            "pass_turn:T-REVIEWING",
         )
-        self.assertTrue(engine.run_review("T-REVIEWING", agent_id="claude").ok)
-        self.sql(
+        must_ok(
+            engine.run_review("T-REVIEWING", agent_id="claude"),
+            "run_review:T-REVIEWING",
+        )
+        cls._fixture_sql(
             "UPDATE review_assignments "
             "SET state = 'RUNNING', attempt_count = 1, "
+            "started_at = '2026-12-28T10:00:00Z', "
             "claim_token = 'SECRET_CLAIM_TOKEN_777', "
             "runner_pid = 987654321, active_pid = 876543219 "
             "WHERE task_id = 'T-REVIEWING' AND round_num = 1 AND agent_id = 'codex'"
         )
 
         # 3. Task awaiting user decision.
-        self.assertTrue(
+        must_ok(
             engine.new_task(
                 "T-AWAIT",
                 "Awaiting user approval",
                 "gemini",
                 ["claude", "codex"],
-            ).ok
+            ),
+            "new_task:T-AWAIT",
         )
-        self.assertTrue(
-            engine.pass_turn("T-AWAIT", "gemini", "review", 1, self.sha, "Check").ok
+        must_ok(
+            engine.pass_turn("T-AWAIT", "gemini", "review", 1, cls.sha, "Check"),
+            "pass_turn:T-AWAIT",
         )
-        self.assertTrue(engine.run_review("T-AWAIT").ok)
-        self.assertTrue(
-            engine.pass_turn("T-AWAIT", "gemini", "user", 1, self.sha, "Ready").ok
+        must_ok(engine.run_review("T-AWAIT"), "run_review:T-AWAIT")
+        must_ok(
+            engine.pass_turn("T-AWAIT", "gemini", "user", 1, cls.sha, "Ready"),
+            "pass_turn_user:T-AWAIT",
         )
 
         # 4. Task with INCOMPLETE round.
         crash_driver = FakeDriver("codex", "crash", "crash")
         inc_engine = KommunEngine(
-            self.root,
-            drivers={**self.drivers, "codex": crash_driver},
+            cls.fixture_root,
+            drivers={**drivers, "codex": crash_driver},
             confirm_fn=lambda _: True,
         )
-        self.assertTrue(
+        must_ok(
             inc_engine.new_task(
                 "T-INCOMPLETE",
                 "Incomplete round task",
                 "gemini",
                 ["codex"],
-            ).ok
+            ),
+            "new_task:T-INCOMPLETE",
         )
-        self.assertTrue(
+        must_ok(
             inc_engine.pass_turn(
-                "T-INCOMPLETE", "gemini", "review", 1, self.sha, "Needs review"
-            ).ok
+                "T-INCOMPLETE", "gemini", "review", 1, cls.sha, "Needs review"
+            ),
+            "pass_turn:T-INCOMPLETE",
         )
-        self.assertEqual(inc_engine.run_review("T-INCOMPLETE").exit_code, 8)
+        inc_res = inc_engine.run_review("T-INCOMPLETE")
+        if inc_res.exit_code != 8:
+            raise AssertionError(f"Expected incomplete review exit code 8, got {inc_res}")
 
         # 5. Closed task.
-        self.assertTrue(
-            engine.new_task("T-DONE", "Already closed task", "gemini", ["claude"]).ok
+        must_ok(
+            engine.new_task("T-DONE", "Already closed task", "gemini", ["claude"]),
+            "new_task:T-DONE",
         )
-        self.assertTrue(engine.close_task("T-DONE", "Finished").ok)
+        must_ok(engine.close_task("T-DONE", "Finished"), "close_task:T-DONE")
+
+        # Flush WAL so copied databases are clean standalone snapshots.
+        with closing(sqlite3.connect(cls.fixture_db)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="I13 panel ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.coord = self.root / "coordination"
+        self.db = self.coord / "state.db"
+        shutil.copytree(self.fixture_root, self.root, dirs_exist_ok=True)
 
         # Start real HTTP server on 127.0.0.1 ephemeral port.
         self.server = panel.create_server(self.root, port=0)
@@ -502,6 +556,8 @@ class PanelTest(Repo):
             "987654321",
             "876543219",
             str(self.root),
+            str(self.root.parent),
+            str(self.fixture_root),
             str(self.db),
             "secret_user",
             '"session_id"',
@@ -519,9 +575,12 @@ class PanelTest(Repo):
             )
 
     def test_database_files_unchanged_after_requests(self):
+        wal_sidecars = {"state.db-wal", "state.db-shm"}
         db_bytes_before = self.db.read_bytes()
         db_stat_before = self.db.stat()
-        coord_entries_before = sorted(p.name for p in self.coord.iterdir())
+        coord_entries_before = sorted(
+            p.name for p in self.coord.iterdir() if p.name not in wal_sidecars
+        )
 
         for method, path, body in (
             ("GET", "/", None),
@@ -537,9 +596,44 @@ class PanelTest(Repo):
         self.assertEqual(db_stat_after.st_size, db_stat_before.st_size)
         self.assertEqual(db_stat_after.st_mtime_ns, db_stat_before.st_mtime_ns)
         self.assertEqual(
-            sorted(p.name for p in self.coord.iterdir()),
+            sorted(p.name for p in self.coord.iterdir() if p.name not in wal_sidecars),
             coord_entries_before,
         )
+        wal_path = self.coord / "state.db-wal"
+        if wal_path.exists():
+            self.assertEqual(wal_path.stat().st_size, 0)
+
+    def test_project_name_returned_without_path(self):
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        text = raw.decode("utf-8")
+        data = json.loads(text)
+
+        project_name = data["project"]["name"]
+        self.assertEqual(project_name, self.root.name)
+        self.assertTrue(project_name)
+        self.assertNotIn("/", project_name)
+        self.assertNotIn("\\", project_name)
+        self.assertNotIn(str(self.root), text)
+        self.assertNotIn(str(self.root.parent), text)
+        self.assertNotIn(str(self.db), text)
+
+    def test_running_reviewer_exposes_started_at(self):
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        data = json.loads(raw.decode("utf-8"))
+
+        tasks_by_id = {task["task_id"]: task for task in data["tasks"]}
+        reviewing = tasks_by_id["T-REVIEWING"]
+        current_by_agent = {r["agent_id"]: r for r in reviewing["current_reviewers"]}
+        self.assertEqual(current_by_agent["codex"]["state"], "RUNNING")
+        self.assertEqual(
+            current_by_agent["codex"]["started_at"], "2026-12-28T10:00:00Z"
+        )
+        asg_by_agent = {
+            a["agent_id"]: a for a in reviewing["rounds"][0]["assignments"]
+        }
+        self.assertEqual(asg_by_agent["codex"]["started_at"], "2026-12-28T10:00:00Z")
 
     def test_html_has_no_innerhtml(self):
         template_text = panel.HTML_TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -553,6 +647,23 @@ class PanelTest(Repo):
             self.assertNotIn("insertadjacenthtml", lowered)
             self.assertNotIn("document.write", lowered)
             self.assertIn("textContent", html_text)
+            self.assertIn("appendFormattedText", html_text)
+            self.assertIn("summaryOpenMap", html_text)
+            self.assertIn(
+                "summaryLines.length > 6 || summaryText.length > 400", html_text
+            )
+            self.assertIn("\u00d6zet (uzun)", html_text)
+            self.assertIn("Summary (long)", html_text)
+            self.assertIn("formatElapsed", html_text)
+            self.assertIn("header-project", html_text)
+            # Findings appear before summary inside renderReportColumn.
+            col_start = html_text.index("function renderReportColumn")
+            col_end = html_text.index("function renderRejectedReport", col_start)
+            col_src = html_text[col_start:col_end]
+            self.assertLess(
+                col_src.index("findings_heading"),
+                col_src.index("summary_heading"),
+            )
 
     def test_missing_state_db_errors_and_creates_nothing(self):
         with tempfile.TemporaryDirectory(prefix="I13 empty ") as tmp_dir:
