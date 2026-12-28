@@ -1392,6 +1392,7 @@
         mail_none: { tr: "Posta yok", en: "No mail" },
         parcel_label: { tr: "{task} işini aç", en: "Open {task}" },
         route_write: { tr: "Yazılıyor", en: "Writing" },
+        route_writer_decides: { tr: "Yazar raporlara bakıyor", en: "The writer reads the reports" },
         route_review: { tr: "İnceleniyor", en: "In review" },
         route_you: { tr: "Sende", en: "With you" },
         route_done: { tr: "Bitti", en: "Done" },
@@ -2418,8 +2419,8 @@
           btn.appendChild(el("span", "", taskId));
           btn.addEventListener("click", function () {
             selectTask(taskId);
-            const target = mood === "mail" ? dom.decisionsHeading : dom.detailHeading;
-            target.closest("section").scrollIntoView({ block: "start" });
+            const target = mood === "mail" ? document.getElementById("decision-" + taskId) : dom.detailHeading;
+            target.closest("li, section").scrollIntoView({ block: "start" });
             target.focus({ preventScroll: true });
           });
           wrap.appendChild(btn);
@@ -2452,15 +2453,16 @@
       function buildRoute(task) {
         const mine = task.status === "AWAITING_USER" || task.current_round_state === "INCOMPLETE";
         const now = task.status === "CLOSED" ? 3 : mine ? 2 : task.turn_role === "WRITER" ? 0 : 1;
+        const reviewed = now === 0 && task.current_round_state === "REVIEWED";
         const list = el("ol", "route");
         [["route_write", "ic-pencil"], ["route_review", "ic-lens"], ["route_you", "ic-mail"], ["route_done", "ic-flag"]]
           .forEach(function (stop, index) {
-            const li = el("li", index < now ? "is-done" : index === now ? "is-now" : "");
+            const li = el("li", index < now || (reviewed && index === 1) ? "is-done" : index === now ? "is-now" : "");
             if (index === now) {
               li.setAttribute("aria-current", "step");
             }
             li.appendChild(drawing("", [stop[1]]));
-            li.appendChild(el("span", "", t(stop[0])));
+            li.appendChild(el("span", "", t(reviewed && index === 0 ? "route_writer_decides" : stop[0])));
             list.appendChild(li);
           });
         return list;
@@ -2622,6 +2624,8 @@
             const isIncomplete = item.kind === "incomplete_round";
             const owner = (data.tasks || []).find(function (tk) { return tk.task_id === item.task_id; });
             li.classList.add("with-face");
+            li.id = "decision-" + item.task_id;
+            li.tabIndex = -1;
             li.appendChild(avatar(owner ? owner.writer_id : "", "avatar-big"));
             head.appendChild(badge(
               t(isIncomplete ? "decision_incomplete" : "decision_awaiting"),

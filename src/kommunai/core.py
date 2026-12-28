@@ -1423,10 +1423,6 @@ class KommunEngine:
                         "exit_code": item_code,
                         "reason": item_err,
                     }
-                elif expected_generation not in (None, int(target_row["config_generation"])):
-                    return self._err(
-                        EXIT_CONFLICT, "check", f"The settings of '{aid}' changed after the check was approved."
-                    )
                 else:
                     driver = self._drivers.get(aid)
                     policy_err = self._check_agent_eligibility(
@@ -1446,6 +1442,7 @@ class KommunEngine:
                             configured_model=target_row["configured_model"],
                             started_generation=int(target_row["config_generation"]),
                             timeout_sec=timeout_sec,
+                            expected_generation=expected_generation,
                         )
 
                 out_lines.append(line)
@@ -1473,6 +1470,7 @@ class KommunEngine:
         configured_model: str,
         started_generation: int,
         timeout_sec: float,
+        expected_generation: int | None = None,
     ) -> tuple[str, int, str | None, dict[str, Any]]:
         driver = self._drivers.get(aid)
         if driver is None:
@@ -1503,6 +1501,12 @@ class KommunEngine:
                 )
             configured_model = str(fresh_row["configured_model"])
             started_generation = int(fresh_row["config_generation"])
+            if expected_generation not in (None, started_generation):
+                changed = f"The settings of '{aid}' changed after the check was approved."
+                return (
+                    f"CHECK {aid} SKIPPED reason=settings changed", EXIT_CONFLICT, changed,
+                    {"agent_id": aid, "status": "SKIPPED", "exit_code": EXIT_CONFLICT, "reason": changed},
+                )
 
             t0 = time.monotonic()
             try:

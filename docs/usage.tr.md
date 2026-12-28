@@ -104,7 +104,7 @@ Programı yeniden açın ve projede ajana örneğin şunu yazın: "Bu işi Kommu
 
 ## 5. Yerel Panel
 
-Yalnız gösteren, veritabanına yazmayan yerel web arayüzü (`127.0.0.1` dinler, süren turun raporlarını tur kapanana kadar gizler):
+Ekibin masasını gösteren yerel web sayfası. Her ajanın bir karakteri vardır; önündeki paketler elindeki işlerdir, senden karar bekleyenler posta kutuna düşer. Sayfadan görev kapatabilir veya geri gönderebilir, ajanların izinlerini ve modellerini değiştirebilir, ajanı denetleyebilir, duran incelemeyi sürdürebilirsin. Her düğme ayrı bir Windows penceresinde onay ister; "Evet" demeden hiçbir şey değişmez. Süren turun raporları tur kapanana kadar gizlidir.
 
 ```powershell
 python -m kommunai.panel --root .

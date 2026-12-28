@@ -202,6 +202,15 @@ class PanelActionTest(CoreContract):
         generation, = self.one("SELECT config_generation FROM agents WHERE agent_id = 'claude'")
         self.assertEqual(self.jobs[0][2:], ("check", "--generation", str(generation), "--", "claude"))
         self.check(self.engine().check_agents("claude", expected_generation=generation - 1), 5)
+        read = KommunEngine._read_agent_policy
+
+        def read_then_change(engine, *args, **kwargs):
+            row = read(engine, *args, **kwargs)
+            self.sql("UPDATE agents SET config_generation = config_generation + 1 WHERE agent_id = 'claude'")
+            return row
+
+        with patch.object(KommunEngine, "_read_agent_policy", read_then_change):
+            self.check(self.engine().check_agents("claude", expected_generation=generation), 5)
         self.assertEqual(self.drivers["claude"].checks, [])
         self.sql("UPDATE agents SET configured_model = ? WHERE agent_id = 'claude'", "m" * 400)
         self.act("check", "EXIT_USAGE", agent_id="claude")
