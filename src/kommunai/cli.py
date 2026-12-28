@@ -27,6 +27,7 @@ _VALUE_TAKING_FLAGS: frozenset[str] = frozenset(
         "--locality",
         "--timeout",
         "--title",
+        "--spec",
         "--writer",
         "--reviewers",
         "--optional-reviewers",
@@ -173,6 +174,7 @@ def _build_parser() -> _ContractArgumentParser:
     p_new = sub.add_parser("new", command_label="new")
     p_new.add_argument("task_id")
     p_new.add_argument("--title", required=True)
+    p_new.add_argument("--spec", required=True, dest="spec_path")
     p_new.add_argument("--writer", required=True, dest="writer_id")
     p_new.add_argument("--reviewers", required=True, dest="reviewers_csv")
     p_new.add_argument("--optional-reviewers", default=None, dest="opt_reviewers_csv")
@@ -385,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
             res = engine.new_task(
                 task_id=str(ns.task_id),
                 title=str(ns.title),
+                spec_path=str(ns.spec_path),
                 writer_id=str(ns.writer_id),
                 reviewers=revs,
                 optional_reviewers=opt_revs,

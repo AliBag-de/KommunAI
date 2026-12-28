@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 from typing import Iterator
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 STANDARD_AGENTS: tuple[tuple[str, str], ...] = (
     ("claude", "anthropic"),
@@ -49,6 +49,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS tasks (
         task_id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
+        spec_path TEXT NOT NULL DEFAULT '',
         is_core INTEGER NOT NULL DEFAULT 0 CHECK (is_core IN (0, 1)),
         writer_id TEXT NOT NULL REFERENCES agents(agent_id),
         status TEXT NOT NULL CHECK (status IN ('OPEN', 'AWAITING_USER', 'CLOSED')),
@@ -223,3 +224,11 @@ def immediate_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connecti
 def ensure_schema(conn: sqlite3.Connection) -> None:
     for stmt in SCHEMA_STATEMENTS:
         conn.execute(stmt)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    if "spec_path" not in columns:
+        try:
+            conn.execute("ALTER TABLE tasks ADD COLUMN spec_path TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "spec_path" not in columns:
+                raise

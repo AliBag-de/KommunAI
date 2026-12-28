@@ -199,6 +199,14 @@ def _is_single_line_non_empty(value: str) -> bool:
     return (CR not in value) and (LF not in value)
 
 
+def _is_valid_spec_path(value: str) -> bool:
+    if not _is_single_line_non_empty(value):
+        return False
+    if "\\" in value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        return False
+    return all(segment not in ("", ".", "..") for segment in value.split("/"))
+
+
 def _write_text_atomic_lf(target: Path, content: str) -> None:
     normalized = content.replace(CR + LF, LF).replace(CR, LF)
     if not normalized.endswith(LF):
@@ -632,7 +640,7 @@ class KommunEngine:
                         ensure_schema(conn)
                         now = self._now()
                         conn.execute(
-                            "INSERT OR IGNORE INTO project_config (key, value) VALUES ('schema_version', ?)",
+                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
                             (SCHEMA_VERSION,),
                         )
                         conn.execute(
@@ -1632,6 +1640,7 @@ class KommunEngine:
         self,
         task_id: str,
         title: str,
+        spec_path: str,
         writer_id: str,
         reviewers: list[str],
         optional_reviewers: list[str] | None = None,
@@ -1645,6 +1654,13 @@ class KommunEngine:
             return self._err(EXIT_USAGE, "new", f"Invalid task ID '{task_id}'.")
         if not _is_single_line_non_empty(title):
             return self._err(EXIT_USAGE, "new", "--title must be a non-empty single-line string.")
+        if not _is_valid_spec_path(spec_path):
+            return self._err(
+                EXIT_USAGE,
+                "new",
+                "--spec must be a non-empty single-line repository-relative path with '/' separators, "
+                "no leading '/', drive letter, '.', '..', or empty segment.",
+            )
         if not _is_valid_id(writer_id):
             return self._err(EXIT_USAGE, "new", f"Invalid writer agent ID '{writer_id}'.")
         if not reviewers:
@@ -1707,13 +1723,14 @@ class KommunEngine:
                     conn.execute(
                         """
                         INSERT INTO tasks (
-                            task_id, title, is_core, writer_id, status, current_round,
+                            task_id, title, spec_path, is_core, writer_id, status, current_round,
                             turn_role, turn_owner, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, 'OPEN', 1, 'WRITER', ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, 'OPEN', 1, 'WRITER', ?, ?, ?)
                         """,
                         (
                             task_id,
                             title.strip(),
+                            spec_path,
                             1 if is_core else 0,
                             writer_id,
                             writer_id,
@@ -1749,6 +1766,7 @@ class KommunEngine:
                 {
                     "task_id": task_id,
                     "title": title.strip(),
+                    "spec": spec_path,
                     "round": 1,
                     "writer": writer_id,
                     "reviewers": mand_list,
@@ -2042,7 +2060,7 @@ class KommunEngine:
             conn_ro = connect_ro(self._db_path)
             try:
                 t_exists = conn_ro.execute(
-                    "SELECT 1 FROM tasks WHERE task_id = ?",
+                    "SELECT spec_path FROM tasks WHERE task_id = ?",
                     (task_id,),
                 ).fetchone()
             finally:
@@ -2050,7 +2068,7 @@ class KommunEngine:
             if t_exists is None:
                 return self._err(EXIT_NOT_FOUND, "pass", f"Task '{task_id}' not found.")
 
-            self._reconcile_internal(task_id=task_id)
+            spec_path = str(t_exists["spec_path"] or "")
 
             resolved = self._resolve_git_commit_and_tree(self.project_root, commit_sha)
             if resolved is None:
@@ -2066,6 +2084,17 @@ class KommunEngine:
                     "pass",
                     f"Object '{commit_sha}' is not a direct commit SHA (resolved to '{resolved_commit}').",
                 )
+
+            if target == "review" and spec_path and not self._git_commit_has_nonempty_file(
+                self.project_root, commit_sha, spec_path
+            ):
+                return self._err(
+                    EXIT_NOT_FOUND,
+                    "pass",
+                    f"Task document '{spec_path}' is not a non-empty regular file in commit '{commit_sha}'.",
+                )
+
+            self._reconcile_internal(task_id=task_id)
 
             summary_clean = summary.strip()
             conn = connect_rw(self._db_path)
@@ -2351,7 +2380,7 @@ class KommunEngine:
             try:
                 with immediate_transaction(conn):
                     trow = conn.execute(
-                        "SELECT title, status, current_round, writer_id FROM tasks WHERE task_id = ?",
+                        "SELECT title, spec_path, status, current_round, writer_id FROM tasks WHERE task_id = ?",
                         (task_id,),
                     ).fetchone()
                     if trow is None:
@@ -2506,6 +2535,7 @@ class KommunEngine:
                                     "tree_sha": str(rrow["tree_sha"]),
                                     "writer_summary": str(rrow["writer_summary"] or ""),
                                     "task_title": str(trow["title"]),
+                                    "spec_path": str(trow["spec_path"] or ""),
                                     "configured_model": str(ag_info["configured_model"]),
                                     "expected_provider": str(ag_info["provider"]),
                                     "expected_locality": str(ag_info["locality"]),
@@ -2852,6 +2882,7 @@ class KommunEngine:
             commit_sha = ""
             tree_sha = ""
             task_title = ""
+            spec_path = ""
             writer_summary = ""
             configured_model = ""
             expected_provider = ""
@@ -2865,6 +2896,7 @@ class KommunEngine:
                 tree_sha = str(initial_claim["tree_sha"])
                 writer_summary = str(initial_claim["writer_summary"])
                 task_title = str(initial_claim["task_title"])
+                spec_path = str(initial_claim["spec_path"])
                 configured_model = str(initial_claim["configured_model"])
                 expected_provider = str(initial_claim["expected_provider"])
                 expected_locality = str(initial_claim["expected_locality"])
@@ -2984,13 +3016,14 @@ class KommunEngine:
                             (task_id, round_num),
                         ).fetchone()
                         trow = conn.execute(
-                            "SELECT title FROM tasks WHERE task_id = ?",
+                            "SELECT title, spec_path FROM tasks WHERE task_id = ?",
                             (task_id,),
                         ).fetchone()
                         commit_sha = str(rrow["commit_sha"])
                         tree_sha = str(rrow["tree_sha"])
                         writer_summary = str(rrow["writer_summary"] or "")
                         task_title = str(trow["title"])
+                        spec_path = str(trow["spec_path"] or "")
                         configured_model = str(ag_row["configured_model"])
                         expected_provider = str(ag_row["provider"])
                         expected_locality = str(ag_row["locality"])
@@ -3209,6 +3242,7 @@ class KommunEngine:
                     task_title=task_title,
                     round_num=round_num,
                     writer_summary=writer_summary,
+                    spec_path=spec_path,
                 )
                 req = ReviewRequest(
                     task_id=task_id,
@@ -3562,9 +3596,16 @@ class KommunEngine:
         task_title: str,
         round_num: int,
         writer_summary: str,
+        spec_path: str = "",
     ) -> str:
         lines = [
             f"Review task {task_id} ({task_title}), Round {round_num}.",
+        ]
+        if spec_path:
+            lines.append(
+                f"Read the task document '{spec_path}' first and check the commit against every requirement in it."
+            )
+        lines.extend([
             f"Writer summary: {writer_summary}",
             "Do NOT modify, create, or delete any files in this read-only worktree.",
             "Do NOT output an implementation plan heading (such as 'Plan', 'Implementation Plan', 'Proposed Plan', or 'Uygulama Planı').",
@@ -3582,7 +3623,7 @@ class KommunEngine:
             "'- [HIGH] file:line - description', '- [MEDIUM] file:line - description', or "
             "'- [LOW] file:line - description'. When VERDICT: NO_FINDINGS, do NOT output any "
             "tagged finding lines; write plain text such as 'None.' with zero tagged finding lines.)",
-        ]
+        ])
         return LF.join(lines)
 
     @staticmethod
@@ -5689,6 +5730,7 @@ class KommunEngine:
             task_snapshot = TaskViewSnapshot(
                 task_id=task_id,
                 title=str(trow["title"]),
+                spec_path=str(trow["spec_path"] or ""),
                 status=str(trow["status"]),
                 is_core=bool(int(trow["is_core"]) == 1),
                 writer_id=str(trow["writer_id"]),
@@ -5836,6 +5878,32 @@ class KommunEngine:
         if res_tree.returncode != 0:
             return None
         return resolved_commit, res_tree.stdout.strip()
+
+    def _git_commit_has_nonempty_file(self, repo_dir: Path, commit_sha: str, path: str) -> bool:
+        res = self._git_run(
+            repo_dir,
+            ["ls-tree", "--full-tree", "-z", "-l", commit_sha, "--", f":(literal){path}"],
+            check=False,
+            read_only=True,
+        )
+        if res.returncode != 0:
+            return False
+        entries = [entry for entry in res.stdout.split("\0") if entry]
+        if len(entries) != 1:
+            return False
+        meta, sep, entry_path = entries[0].partition("\t")
+        if not sep or entry_path != path:
+            return False
+        parts = meta.split()
+        if len(parts) < 4:
+            return False
+        mode, obj_type, _obj_id, size_text = parts[:4]
+        if mode not in ("100644", "100755") or obj_type != "blob":
+            return False
+        try:
+            return int(size_text) > 0
+        except ValueError:
+            return False
 
     def _create_detached_worktree(self, worktree_dir: Path, commit_sha: str, expected_tree_sha: str) -> None:
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)

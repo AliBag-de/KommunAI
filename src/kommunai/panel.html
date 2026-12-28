@@ -1597,7 +1597,7 @@
           empty.appendChild(el("p", "", t("empty_tasks")));
           empty.appendChild(el("p", "", t("empty_tasks_hint")));
           empty.appendChild(renderCommands([
-            'python -m kommunai new T01 --title "Task title" --writer claude --reviewers codex'
+            'python -m kommunai new T01 --title "Task title" --spec tasks/T01.md --writer claude --reviewers codex'
           ]));
           activeFrag.appendChild(empty);
         } else {
