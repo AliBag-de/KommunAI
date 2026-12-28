@@ -21,6 +21,8 @@ Beş model (Claude, Codex, Gemini, Antigravity, DeepSeek) ayrı öneri yazdı, s
 | Sözleşme ekleri (27.12.2026) | `run_check` dört alan döndürür; dış Job Object `enter_outer_job()` ile kurulur; başlatma hatası `CRASHED` sonucudur (sözleşme §7.2) |
 | `run_check` süre aşımı (27.12.2026) | `TimeoutError` fırlatır, `check` 9 koduyla çıkar (sözleşme §7.2) |
 | Kalıcı ihlal (28.12.2026) | Ajan kayıtta `BREACHED` kaldığı sürece `check` 6 koduyla biter (sözleşme §3.3) |
+| Başlatma anında denetim (28.12.2026) | İzin ve ayar, ajan başlamadan hemen önce yeniden denetlenir; değişmişse ajan başlatılmaz (sözleşme §3.8) |
+| Bildirimler (28.12.2026) | Görev, tur ve commit bilgisini taşır; kanal yoksa `SKIPPED` ile sonuçlanır (sözleşme §6.2) |
 | İlk sürümde yok | Web paneli, ortak hafıza, otomatik yayın |
 
 ## Ölçümler (Windows 11, birer deneme)
