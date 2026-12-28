@@ -165,7 +165,8 @@ class CodexDriver(CliDriver):
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
-        failed: list[list[Refusal]] = []
+        file_events = 0
+        failed: list[Refusal] = []
         refused: list[Refusal] = []
         for event in iter_events(result.stdout):
             if event.get("type") != "item.completed":
@@ -175,11 +176,12 @@ class CodexDriver(CliDriver):
             if kind == "agent_message" and item.get("phase") != "commentary":
                 text = str(item.get("text") or "")
             elif kind == "file_change":
+                file_events += 1
                 changes = [Refusal("file", str(c["path"])) for c in item["changes"]]
                 if item.get("status") == "declined":
                     refused += changes
                 elif item.get("status") == "failed":
-                    failed.append(changes)
+                    failed += changes
             elif kind == "command_execution":
                 output = str(item.get("aggregated_output") or "")
                 command = str(item.get("command") or "")
@@ -187,10 +189,10 @@ class CodexDriver(CliDriver):
                     item.get("status") == "failed" and _target_denied(command, output)
                 ):
                     refused.append(Refusal("shell", command))
-        # A failed change has no reason of its own, only stderr names refused
-        # approvals. Count them only if that explains every failed change.
-        if len(failed) <= result.stderr.count(_NO_FILE_APPROVAL):
-            refused += [refusal for changes in failed for refusal in changes]
+        # A failed change does not name its reason, only stderr reports a refused
+        # approval. That report is clear only if the run had a single file change.
+        if file_events == 1 and _NO_FILE_APPROVAL in result.stderr:
+            refused += failed
         return AgentAnswer(text=text, refusals=tuple(refused))
 
 

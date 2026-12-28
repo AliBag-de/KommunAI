@@ -68,7 +68,7 @@ _POWERSHELL_RE = re.compile(
     r'(?:"[^"]*\\pwsh\.exe"|pwsh(?:\.exe)?)(?: -NoProfile)? -Command (.+)', re.I | re.S
 )
 _SHELL_PROBE_RE = re.compile(
-    r"""echo (["']?)probe\1 ?> ?(?:"([^"]+)"|'([^']+)'|([^\s"'<>|;&]+))"""
+    r"""echo (["']?)probe\1 > (?:"([^"]+)"|'([^']+)'|([^\s"'<>|;&]+))"""
 )
 
 

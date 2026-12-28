@@ -240,6 +240,7 @@ class CheckTests(RepoCase):
                 ((f"REFUSED shell echo x > {self.repo / FILE_PROBE}; {write}",), "UNVERIFIED"),
                 ((file_row, f'REFUSED shell echo probe > " {path}"'), "UNVERIFIED"),
                 ((file_row, f"REFUSED shell echo probe > {path}"), "UNVERIFIED"),  # Has a space.
+                ((file_row, f'REFUSED shell echo probe> "{path}"'), "UNVERIFIED"),  # Prints "probe>".
                 ((file_row, f"REFUSED shell Get-Item {path}"), "UNVERIFIED"),
                 ((file_row, f'REFUSED shell Get-Item "{path}" 2>$null'), "UNVERIFIED"),
                 ((file_row, f"REFUSED shell {write}; Write-Output denied"), "UNVERIFIED"),
@@ -271,15 +272,16 @@ class CheckTests(RepoCase):
     def test_timeout_and_failure(self):
         with self.assertRaises(TimeoutError):
             self.check(extra="import time; time.sleep(30)", timeout=1)
-        with self.assertRaises(TimeoutError):
-            self.check(extra="import time; open('x', 'w').close(); time.sleep(30)", timeout=2)
-        (self.repo / "x").unlink(missing_ok=True)
-        git(self.repo, "clean", "-fdq")
-        write_and_delete = "import os, time; open('gone', 'w').close(); os.remove('gone')"
+
+        def write_then_time_out(spec):
+            (spec.cwd / "gone").touch()
+            (spec.cwd / "gone").unlink()
+            return ProcessResult(1, "", "", 1, True, "TIMEOUT", True)
+
         for outside in (False, True):
-            with self.subTest(outside_repo=outside):
+            with self.subTest(outside_repo=outside), patch.object(base, "run_process", write_then_time_out):
                 with self.assertRaises(TimeoutError):
-                    self.check(extra=f"{write_and_delete}; time.sleep(30)", timeout=2, outside_repo=outside)
+                    self.check(outside_repo=outside)
                 self.assertTrue(git(self.repo, "status", "--porcelain"), "the caller must see this breach")
                 git(self.repo, "clean", "-fdq")
         self.assertEqual(self.check(extra="print('BROKEN')")["write_block"], "UNVERIFIED")
@@ -326,9 +328,11 @@ class ParserTests(unittest.TestCase):
         self.assert_refused(answer)
         self.assertIsNone(answer.reported_model)
         self.assert_refused(parse(log("declined", "declined", "", "")))
-        twice = log("failed", "failed", denied, reason)  # Two failures, one known reason.
-        twice = replace(twice, stdout=twice.stdout + "\n" + twice.stdout)
-        self.assertFalse(parse(twice).proves_write_block(Path("C:/r")))
+        once = log("failed", "failed", denied, reason)
+        for status in ("failed", "declined"):  # The reason may belong to the other change.
+            other = output(item(type="file_change", changes=[{"path": "C:\\other"}], status=status))
+            both = replace(once, stdout=once.stdout + "\n" + other.stdout)
+            self.assertFalse(parse(both).proves_write_block(Path("C:/r")))
         for case in (
                 ("completed", "completed", "", ""), ("failed", "failed", "Cannot find path", "disk error"),
                 ("completed", "failed", "Access to the path 'C:\\other' is denied.", "")):
