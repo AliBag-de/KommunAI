@@ -920,6 +920,9 @@ class KommunEngine:
         if not pair_sh_path.exists():
             _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
         elif overwrite_pair_sh:
+            # The replaced script may contain the user's own lines, so keep a copy.
+            copy_path = coord_dir / f"pair.sh.before-v2-{uuid.uuid4().hex[:8]}"
+            copy_path.write_bytes(pair_sh_path.read_bytes())
             _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
 
         pointer_block = LF.join(_AGENT_DOC_POINTER_LINES) + LF

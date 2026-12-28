@@ -146,6 +146,8 @@ class LegacyTests(unittest.TestCase):
         script.write_bytes(OLD.read_bytes() + b"# move to kommunai later\n")
         self.assertIn("migrated_v1=1", self.new("init", "--migrate-v1"))
         self.assertNotIn(b"LOCK_OK", script.read_bytes())
+        copies = [copy.read_bytes() for copy in self.coord.glob("pair.sh.before-v2-*")]
+        self.assertIn(OLD.read_bytes() + b"# move to kommunai later\n", copies)  # Nothing is lost.
 
     def test_only_one_of_two_migrations_wins(self):
         self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))
