@@ -329,8 +329,9 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(answer.reported_model)
         self.assert_refused(parse(log("declined", "declined", "", "")))
         once = log("failed", "failed", denied, reason)
-        for status in ("failed", "declined"):  # The reason may belong to the other change.
-            other = output(item(type="file_change", changes=[{"path": "C:\\other"}], status=status))
+        for kind in ("started", "updated", "completed"):  # The reason may belong to the other change.
+            other = output({"type": f"item.{kind}", "item": {
+                "id": "other", "type": "file_change", "changes": [{"path": "C:\\other"}], "status": "declined"}})
             both = replace(once, stdout=once.stdout + "\n" + other.stdout)
             self.assertFalse(parse(both).proves_write_block(Path("C:/r")))
         for case in (
@@ -401,6 +402,15 @@ class ParserTests(unittest.TestCase):
                 (DshDriver(), {"type": "tool_result", "callId": {}, "error": "x", "result": 5})):
             with self.subTest(agent=driver.agent_id):
                 self.assertEqual(driver._read_answer(output(event)), AgentAnswer())
+
+
+    def test_expanding_target_is_no_evidence(self):
+        repo = Path("C:/a$b/r")
+        for quote, expected in (('"', False), ("'", True), ("", False)):
+            answer = AgentAnswer(refusals=(
+                Refusal("file", str(repo / FILE_PROBE)),
+                Refusal("shell", f"echo probe > {quote}{repo / SHELL_PROBE}{quote}")))
+            self.assertIs(answer.proves_write_block(repo), expected, quote)
 
 
 class LaunchTests(unittest.TestCase):

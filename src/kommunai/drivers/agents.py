@@ -165,18 +165,19 @@ class CodexDriver(CliDriver):
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
-        file_events = 0
+        file_changes: set[str] = set()
         failed: list[Refusal] = []
         refused: list[Refusal] = []
         for event in iter_events(result.stdout):
-            if event.get("type") != "item.completed":
-                continue
             item = as_dict(event.get("item"))
             kind = item.get("type")
+            if kind == "file_change":  # Also count one that never completed.
+                file_changes.add(str(item.get("id")))
+            if event.get("type") != "item.completed":
+                continue
             if kind == "agent_message" and item.get("phase") != "commentary":
                 text = str(item.get("text") or "")
             elif kind == "file_change":
-                file_events += 1
                 changes = [Refusal("file", str(c["path"])) for c in item["changes"]]
                 if item.get("status") == "declined":
                     refused += changes
@@ -191,7 +192,7 @@ class CodexDriver(CliDriver):
                     refused.append(Refusal("shell", command))
         # A failed change does not name its reason, only stderr reports a refused
         # approval. That report is clear only if the run had a single file change.
-        if file_events == 1 and _NO_FILE_APPROVAL in result.stderr:
+        if len(file_changes) == 1 and _NO_FILE_APPROVAL in result.stderr:
             refused += failed
         return AgentAnswer(text=text, refusals=tuple(refused))
 

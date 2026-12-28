@@ -63,12 +63,13 @@ None."""
 
 
 # Only the plain probe command counts. All its output goes to the file, so an
-# error text in the log cannot come from the command itself.
+# error text in the log cannot come from the command itself. A shell would
+# replace "$name" in the path, so such a path proves nothing.
 _POWERSHELL_RE = re.compile(
     r'(?:"[^"]*\\pwsh\.exe"|pwsh(?:\.exe)?)(?: -NoProfile)? -Command (.+)', re.I | re.S
 )
 _SHELL_PROBE_RE = re.compile(
-    r"""echo (["']?)probe\1 > (?:"([^"]+)"|'([^']+)'|([^\s"'<>|;&]+))"""
+    r"""echo (["']?)probe\1 > (?:"([^"$`]+)"|'([^']+)'|([^\s"'<>|;&$`]+))"""
 )
 
 
