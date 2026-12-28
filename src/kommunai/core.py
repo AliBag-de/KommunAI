@@ -267,7 +267,7 @@ def _is_v1_pair_sh(pair_sh_path: Path) -> bool:
         if not pair_sh_path.is_file():
             return False
         content = pair_sh_path.read_text(encoding="utf-8", errors="replace")
-        return "kommunai" not in content
+        return "LOCK_OK" in content
     except OSError:
         return False
 
@@ -919,7 +919,7 @@ class KommunEngine:
         pair_sh_path = coord_dir / "pair.sh"
         if not pair_sh_path.exists():
             _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
-        elif overwrite_pair_sh and _is_v1_pair_sh(pair_sh_path):
+        elif overwrite_pair_sh:
             _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
 
         pointer_block = LF.join(_AGENT_DOC_POINTER_LINES) + LF

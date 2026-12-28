@@ -123,6 +123,7 @@ class LegacyTests(unittest.TestCase):
         self.new("unlock", "claude", "OLD-1")
         with self.assertRaises(KeyboardInterrupt):
             self.migrate_in_process("connect_rw", mock.Mock(side_effect=KeyboardInterrupt))
+        (self.coord / "v2-backup-99990101T000000Z").mkdir()  # That run was stopped too.
         self.assertIn("ROLLED_BACK", self.roll_back())  # ... more than once, or go on.
         self.new("init", "--migrate-v1")
         self.assertIn("lock=free", self.new("status"))
@@ -138,10 +139,13 @@ class LegacyTests(unittest.TestCase):
         script.write_bytes(OLD.read_bytes())  # As if stopped between the database and this file.
         self.assertIn("migrated_v1=1", self.new("init", "--migrate-v1"))
         self.assertIn(b"kommunai", script.read_bytes())
-        changed = script.read_bytes() + b"# my own line\n"
+        changed = b'#!/bin/sh\nexec "$TOOLS/pair.sh" "$@"\n'
         script.write_bytes(changed)
         self.assertIn("migrated_v1=0", self.new("init", "--migrate-v1"))
         self.assertEqual(script.read_bytes(), changed)
+        script.write_bytes(OLD.read_bytes() + b"# move to kommunai later\n")
+        self.assertIn("migrated_v1=1", self.new("init", "--migrate-v1"))
+        self.assertNotIn(b"LOCK_OK", script.read_bytes())
 
     def test_only_one_of_two_migrations_wins(self):
         self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))

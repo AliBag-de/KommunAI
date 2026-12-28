@@ -24,8 +24,9 @@ def roll_back(project: Path) -> Path:
     if not database.is_file():
         backups = sorted(coordination.glob("v2-backup-*"))
         if is_marked(coordination):
-            if backups and not (backups[-1] / ".lock").exists():
-                return finish(coordination, backups[-1])  # An earlier run was interrupted.
+            for backup in backups:
+                if (backup / "state.db").exists() and not (backup / ".lock").exists():
+                    return finish(coordination, backup)  # An earlier run was interrupted.
             backup = new_backup(coordination)  # The move to v2 stopped before its database existed.
             (coordination / ".lock").rename(backup / ".lock")
             return backup
