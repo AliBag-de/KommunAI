@@ -54,6 +54,7 @@
     1. Aktif `coordination/.lock` varsa geçiş reddedilir (`EXIT_CONFLICT` = 5).
     2. `coordination/tasks/*.md` içindeki mevcut v1 görevleri taranır; **`Status: Closed` olmayan (açık) tek bir v1 görevi dahi varsa geçiş reddedilir (`EXIT_CONFLICT` = 5)** ve açık v1 görev kimlikleri `stderr`'e listelenir (kullanıcı önce v1'de açık görevleri kapatır).
     3. Tüm v1 görevleri `Closed` ise `coordination/pair.sh` betiği v2 `python -m kommunai` yönlendiricisiyle değiştirilir; kapanmış v1 `.md` dosyaları yerinde salt-okunur korunur ve aynı `TASK-ID` ile v2'de yeni görev açılması `EXIT_CONFLICT` (5) ile engellenir.
+    4. **Eski kilit kapalı kalır:** Geçiş, `coordination/.lock/` klasörünü ve içinde tek satırlık `kommunai-v2` yazan `owner` dosyasını bırakır. Eski `pair.sh` geri gelse bile (ör. eski bir commit'ten) kilit veremez. Klasör, veritabanı oluşmadan önce atomik olarak alınır; o anda v1 kilidi varsa geçiş 1. maddeye göre reddedilir. Geçiş tamamlanamazsa yalnız kendi oluşturduğu klasörü kaldırır. `.lock/` `.gitignore`'a eklenir. Yarıda kesilmiş bir geçişten kalan, sahibi `kommunai-v2` olan klasör yeni geçişi engellemez. İşareti yalnız geri dönüş adımı (`legacy/rollback.py`) kaldırır.
 
 ---
 

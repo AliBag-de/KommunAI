@@ -27,6 +27,7 @@ Beş model (Claude, Codex, Gemini, Antigravity, DeepSeek) ayrı öneri yazdı, s
 | `check` kapsamı (28.12.2026) | Kısıtlamanın çalıştığını ölçer, izlerini bilerek gizleyen ajana karşı güvence vermez (sözleşme §3.3) |
 | Gemini ailesi (28.12.2026) | `gemini` ile başlayan her model adı `google` ailesidir, Antigravity'nin yazdığı adlar dahil (sözleşme §3.2) |
 | Nadir durumlar (28.12.2026) | I02 ve I03'ün 6. turunda bulunan durumlar bilinen sınır olarak kabul edildi, birleştirme onaylandı ([liste](known-limits.md)) |
+| Eski kilit (28.12.2026) | Yeni düzene geçen projede eski kilit kalıcı olarak dolu bırakılır, iki düzen aynı anda kilit veremez (sözleşme §1) |
 | İlk sürümde yok | Web paneli, ortak hafıza, otomatik yayın |
 
 ## Ölçümler (Windows 11, 28.12.2026)
