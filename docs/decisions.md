@@ -23,6 +23,7 @@ Beş model (Claude, Codex, Gemini, Antigravity, DeepSeek) ayrı öneri yazdı, s
 | Kalıcı ihlal (28.12.2026) | Ajan kayıtta `BREACHED` kaldığı sürece `check` 6 koduyla biter (sözleşme §3.3) |
 | Başlatma anında denetim (28.12.2026) | İzin ve ayar, ajan başlamadan hemen önce yeniden denetlenir; değişmişse ajan başlatılmaz (sözleşme §3.8) |
 | Bildirimler (28.12.2026) | Görev, tur ve commit bilgisini taşır; kanal yoksa `SKIPPED` ile sonuçlanır (sözleşme §6.2) |
+| Yerellik (28.12.2026) | Model beklenen yerellikte değilse sürücü ajanı başlatmaz, içerik gönderilmez (sözleşme §3.8, §7.1) |
 | İlk sürümde yok | Web paneli, ortak hafıza, otomatik yayın |
 
 ## Ölçümler (Windows 11, birer deneme)

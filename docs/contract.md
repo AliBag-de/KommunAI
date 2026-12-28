@@ -202,6 +202,7 @@ Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
   - **Zorunlu veya `--agent` ile Seçilen Ajan:** Bu koşullardan herhangi birini sağlamayan ajan zorunlu inceleyense (`is_mandatory == 1`) **veya** doğrudan `--agent <agent_id>` ile seçilmişse `review` komutu **hiçbir ajanı başlatmadan** `EXIT_PERMISSION_DENIED` (`6`) döndürür.
   - **İsteğe Bağlı Ajan (`is_mandatory == 0` ve `--agent` ile tekil seçilmemiş):** Bu koşulları sağlamayan `PENDING` isteğe bağlı atama tüm komutu durdurmaz; aynı işlem içinde `state = 'SKIPPED'`, `finished_at = now`, `last_error = 'PERMISSION_OR_CONFIG_DENIED'` yapılır ve diğer ajanlar normal biçimde çalışır.
   - **Başlatma Anında Yeniden Denetim (Kullanıcı Onayı, 28.12.2026):** Aynı koşullar ve sahiplenme anındaki `config_generation`, `on_start` işleminde PID kaydından hemen önce yeniden denetlenir. Önce tur kapanışına bakılır (Bölüm 6.2: kapanmışsa `SKIPPED`). Tur açıksa ve izin veya ayar değişmişse askıdaki süreç hiç çalıştırılmadan kapatılır ve rapor kaydı oluşmaz. Zorunlu veya `--agent` ile seçilen ajanın ataması, geçici worktree silindikten sonra `PENDING` durumuna döner, `attempt_count` geri alınır, sahiplik alanları `NULL` yapılır ve komut `EXIT_PERMISSION_DENIED` (`6`) döndürür. Diğer isteğe bağlı ajan `SKIPPED` olur.
+  - **Yerellik Uyuşmazlığında Başlatmama (Kullanıcı Onayı, 28.12.2026):** Çekirdek, sahiplenme anındaki `agents.locality` değerini `ReviewRequest.expected_locality` ile sürücüye iletir. Sürücü, ajan sürecini başlatmadan önce modelin gerçek yerelliğini belirler. Değerler farklıysa süreç başlatılmaz, istem ve proje içeriği gönderilmez. Deneme `CRASHED` sonucuyla (`exit_code = -1`) döner ve hatalı deneme sayılır.
 - **Açık Tur Koşullu Atomik Atama Sahiplenme:**
   - İki `kommunai review` komutu aynı anda çalıştırılsa bile aynı ajanı iki kez başlatamaz ve kapalı bir tur için yeni ajan başlatılamaz. Her yürütücü bir ajanı başlatmadan önce `BEGIN IMMEDIATE` içinde hem görevin `OPEN` hem de turun `REVIEWING` olmasını şart koşan şu sorguyu çalıştırır:
     ```sql
@@ -711,6 +712,7 @@ class ReviewRequest:
     tree_sha: str
     worktree_dir: Path
     prompt_text: str
+    expected_locality: str       # "cloud" | "local", from the claimed agent settings
     timeout_sec: float = 900.0
     cancel_event: threading.Event | None = None
     on_process_start: Callable[[ProcessStartInfo], None] | None = None
