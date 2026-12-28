@@ -59,23 +59,16 @@ _MAX_DISCARD_BODY_BYTES = 65536
 
 _REVIEWING_DONE_STATES = frozenset({"ACCEPTED", "FAILED", "SKIPPED"})
 
-_WIN_PROFILE_PREFIX = r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]+Users[\\/]+"
-_WIN_USER_SEGMENT_WITH_SPACE = (
-    r"[^\s\\/:*?\"<>|'`,;()\[\]{}]"
-    r"(?:[^\\/:*?\"<>|\r\n\t'`,;()\[\]{}]*"
-    r"[^\s\\/:*?\"<>|'`,;()\[\]{}])?"
+_WIN_PROFILE_PREFIX = r"[A-Za-z]:[\\/]+Users[\\/]+"
+_WIN_QUOTED_USER_RE = re.compile(
+    rf"(?<!\w)(?P<q>[\"'`]){_WIN_PROFILE_PREFIX}"
+    r"[^\s\\/:*?\"<>|\r\n\t'`]+(?: +[^\s\\/:*?\"<>|\r\n\t'`]+)*"
+    r"(?=[\\/][^\r\n]*?(?P=q)|(?P=q))",
+    re.IGNORECASE,
 )
-_WIN_USER_SEGMENT_SINGLE = (
-    r"[^\s\\/:*?\"<>|'`,;()\[\]{}]*"
-    r"[^\s\\/:*?\"<>|'`,;()\[\]{}.]"
-)
-_WINDOWS_USER_PROFILE_RE = re.compile(
-    rf"(?:{_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=[\\/])"
-    rf"|(?<=\"){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=\")"
-    rf"|(?<='){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=')"
-    rf"|(?<=`){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=`)"
-    rf"|(?<=\(){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=\))"
-    rf"|{_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_SINGLE})",
+_WIN_BARE_USER_RE = re.compile(
+    rf"(?<![A-Za-z0-9_]){_WIN_PROFILE_PREFIX}"
+    r"[^\s\\/:*?\"<>|'`,;()\[\]{}]*[^\s\\/:*?\"<>|'`,;()\[\]{}.]",
     re.IGNORECASE,
 )
 
@@ -84,10 +77,29 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _mask_current_home(text: str) -> str:
+    try:
+        home_str = str(Path.home()).rstrip("\\/")
+    except RuntimeError:
+        return text
+    parts = re.split(r"[\\/]+", home_str)
+    if len(home_str) <= 3 or len(parts) < 2 or not parts[-1]:
+        return text
+    home_pattern = r"[\\/]+".join(re.escape(part) for part in parts)
+    return re.sub(
+        rf"(?<!\w){home_pattern}(?![\w-]|\.\w)",
+        "<home>",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
 def _mask_user_paths(value: str | None) -> str | None:
     if value is None:
         return None
-    return _WINDOWS_USER_PROFILE_RE.sub("<home>", value)
+    masked = _mask_current_home(value)
+    masked = _WIN_QUOTED_USER_RE.sub(r"\g<q><home>", masked)
+    return _WIN_BARE_USER_RE.sub("<home>", masked)
 
 
 def _sanitize_code(value: str | None) -> str | None:
@@ -347,6 +359,13 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 "ORDER BY task_id ASC, round_num ASC, is_mandatory DESC, agent_id ASC"
             ).fetchall()
 
+            review_start_rows = conn.execute(
+                "SELECT task_id, round_num, MIN(created_at) AS started_at "
+                "FROM notifications "
+                "WHERE event_type = 'REVIEW_REQUESTED' "
+                "GROUP BY task_id, round_num"
+            ).fetchall()
+
             # Blind review enforcement (Rule 12): never query submissions for REVIEWING rounds.
             submission_rows = conn.execute(
                 "SELECT s.submission_id, s.task_id, s.round_num, s.agent_id, "
@@ -430,6 +449,12 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
     for row in round_rows:
         rounds_by_task.setdefault(str(row["task_id"]), []).append(row)
 
+    review_started_by_round: dict[tuple[str, int], str] = {
+        (str(row["task_id"]), int(row["round_num"])): str(row["started_at"])
+        for row in review_start_rows
+        if row["started_at"]
+    }
+
     tasks_list: list[dict[str, Any]] = []
     pending_decisions: list[dict[str, Any]] = []
 
@@ -450,6 +475,11 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
             rstate = str(rrow["state"])
             is_closed_round = rstate in reports._CLOSED_ROUND_STATES
             reports_hidden = rstate == "REVIEWING"
+            round_review_started_at = (
+                review_started_by_round.get((tid, rnum)) or str(rrow["opened_at"])
+                if reports_hidden
+                else None
+            )
 
             asg_rows = assignments_by_round.get((tid, rnum), [])
             asg_items: list[dict[str, Any]] = []
@@ -468,8 +498,14 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                         "attempt_count": (
                             None if reports_hidden else int(arow["attempt_count"])
                         ),
-                        "started_at": arow["started_at"],
-                        "finished_at": arow["finished_at"],
+                        "started_at": (
+                            round_review_started_at
+                            if reports_hidden
+                            else arow["started_at"]
+                        ),
+                        "finished_at": (
+                            None if reports_hidden else arow["finished_at"]
+                        ),
                         "last_error": (
                             _sanitize_code(arow["last_error"])
                             if is_closed_round

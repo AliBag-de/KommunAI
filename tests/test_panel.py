@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from kommunai import panel
 from kommunai.core import KommunEngine
@@ -631,6 +632,23 @@ class PanelTest(Repo):
         self.assertNotIn(str(self.db), text)
 
     def test_running_reviewer_exposes_started_at(self):
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "UPDATE rounds SET opened_at = '2026-12-28T09:00:00Z' "
+                "WHERE task_id = 'T-REVIEWING' AND round_num = 1"
+            )
+            conn.execute(
+                "UPDATE notifications SET created_at = '2026-12-28T09:50:00Z' "
+                "WHERE task_id = 'T-REVIEWING' AND round_num = 1 "
+                "AND event_type = 'REVIEW_REQUESTED'"
+            )
+            conn.execute(
+                "UPDATE review_assignments "
+                "SET started_at = '2026-12-28T09:55:00Z', "
+                "finished_at = '2026-12-28T09:58:00Z' "
+                "WHERE task_id = 'T-REVIEWING' AND round_num = 1 AND agent_id = 'claude'"
+            )
+
         status, _, raw = self._request("GET", "/api/state")
         self.assertEqual(status, 200)
         data = json.loads(raw.decode("utf-8"))
@@ -640,12 +658,53 @@ class PanelTest(Repo):
         current_by_agent = {r["agent_id"]: r for r in reviewing["current_reviewers"]}
         self.assertEqual(current_by_agent["codex"]["state"], "RUNNING")
         self.assertEqual(
-            current_by_agent["codex"]["started_at"], "2026-12-28T10:00:00Z"
+            current_by_agent["codex"]["started_at"], "2026-12-28T09:50:00Z"
+        )
+        self.assertEqual(
+            current_by_agent["claude"]["started_at"], "2026-12-28T09:50:00Z"
         )
         asg_by_agent = {
             a["agent_id"]: a for a in reviewing["rounds"][0]["assignments"]
         }
-        self.assertEqual(asg_by_agent["codex"]["started_at"], "2026-12-28T10:00:00Z")
+        self.assertEqual(asg_by_agent["codex"]["started_at"], "2026-12-28T09:50:00Z")
+        self.assertEqual(asg_by_agent["claude"]["started_at"], "2026-12-28T09:50:00Z")
+        self.assertIsNone(asg_by_agent["codex"]["finished_at"])
+        self.assertIsNone(asg_by_agent["claude"]["finished_at"])
+
+        # Retry updates review_assignments.started_at, but API must keep round start time.
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "UPDATE review_assignments "
+                "SET attempt_count = 2, started_at = '2026-12-28T10:12:00Z' "
+                "WHERE task_id = 'T-REVIEWING' AND round_num = 1 AND agent_id = 'codex'"
+            )
+
+        status2, _, raw2 = self._request("GET", "/api/state")
+        self.assertEqual(status2, 200)
+        data2 = json.loads(raw2.decode("utf-8"))
+        reviewing2 = next(t for t in data2["tasks"] if t["task_id"] == "T-REVIEWING")
+        current2 = {r["agent_id"]: r for r in reviewing2["current_reviewers"]}
+        asg2 = {a["agent_id"]: a for a in reviewing2["rounds"][0]["assignments"]}
+        self.assertEqual(current2["codex"]["started_at"], "2026-12-28T09:50:00Z")
+        self.assertEqual(current2["claude"]["started_at"], "2026-12-28T09:50:00Z")
+        self.assertEqual(asg2["codex"]["started_at"], "2026-12-28T09:50:00Z")
+        self.assertEqual(asg2["claude"]["started_at"], "2026-12-28T09:50:00Z")
+
+        # Without a REVIEW_REQUESTED notification row, fall back to rounds.opened_at.
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "DELETE FROM notifications "
+                "WHERE task_id = 'T-REVIEWING' AND round_num = 1 "
+                "AND event_type = 'REVIEW_REQUESTED'"
+            )
+
+        status3, _, raw3 = self._request("GET", "/api/state")
+        self.assertEqual(status3, 200)
+        data3 = json.loads(raw3.decode("utf-8"))
+        reviewing3 = next(t for t in data3["tasks"] if t["task_id"] == "T-REVIEWING")
+        asg3 = {a["agent_id"]: a for a in reviewing3["rounds"][0]["assignments"]}
+        self.assertEqual(asg3["codex"]["started_at"], "2026-12-28T09:00:00Z")
+        self.assertEqual(asg3["claude"]["started_at"], "2026-12-28T09:00:00Z")
 
     def test_html_has_no_innerhtml(self):
         template_text = panel.HTML_TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -737,6 +796,7 @@ class PanelTest(Repo):
         self.assertEqual(single_desc, "Single location still splits.")
 
     def test_windows_user_profile_paths_masked_in_api(self):
+        fake_home = Path("C:\\Users\\Some User")
         md_with_paths = (
             "---\n"
             "task_id: T-CLOSED-ROUND\n"
@@ -744,17 +804,23 @@ class PanelTest(Repo):
             "agent: claude\n"
             "---\n\n"
             "## Summary\n"
-            "Checked C:\\Users\\Some User\\repo\\a.py and c:/users/Jane Doe/repo/b.py.\n\n"
+            "Checked C:\\Users\\Some User\\repo\\a.py and c:/users/some user/repo/b.py.\n"
+            "Root C:\\Users\\Some User failed in src/main.py.\n\n"
             "## Findings\n"
-            "Note in \"D:\\USERS\\John Smith\" and C:\\Users\\singleuser.\n\n"
-            "- [HIGH] C:\\Users\\Some User\\repo\\a.py:10 - Failed reading C:/Users/Jane Doe/cfg.ini.\n"
+            "Note in \"D:\\USERS\\John Smith\", `C:\\Users\\Jane Doe\\repo\\b.py`, "
+            "C:\\Users\\singleuser., and C:\\Users\\Some User\n\n"
+            "- [HIGH] C:\\Users\\Some User\\repo\\a.py:10 - Failed reading 'C:/Users/Jane Doe/cfg.ini' "
+            "after C:\\Users\\otheruser failed in src/main.py.\n"
             "  Extra trace in C:\\Users\\Some User/mixed/trace.log.\n"
         )
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
                 "UPDATE rounds SET writer_summary = ? "
                 "WHERE task_id = 'T-CLOSED-ROUND' AND round_num = 1",
-                ("Built in C:\\Users\\Some User\\worktree and c:/users/Jane Doe/out",),
+                (
+                    "Built in C:\\Users\\Some User\\worktree; "
+                    "profile root C:\\Users\\Some User",
+                ),
             )
             conn.execute(
                 "UPDATE review_submissions SET report_markdown = ? "
@@ -763,10 +829,18 @@ class PanelTest(Repo):
                 (md_with_paths,),
             )
 
-        status, _, raw = self._request("GET", "/api/state")
+        with mock.patch.object(panel.Path, "home", return_value=fake_home):
+            status, _, raw = self._request("GET", "/api/state")
         self.assertEqual(status, 200)
         text = raw.decode("utf-8")
-        for leaked in ("Some User", "Jane Doe", "John Smith", "singleuser"):
+        for leaked in (
+            "Some User",
+            "some user",
+            "Jane Doe",
+            "John Smith",
+            "singleuser",
+            "otheruser",
+        ):
             self.assertNotIn(leaked, text)
 
         data = json.loads(text)
@@ -775,22 +849,26 @@ class PanelTest(Repo):
         )
         self.assertEqual(
             closed_round["writer_summary"],
-            "Built in <home>\\worktree and <home>/out",
+            "Built in <home>\\worktree; profile root <home>",
         )
         claude_rep = next(
             r for r in closed_round["reports"] if r["agent_id"] == "claude"
         )
         self.assertEqual(
             claude_rep["summary"],
-            "Checked <home>\\repo\\a.py and <home>/repo/b.py.",
+            "Checked <home>\\repo\\a.py and <home>/repo/b.py.\n"
+            "Root <home> failed in src/main.py.",
         )
         self.assertEqual(
             claude_rep["findings_notes"],
-            'Note in "<home>" and <home>.',
+            'Note in "<home>", `<home>\\repo\\b.py`, <home>., and <home>',
         )
         self.assertEqual(claude_rep["findings"][0]["location"], "<home>\\repo\\a.py:10")
-        self.assertIn("<home>/cfg.ini", claude_rep["findings"][0]["description"])
-        self.assertIn("<home>/mixed/trace.log", claude_rep["findings"][0]["description"])
+        self.assertEqual(
+            claude_rep["findings"][0]["description"],
+            "Failed reading '<home>/cfg.ini' after <home> failed in src/main.py.\n"
+            "Extra trace in <home>/mixed/trace.log.",
+        )
 
     def test_reviewing_round_hides_attempt_count_and_terminal_outcomes(self):
         with closing(sqlite3.connect(self.db)) as conn, conn:
