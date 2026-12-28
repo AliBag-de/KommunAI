@@ -145,12 +145,13 @@ Ajan sürücülerinin erişilebilirliğini, rapor biçimini ve salt-okunur yazma
 
 ### 3.4 `new`
 Yeni bir görev oluşturur ve **1. turu (`round_num = 1`, `state = 'WRITING'`) aynı işlem içinde açar**.
-- **Kullanım:** `kommunai new <TASK-ID> --title "<title>" --writer <agent_id> --reviewers <r1[,r2,...]> [--optional-reviewers <o1[,o2,...]>] [--core]`
+- **Kullanım:** `kommunai new <TASK-ID> --title "<title>" --spec <path> --writer <agent_id> --reviewers <r1[,r2,...]> [--optional-reviewers <o1[,o2,...]>] [--core]`
 - **Doğrulamalar (`BEGIN IMMEDIATE` içinde):**
   - SQLite `tasks` tablosunda `<TASK-ID>` varsa **veya** diskte `coordination/tasks/<TASK-ID>.md` adında mevcut bir dosya (ör. kapanmış eski v1 görevi) varsa `EXIT_CONFLICT` (5) döndürür; dosyanın üzerine asla yazmaz.
   - `writer`, `reviewers` ve `optional-reviewers` izinli (`allowed = 1`) olmalı ve `require_local = '1'` ise `locality == 'local'` olmalıdır (`EXIT_PERMISSION_DENIED` = 6).
   - `writer` inceleyen listelerinde yer alamaz (Kural 9 -> `EXIT_PERMISSION_DENIED` = 6).
   - `--core` verilmişse **`writer`'ın `effective_family` değeri de `'other'` olamaz** ve zorunlu inceleyenlerden en az birinin `effective_family` değeri `'other'` olmamalı ve `writer`'ın `effective_family` değerinden farklı olmalıdır (Kural 10, 11 -> `EXIT_PERMISSION_DENIED` = 6).
+- **Görev Belgesi (Kullanıcı Onayı, 28.12.2026):** `--spec` zorunludur: görevin ne istediğini anlatan dosyanın depo köküne göre yolu (`/` ayraçlı, göreli, tek satır, `..` ve baştaki `/` veya sürücü harfi olmadan; aykırıysa `EXIT_USAGE` = 2). Dosyanın o an var olması gerekmez. `pass --to-review` sırasında belge verilen commit'te normal, boş olmayan bir dosya değilse `EXIT_NOT_FOUND` (4) döner ve hiçbir şey yazılmaz. İnceleme isteği her ajana önce bu belgeyi okumasını ve commit'i ona göre denetlemesini söyler.
 - **Atomik Oluşturma:**
   1. `tasks` satırı: `status = 'OPEN'`, `current_round = 1`, `turn_role = 'WRITER'`, `turn_owner = <writer_id>`.
   2. `task_reviewers` satırları eklenir.
@@ -338,7 +339,7 @@ CREATE TABLE IF NOT EXISTS project_config (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
--- Standart anahtarlar: 'schema_version' ('4'), 'require_local' ('0'|'1'), 'created_at'
+-- Standart anahtarlar: 'schema_version' ('5'; `init` şema 4 veritabanına `spec_path` sütununu ekler), 'require_local' ('0'|'1'), 'created_at'
 
 CREATE TABLE IF NOT EXISTS agents (
     agent_id TEXT PRIMARY KEY,
@@ -363,6 +364,7 @@ CREATE TABLE IF NOT EXISTS agents (
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
+    spec_path TEXT NOT NULL DEFAULT '', -- boş yalnız şema 4'te açılmış görevlerde
     is_core INTEGER NOT NULL DEFAULT 0 CHECK (is_core IN (0, 1)),
     writer_id TEXT NOT NULL REFERENCES agents(agent_id),
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'AWAITING_USER', 'CLOSED')),
