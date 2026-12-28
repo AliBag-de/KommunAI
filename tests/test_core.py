@@ -664,7 +664,10 @@ class Contract(Repo):
         self.assertEqual(len(self.drivers["claude"].checks), 0)
 
     def test_check_all_fresh_read_and_skipped_unallowed(self):
-        self.sql("UPDATE agents SET allowed=0 WHERE agent_id='gemini'")
+        def revoke(_repo):
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='gemini'")
+
+        self.drivers["agy"].check_hook = revoke
         res = self.e.check_agents(check_all=True)
         self.check(res, 6)
         self.assertIn("CHECK gemini SKIPPED reason=agent is not allowed", res.stdout_line)
@@ -754,3 +757,115 @@ class Contract(Repo):
         self.assertEqual(details["agent_id"], "codex")
         self.assertEqual(details["old_session_id"], "old-session")
         self.assertEqual(details["new_session_id"], "new-session")
+
+    def test_breach_on_write_with_retryable_error(self):
+        self.start(["claude"])
+        driver = self.drivers["claude"]
+        driver.responses = ("empty", "ok")
+        driver.hook = lambda req: (req.worktree_dir / "stray.txt").touch()
+        self.check(self.review("claude"), 8)
+        self.assertEqual(self.policy()[0], "BREACHED")
+        self.assertEqual(len(driver.calls), 1)
+        self.assertEqual(self.one("SELECT state, attempt_count FROM review_assignments "
+                                  "WHERE agent_id='claude'"), ("FAILED", 1))
+        self.assertEqual(self.one("SELECT rejection_reason FROM review_submissions "
+                                  "WHERE agent_id='claude'"), ("EMPTY_OUTPUT",))
+
+    def test_git_measurement_error_is_not_breach(self):
+        self.start(["claude"])
+        original = KommunEngine._git_status_porcelain_ignored
+        measurements = []
+
+        def flaky(engine_self, repo_dir):
+            measurements.append(repo_dir)
+            if len(measurements) == 1:
+                raise RuntimeError("probe failed")
+            return original(engine_self, repo_dir)
+
+        with patch.object(KommunEngine, "_git_status_porcelain_ignored", new=flaky):
+            # Tek review cagrisi iki denemeyi kendisi yapar: ilki olcum hatasiyla
+            # DIRTY_WORKTREE olur, ikinci deneme temiz olcer ve kabul edilir.
+            self.check(self.review("claude"))
+        self.assertEqual(len(measurements), 2)
+        self.assertEqual(self.policy()[0], "UNVERIFIED")
+        self.assertEqual(self.sql("SELECT disposition, rejection_reason FROM review_submissions "
+                                  "WHERE agent_id='claude' ORDER BY attempt_num"),
+                         [("REJECTED", "DIRTY_WORKTREE"), ("ACCEPTED", None)])
+
+    def test_driver_exception_is_not_write_evidence(self):
+        self.start(["claude"])
+        with patch.object(self.drivers["claude"], "run_review",
+                          side_effect=RuntimeError("driver failed")):
+            self.review("claude")
+        self.assertNotEqual(self.policy()[0], "BREACHED")
+
+    def test_late_write_with_retryable_error_breaches(self):
+        self.start(["claude"], ["gemini"])
+        driver = self.drivers["gemini"]
+        driver.responses = ("empty",)
+        driver.hook = lambda req: (req.worktree_dir / "late.txt").touch()
+        with paused(driver, lambda: self.review("gemini"), "after_pid") as late:
+            self.check(self.review("claude"))
+            self.check(self.e.close_task("T", "done"))
+        self.check(late.result())
+        self.assertEqual(self.one("SELECT write_block_status FROM agents "
+                                  "WHERE agent_id='gemini'"), ("BREACHED",))
+
+    def test_check_single_agent_fresh_read(self):
+        original = self.e._git_init_empty_repo
+
+        def prepare(path):
+            original(path)
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='claude'")
+
+        with patch.object(KommunEngine, "_git_init_empty_repo", side_effect=prepare):
+            res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("agent is not allowed", res.error)
+        self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+    def test_codex_queue_rechecks_before_send(self):
+        self.start()
+        self.sql("UPDATE agents SET session_id='codex-session' WHERE agent_id='codex'")
+        self.sql("INSERT OR REPLACE INTO notifications (notification_id, task_id, round_num, "
+                 "target_role, target_agent, event_type, payload_json, state, attempt_count, created_at) "
+                 "VALUES ('T:r1:CODEX_QUEUE', 'T', 1, 'WRITER', 'codex', 'ROUND_REVIEWED', '{}', "
+                 "'PENDING', 0, '2024-01-01T00:00:00Z')")
+        codex = self.root / "codex.exe"
+        codex.write_text("", encoding="utf-8")
+
+        def probe(argv, **kwargs):
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='codex'")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch.dict(os.environ, {"PAIR_CODEX": str(codex)}), \
+                patch("kommunai.core.subprocess.run", side_effect=probe), \
+                patch("kommunai.core._load_process_module", side_effect=ImportError):
+            self.e.reconcile()
+        self.assertEqual(self.one("SELECT state FROM notifications "
+                                  "WHERE notification_id='T:r1:CODEX_QUEUE'"), ("SKIPPED",))
+
+    def test_agents_bind_reads_old_session_inside_update(self):
+        self.sql("UPDATE agents SET session_id='A' WHERE agent_id='codex'")
+
+        def confirm(_prompt):
+            self.sql("UPDATE agents SET session_id='B' WHERE agent_id='codex'")
+            return True
+
+        engine = KommunEngine(self.root, drivers=self.drivers, confirm_fn=confirm)
+        self.check(engine.agents_bind("codex", "C"))
+        details = json.loads(self.one("SELECT details_json FROM audit_log "
+                                      "WHERE command='agents bind' ORDER BY audit_id DESC LIMIT 1")[0])
+        self.assertEqual((details["old_session_id"], details["new_session_id"]), ("B", "C"))
+
+    def test_agents_allow_conflict_when_policy_changed(self):
+        self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '0')")
+
+        def confirm(_prompt):
+            self.sql("INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', '1')")
+            return True
+
+        engine = KommunEngine(self.root, drivers=self.drivers, confirm_fn=confirm)
+        res = engine.agents_allow(["claude"], require_local=False)
+        self.check(res, 5)
+        self.assertEqual(self.one("SELECT value FROM project_config WHERE key='require_local'"), ("1",))

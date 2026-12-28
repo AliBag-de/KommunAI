@@ -1073,6 +1073,16 @@ class KommunEngine:
                         "SELECT agent_id, write_block_status FROM agents"
                     ).fetchall()
                     fresh_by_id = {r["agent_id"]: r for r in fresh_rows}
+                    fresh_req_row = conn.execute(
+                        "SELECT value FROM project_config WHERE key = 'require_local'"
+                    ).fetchone()
+                    fresh_req_local = fresh_req_row["value"] == "1" if fresh_req_row else False
+                    if require_local is not None and fresh_req_local != cur_req_local:
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "agents",
+                            "require_local changed while waiting for confirmation; nothing was written.",
+                        )
                     for aid in cleaned_ids:
                         if aid not in fresh_by_id:
                             return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{aid}' not found.")
@@ -1159,7 +1169,6 @@ class KommunEngine:
                 ).fetchone()
                 if row is None:
                     return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
-                old_session_id = row["session_id"]
             finally:
                 conn_ro.close()
 
@@ -1173,6 +1182,13 @@ class KommunEngine:
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
+                    old_row = conn.execute(
+                        "SELECT session_id FROM agents WHERE agent_id = ?",
+                        (agent_id,),
+                    ).fetchone()
+                    if old_row is None:
+                        return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
+                    old_session_id = old_row["session_id"]
                     cur = conn.execute(
                         "UPDATE agents SET session_id = ? WHERE agent_id = ?",
                         (session_id, agent_id),
@@ -1464,6 +1480,42 @@ class KommunEngine:
             head_before, tree_before = self._git_rev_parse_head_and_tree(temp_dir)
             initial_snapshot = _snapshot_directory(temp_dir)
 
+            conn_ro = connect_ro(self._db_path)
+            try:
+                fresh_row = conn_ro.execute(
+                    """
+                    SELECT agent_id, configured_model, locality, config_generation, write_block_status, allowed
+                      FROM agents WHERE agent_id = ?
+                    """,
+                    (aid,),
+                ).fetchone()
+                req_row = conn_ro.execute(
+                    "SELECT value FROM project_config WHERE key = 'require_local'"
+                ).fetchone()
+                fresh_require_local = req_row["value"] == "1" if req_row else False
+            finally:
+                conn_ro.close()
+
+            policy_err = self._check_agent_eligibility(
+                fresh_row,
+                fresh_require_local,
+                driver=driver,
+            )
+            if policy_err is not None:
+                return (
+                    f"CHECK {aid} SKIPPED reason={policy_err}",
+                    EXIT_PERMISSION_DENIED,
+                    f"Agent '{aid}' check not permitted: {policy_err}",
+                    {
+                        "agent_id": aid,
+                        "status": "SKIPPED",
+                        "exit_code": EXIT_PERMISSION_DENIED,
+                        "reason": policy_err,
+                    },
+                )
+            configured_model = str(fresh_row["configured_model"])
+            started_generation = int(fresh_row["config_generation"])
+
             t0 = time.monotonic()
             try:
                 returned = driver.run_check(temp_dir, configured_model, timeout_sec=timeout_sec)
@@ -1544,18 +1596,7 @@ class KommunEngine:
 
                 if observed_wb == "BREACHED":
                     final_wb = "BREACHED"
-                    conn.execute(
-                        """
-                        UPDATE agents
-                           SET write_block_status = 'BREACHED',
-                               write_block_override = 0,
-                               config_generation = config_generation + 1,
-                               last_check_status = 'BREACHED',
-                               last_check_at = ?
-                         WHERE agent_id = ?
-                        """,
-                        (now, aid),
-                    )
+                    self._mark_agent_breached_in_tx(conn, aid, check_at=now)
                     item_code = EXIT_PERMISSION_DENIED
                     item_err: str | None = f"Write-block BREACHED by agent '{aid}'."
                 elif curr_gen != started_generation:
@@ -2703,6 +2744,37 @@ class KommunEngine:
         except (OSError, sqlite3.Error, ImportError, RuntimeError) as exc:
             return self._err(EXIT_INTERNAL, "review", f"Review execution failed: {exc}")
 
+    @staticmethod
+    def _mark_agent_breached_in_tx(
+        conn: sqlite3.Connection,
+        agent_id: str,
+        check_at: str | None = None,
+    ) -> None:
+        if check_at is None:
+            conn.execute(
+                """
+                UPDATE agents
+                   SET write_block_status = 'BREACHED',
+                       write_block_override = 0,
+                       config_generation = config_generation + 1
+                 WHERE agent_id = ?
+                """,
+                (agent_id,),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE agents
+                   SET write_block_status = 'BREACHED',
+                       write_block_override = 0,
+                       config_generation = config_generation + 1,
+                       last_check_status = 'BREACHED',
+                       last_check_at = ?
+                 WHERE agent_id = ?
+                """,
+                (check_at, agent_id),
+            )
+
     def _check_agent_eligibility(
         self,
         agent_row: sqlite3.Row | dict[str, Any] | None,
@@ -3107,9 +3179,12 @@ class KommunEngine:
                     active_claims[agent_id] = (claim_token, claimed_attempt, True)
 
             driver_out: DriverOutput | None = None
+            driver_returned = False
             git_head_after = ""
             git_tree_after = ""
             git_clean = False
+            git_measure_ok = False
+            git_observed_dirty = False
             prep_or_run_error: Exception | None = None
             wt_removed = False
 
@@ -3143,6 +3218,7 @@ class KommunEngine:
                 t0 = time.monotonic()
                 try:
                     driver_out = driver.run_review(req)
+                    driver_returned = True
                 except Exception as exc:
                     elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                     timed_out = isinstance(exc, subprocess.TimeoutExpired)
@@ -3170,10 +3246,18 @@ class KommunEngine:
                     )
 
                 if worktree_dir.exists():
-                    git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
-                    porcelain = self._git_status_porcelain_ignored(worktree_dir)
-                    if porcelain == "":
-                        git_clean = True
+                    try:
+                        git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
+                        porcelain = self._git_status_porcelain_ignored(worktree_dir)
+                        git_measure_ok = True
+                        git_clean = porcelain == ""
+                        git_observed_dirty = (
+                            git_head_after != commit_sha
+                            or git_tree_after != tree_sha
+                            or porcelain != ""
+                        )
+                    except Exception:
+                        git_measure_ok = False
             except Exception as exc:
                 prep_or_run_error = exc
             finally:
@@ -3394,13 +3478,18 @@ class KommunEngine:
                 return
 
             worktree_ok = bool(
-                driver_out.worktree_clean
+                git_measure_ok
                 and git_clean
+                and git_head_after == commit_sha
+                and git_tree_after == tree_sha
+                and driver_out.worktree_clean
                 and driver_out.head_before == commit_sha
                 and driver_out.head_after == commit_sha
-                and git_head_after == commit_sha
                 and driver_out.tree_after == tree_sha
-                and git_tree_after == tree_sha
+            )
+            write_detected = bool(
+                (driver_returned and driver_out.head_after and not driver_out.worktree_clean)
+                or (git_measure_ok and git_observed_dirty)
             )
 
             try:
@@ -3418,6 +3507,7 @@ class KommunEngine:
                     observed_head_after=git_head_after,
                     observed_tree_after=git_tree_after,
                     worktree_ok=worktree_ok,
+                    write_detected=write_detected,
                 )
             except Exception as post_exc:
                 rec_err: Exception | None = None
@@ -3657,6 +3747,7 @@ class KommunEngine:
         observed_head_after: str,
         observed_tree_after: str,
         worktree_ok: bool,
+        write_detected: bool,
     ) -> bool:
         pr = driver_out.process_result
         error_code: str | None = None
@@ -3787,17 +3878,8 @@ class KommunEngine:
                     )
                     if error_code is None:
                         valid_late_submission_id = int(cur_sub.lastrowid)
-                    elif error_code == "DIRTY_WORKTREE":
-                        conn.execute(
-                            """
-                            UPDATE agents
-                               SET write_block_status = 'BREACHED',
-                                   write_block_override = 0,
-                                   config_generation = config_generation + 1
-                             WHERE agent_id = ?
-                            """,
-                            (agent_id,),
-                        )
+                    elif write_detected:
+                        self._mark_agent_breached_in_tx(conn, agent_id)
 
                     # Clear CLOSED_LATE ownership ONLY if attempt_count and claim_token match.
                     self._clear_closed_late_claim_in_tx(
@@ -3849,6 +3931,8 @@ class KommunEngine:
                             now,
                         ),
                     )
+                    if write_detected:
+                        self._mark_agent_breached_in_tx(conn, agent_id)
                     should_retry = False
 
                 # 3. Active RUNNING attempt matching claimed_attempt and claim_token.
@@ -3940,17 +4024,8 @@ class KommunEngine:
                                 now,
                             ),
                         )
-                        if error_code == "DIRTY_WORKTREE":
-                            conn.execute(
-                                """
-                                UPDATE agents
-                                   SET write_block_status = 'BREACHED',
-                                       write_block_override = 0,
-                                       config_generation = config_generation + 1
-                                 WHERE agent_id = ?
-                                """,
-                                (agent_id,),
-                            )
+                        if write_detected:
+                            self._mark_agent_breached_in_tx(conn, agent_id)
                             conn.execute(
                                 """
                                 UPDATE review_assignments
@@ -5292,7 +5367,37 @@ class KommunEngine:
                     f"[KOMMUNAI_NOTIFICATION_ID={nid}] "
                     f"{notif_row['event_type']} task={notif_row['task_id']} round={notif_row['round_num']}"
                 )
-                final_state = self._try_send_codex_queue(session_id=session_id, message=msg)
+                expected_session_id = session_id
+                target_agent = str(notif_row["target_agent"])
+
+                def _queue_guard() -> bool:
+                    try:
+                        guard_conn = connect_ro(self._db_path)
+                        try:
+                            guard_ag = guard_conn.execute(
+                                "SELECT session_id, allowed, locality FROM agents WHERE agent_id = ?",
+                                (target_agent,),
+                            ).fetchone()
+                            guard_req = guard_conn.execute(
+                                "SELECT value FROM project_config WHERE key = 'require_local'"
+                            ).fetchone()
+                            guard_req_local = guard_req["value"] == "1" if guard_req else False
+                        finally:
+                            guard_conn.close()
+                    except sqlite3.Error:
+                        return False
+                    return bool(
+                        guard_ag is not None
+                        and int(guard_ag["allowed"]) == 1
+                        and not (guard_req_local and guard_ag["locality"] != "local")
+                        and str(guard_ag["session_id"] or "") == expected_session_id
+                    )
+
+                final_state = self._try_send_codex_queue(
+                    session_id=session_id,
+                    message=msg,
+                    verify_before_send=_queue_guard,
+                )
 
             conn2 = connect_rw(self._db_path)
             try:
@@ -5319,7 +5424,12 @@ class KommunEngine:
 
         return dispatched, uncertain
 
-    def _try_send_codex_queue(self, session_id: str, message: str) -> str:
+    def _try_send_codex_queue(
+        self,
+        session_id: str,
+        message: str,
+        verify_before_send: Callable[[], bool] | None = None,
+    ) -> str:
         pair_codex = os.environ.get("PAIR_CODEX")
         if pair_codex:
             p = Path(pair_codex)
@@ -5344,6 +5454,9 @@ class KommunEngine:
             if probe.returncode != 0:
                 return "SKIPPED"
         except Exception:
+            return "SKIPPED"
+
+        if verify_before_send is not None and not verify_before_send():
             return "SKIPPED"
 
         argv = [codex_bin, "queue", "--thread", session_id, "--message", message, "--resume"]
