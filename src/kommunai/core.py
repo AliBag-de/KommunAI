@@ -104,6 +104,7 @@ _GITIGNORE_REQUIRED_LINES: tuple[str, ...] = (
     "state.db-shm",
     "worktrees/",
     ".view_locks/",
+    ".lock/",
 )
 
 _RULES_TEMPLATE_LINES: tuple[str, ...] = (
@@ -232,6 +233,23 @@ def _rmtree_windows(target: Path) -> None:
             pass
 
     shutil.rmtree(str(target), onerror=_on_rm_error)
+
+
+def _is_v1_lock_active(lock_path: Path) -> bool:
+    try:
+        if not lock_path.exists():
+            return False
+    except OSError:
+        return True
+    if lock_path.is_dir():
+        owner = lock_path / "owner"
+        try:
+            if owner.is_file() and owner.read_bytes() == b"kommunai-v2\n":
+                return False
+        except OSError:
+            return True
+        return True
+    return True
 
 
 def _extract_markdown_body(markdown_text: str) -> str:
@@ -549,7 +567,7 @@ class KommunEngine:
         db_path = self._db_path
         v1_lock = coord_dir / ".lock"
 
-        if v1_lock.exists():
+        if _is_v1_lock_active(v1_lock):
             return self._err(
                 EXIT_CONFLICT,
                 "init",
@@ -639,17 +657,29 @@ class KommunEngine:
             else:
                 coord_dir.mkdir(parents=True, exist_ok=True)
 
-            v1_lock_fd: int | None = None
+            created_lock_dir = False
             try:
                 if migrated:
                     try:
-                        v1_lock_fd = os.open(str(v1_lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                    except (FileExistsError, OSError):
-                        return self._err(
-                            EXIT_CONFLICT,
-                            "init",
-                            f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
-                        )
+                        os.mkdir(str(v1_lock))
+                        created_lock_dir = True
+                        (v1_lock / "owner").write_bytes(b"kommunai-v2\n")
+                    except FileExistsError:
+                        if _is_v1_lock_active(v1_lock):
+                            return self._err(
+                                EXIT_CONFLICT,
+                                "init",
+                                f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
+                            )
+                        created_lock_dir = False
+                    except OSError as exc:
+                        if _is_v1_lock_active(v1_lock):
+                            return self._err(
+                                EXIT_CONFLICT,
+                                "init",
+                                f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
+                            )
+                        return self._err(EXIT_INTERNAL, "init", f"Initialization failed: {exc}")
 
                     # Re-verify initialization state and open v1 tasks under lock after confirmation!
                     if db_path.is_file():
@@ -675,6 +705,14 @@ class KommunEngine:
                 try:
                     with immediate_transaction(conn):
                         ensure_schema(conn)
+                        existing_agents = conn.execute("SELECT count(*) FROM agents").fetchone()
+                        if existing_agents and existing_agents[0] > 0:
+                            conn.execute("ROLLBACK")
+                            return self._err(
+                                EXIT_CONFLICT,
+                                "init",
+                                "Project is already initialized; use 'agents allow' to modify permissions.",
+                            )
                         now = self._now()
                         conn.execute(
                             "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
@@ -720,15 +758,21 @@ class KommunEngine:
                     {"db_path": str(db_path), "migrated_v1": migrated},
                 )
             finally:
-                if v1_lock_fd is not None:
+                if created_lock_dir and not db_path.is_file():
                     try:
-                        os.close(v1_lock_fd)
+                        (v1_lock / "owner").unlink(missing_ok=True)
                     except OSError:
                         pass
                     try:
-                        v1_lock.unlink(missing_ok=True)
+                        v1_lock.rmdir()
                     except OSError:
                         pass
+        except sqlite3.IntegrityError:
+            return self._err(
+                EXIT_CONFLICT,
+                "init",
+                "Project is already initialized; use 'agents allow' to modify permissions.",
+            )
         except (OSError, sqlite3.Error) as exc:
             return self._err(EXIT_INTERNAL, "init", f"Initialization failed: {exc}")
 
@@ -739,7 +783,7 @@ class KommunEngine:
         v1_lock: Path,
         migrate_v1: bool,
     ) -> tuple[bool, CommandResult | None]:
-        if v1_lock.exists():
+        if _is_v1_lock_active(v1_lock):
             return False, self._err(
                 EXIT_CONFLICT,
                 "init",

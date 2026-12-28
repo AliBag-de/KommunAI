@@ -70,10 +70,48 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual((self.coord / "pair.sh").read_bytes(), OLD.read_bytes())
         self.assertEqual(self.task.read_bytes(), closed)
         self.assertEqual(len(list(self.coord.glob("v2-backup-*/state.db"))), 1)
+        self.assertFalse((self.coord / ".lock").exists())
         self.assertIn("LOCK_OK", self.new("lock", "claude", "OLD-1"))
         self.new("unlock", "claude", "OLD-1")
         self.new("init", "--migrate-v1")  # A second move works too.
         self.assertIn("lock=free", self.new("status"))
+
+    def test_old_script_gets_no_lock_after_migration(self):
+        self.close_and_migrate()
+        (self.coord / "pair.sh").write_bytes(OLD.read_bytes())  # As after a checkout of an old commit.
+        self.assertIn("busy", self.run_script("coordination/pair.sh", "lock", "claude", "OLD-1", code=1))
+        self.run_script("coordination/pair.sh", "unlock", "claude", "OLD-1", code=1)
+        self.assertEqual((self.coord / ".lock/owner").read_bytes(), b"kommunai-v2\n")
+        self.new("init")  # Repeating init is harmless and keeps the mark.
+        self.assertTrue((self.coord / ".lock/owner").exists())
+
+    def test_interrupted_migration_can_be_repeated(self):
+        (self.coord / ".lock").mkdir()
+        (self.coord / ".lock/owner").write_bytes(b"kommunai-v2\n")
+        self.new("init", "--migrate-v1", code=5)  # The old task is open, the mark is not removed.
+        self.assertTrue((self.coord / ".lock/owner").exists())
+        self.close_and_migrate()
+        self.assertIn("lock=free", self.new("status"))
+
+    def test_incomplete_old_lock_blocks_migration(self):
+        (self.coord / ".lock").mkdir()  # The old script was stopped before it wrote its name.
+        self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))
+        self.new("init", "--migrate-v1", code=5)
+        self.assertTrue((self.coord / ".lock").is_dir())
+        self.assertFalse((self.coord / "state.db").exists())
+
+    def test_only_one_of_two_migrations_wins(self):
+        self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))
+        command = [self.sh, (HOME / "scripts/pair.sh").as_posix(), "init", "--migrate-v1"]
+        runs = [subprocess.Popen(command, cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                for _ in range(3)]
+        for run in runs:
+            run.communicate(timeout=60)
+        codes = sorted(run.returncode for run in runs)
+        self.assertEqual(codes[0], 0, codes)
+        self.assertTrue((self.coord / ".lock/owner").exists())
+        self.assertIn("kommunai", (self.coord / "pair.sh").read_text("utf-8"))
+        self.assertLessEqual(set(codes), {0, 5})
 
     def test_rollback_refuses_unfinished_work(self):
         import sqlite3

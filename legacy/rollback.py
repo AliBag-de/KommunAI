@@ -1,4 +1,4 @@
-"""Take a migrated project back to the old pair.sh. Nothing is deleted.
+"""Take a migrated project back to the old pair.sh. No work is deleted.
 
 Usage: python legacy/rollback.py PROJECT-FOLDER
 The new database and its task views move to coordination/v2-backup-<time>/.
@@ -54,6 +54,11 @@ def roll_back(project: Path) -> Path:
             view.rename(backup / view.name)
     (coordination / "pair.sh").rename(backup / "pair.sh")
     shutil.copyfile(OLD_SCRIPT, coordination / "pair.sh")
+    # Last step: until here the old script cannot give out its lock.
+    owner = coordination / ".lock" / "owner"
+    if owner.is_file() and owner.read_bytes() == b"kommunai-v2\n":
+        owner.unlink()
+        owner.parent.rmdir()
     return backup
 
 
