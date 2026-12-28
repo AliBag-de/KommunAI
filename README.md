@@ -4,7 +4,7 @@
 
 [Türkçe](README.tr.md) · [Decisions](docs/decisions.md) · [Work plan](docs/plan.md) · [Rules](RULES.md) (project documents are in Turkish)
 
-> **Status:** the command contract is approved ([docs/contract.md](docs/contract.md)), the code is being written. There is nothing to install yet.
+> **Status:** KommunAI v0.1.0 is ready for local installation on Windows; see [docs/usage.tr.md](docs/usage.tr.md) for setup and usage.
 
 ## What it will be
 

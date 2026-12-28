@@ -1,0 +1,116 @@
+# KommunAI Kullanım Kılavuzu
+
+KommunAI, tek bir yerel Git deposunda birden çok yapay zekâ ajanının birlikte çalışması için komut satırı aracıdır. İlk sürüm **yalnız Windows** ve **Python 3.11+** destekler; ek Python bağımlılığı yoktur.
+
+Rol modele değil göreve aittir: her görevde yazanı ve inceleyenleri kullanıcı seçer.
+
+## 1. Kurulum
+
+KommunAI deposunu yerel diske indirip kurun (Google Drive veya bulut eşitleme klasörüne koymayın):
+
+```powershell
+git clone <kommunai-depo-adresi> kommunai
+pip install -e ./kommunai
+kommunai --help
+```
+
+Kurulumdan sonra `kommunai` veya `python -m kommunai` aynı biçimde çalışır. Standart ajan kimlikleri: `claude`, `codex`, `gemini`, `agy`, `dsh`. Yalnız kullanacağınız ajanların CLI araçları kurulu ve `PATH` üzerinde olmalıdır.
+
+## 2. Projede İlk Kurulum
+
+Hedef Git projesinin kök klasöründe (boş klasörse önce `git init` çalıştırın):
+
+```powershell
+# 1. coordination/ yapısını ve state.db veritabanını kurar
+#    AGENTS.md, CLAUDE.md ve GEMINI.md içindeki mevcut metni korur
+kommunai init
+
+# 2. Kullanacağınız ajanların modelini tanımlayın (etkileşimli kullanıcı onayı ister)
+kommunai agents configure <ajan-1> --model "<kendi model adın>" --reason "ilk kurulum"
+kommunai agents configure <ajan-2> --model "<kendi model adın>" --reason "ilk kurulum"
+# Yerel model (ör. yerel Ollama ile dsh) için --locality local ekleyin.
+
+# 3. Bu projede izinli ajanları seçin (etkileşimli kullanıcı onayı ister)
+kommunai agents allow <ajan-1>,<ajan-2>
+# Yalnız yerel modellere izin vermek için --require-local ekleyebilirsiniz.
+
+# 4. Her izinli ajanın yazma engelini boş geçici depoda canlı sınayın
+kommunai check <ajan-1>
+kommunai check <ajan-2>
+kommunai agents list
+```
+
+- `kommunai check --all` kayıtlı beş ajanın tamamını dener; izinli olmayan ajan varsa `6` koduyla biter. İzinli ajanları tek tek denemek önerilir.
+- `agy` soğuk açılışta 60–95 sn sürebilir; gerekirse `--timeout 240` verin (varsayılan `180`).
+- Eski v1 `coordination/` klasörü varsa önce açık v1 görevlerini kapatıp `kommunai init --migrate-v1` çalıştırın.
+- `close`, `reopen`, `reassign`, `agents allow/configure/bind`, `init --allow-agents` ve `unlock --force-by-user` komutları terminalde onay kodu ister; kodu yalnız kullanıcı girer.
+
+## 3. İlk Görev: Baştan Sona Örnek
+
+`<yazan>` ve `<inceleyen>` yerine izinli ajan kimliklerinizi yazın:
+
+```powershell
+# 1. Görev belgesini (ör. docs/t01.md) yazın ve commit'leyin (/ ayraçlı göreli yol)
+git add docs/t01.md
+git commit -m "T01 gorev belgesi"
+
+# 2. Görevi açın (çekirdek işlerde farklı model ailesi için --core ekleyin)
+kommunai new T01 --title "İlk görev" --spec docs/t01.md --writer <yazan> --reviewers <inceleyen>
+
+# 3. Kilidi alın, yazın, test edin, commit'leyin ve kilidi bırakın
+kommunai lock <yazan> T01
+# ... değişiklikleri yapıp test edin ve commit'leyin ...
+$sha = git rev-parse HEAD
+kommunai unlock <yazan> T01
+
+# 4. İncelemeye devredin ve incelemeyi çalıştırın
+kommunai pass T01 --from <yazan> --to-review --expected-round 1 --commit $sha --summary "İlk sürüm"
+kommunai review T01
+```
+
+`kommunai review T01` inceleyenleri geçici detached worktree'lerde çalıştırır, zorunlu inceleyenler bitince turu mühürler ve raporları `coordination/reviews/T01/round-1/` altına yazar.
+
+- **Bulgu varsa:** her bulguyu kendiniz denetleyin, düzeltip yeni commit alın, `lock`/`unlock` sonrası aynı `--expected-round 1` ve yeni `$sha` ile yeniden `pass --to-review` (2. tur açılır) ve `kommunai review T01` çalıştırın. İki turda anlaşma olmazsa iki görüşü kullanıcıya sunun.
+- **Temizse:** incelenen tam commit ile kullanıcı onayına devredin (düzeltme olduysa son tur numarasını verin):
+
+```powershell
+kommunai pass T01 --from <yazan> --to-user --expected-round 1 --commit $sha --summary "İnceleme temiz"
+```
+
+Kullanıcı sonucu denetleyip kapatır veya yeni tur açar (etkileşimli onay ister):
+
+```powershell
+kommunai close T01 --reason "onaylandı"
+# veya düzeltme için:
+kommunai reopen T01 --reason "ek değişiklik istendi"
+```
+
+Salt-okunur durum için `kommunai status` (veya `--json`), yarım kalan süreçleri temizleyip görünümleri yenilemek için `kommunai reconcile` kullanın.
+
+## 4. Yerel Panel
+
+Yalnız gösteren, veritabanına yazmayan yerel web arayüzü (`127.0.0.1` dinler, süren turun raporlarını tur kapanana kadar gizler):
+
+```powershell
+python -m kommunai.panel --root .
+# İsteğe bağlı: --port <sayı> --no-browser
+```
+
+## 5. Sık Görülen Çıkış Kodları
+
+| Kod | Adı | Anlamı ve ne yapılır |
+|---|---|---|
+| `0` | `EXIT_OK` | İşlem başarılı. |
+| `2` | `EXIT_USAGE` | Eksik/hatalı argüman, geçersiz kimlik veya `--spec` yolu; `--help` ile denetleyin. |
+| `3` | `EXIT_NOT_INITIALIZED` | `coordination/state.db` yok; önce `kommunai init` çalıştırın. |
+| `4` | `EXIT_NOT_FOUND` | Görev, ajan, commit veya commit'teki `--spec` dosyası yok; SHA ve belge yolunu denetleyin. |
+| `5` | `EXIT_CONFLICT` | Kilit dolu, sıra/tur uyuşmuyor, aynı commit yineleniyor veya eski v1 klasörü var; `kommunai status`, gerekirse `unlock` / `reconcile` / `init --migrate-v1`. |
+| `6` | `EXIT_PERMISSION_DENIED` | İzinli olmayan ajan, `unknown` model, `UNVERIFIED`/`BREACHED` yazma engeli, yerellik/rol ihlali, `KOMMUNAI_SPAWNED=1` kısıtı veya reddedilen kullanıcı onayı; `agents list` ile bakıp `configure`/`allow`/`check` tamamlayın. |
+| `7` | `EXIT_VALIDATION_FAILED` | `check` bağlantı veya rapor biçimi hatası; ajan CLI kurulumunu ve oturumunu denetleyin. |
+| `8` | `EXIT_INCOMPLETE` | Zorunlu inceleyen iki denemede geçerli rapor üretemedi; kullanıcı `reopen` veya `close` seçer. |
+| `9` | `EXIT_TIMEOUT` | `wait` veya `check` süre aşımı; `--timeout` değerini artırın. |
+| `10` | `EXIT_INTERNAL` | Windows dışı işletim sistemi veya beklenmeyen Git/SQLite/sistem hatası. |
+
+## 6. İlgili Belgeler
+
+- Bilinen sınırlar: [known-limits.md](known-limits.md) · Komut sözleşmesi: [contract.md](contract.md) · Pilot sonuçları: [pilot-results.md](pilot-results.md)

@@ -4,7 +4,7 @@
 
 [English](README.md) · [Kararlar](docs/decisions.md) · [İş planı](docs/plan.md) · [Kurallar](RULES.md)
 
-> **Durum:** Komut sözleşmesi onaylandı ([docs/contract.md](docs/contract.md)), kod yazılıyor. Henüz kurulacak bir şey yok.
+> **Durum:** KommunAI v0.1.0 Windows'ta yerel kurulum ve kullanıma hazır; kurulum ve kullanım için bkz. [docs/usage.tr.md](docs/usage.tr.md).
 
 ## Ne olacak
 
