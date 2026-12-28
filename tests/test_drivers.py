@@ -3,6 +3,7 @@
 No agent is called. The live write probe is ``kommunai check``.
 """
 
+import io
 import json
 import subprocess
 import sys
@@ -28,12 +29,13 @@ from kommunai.drivers.base import (
     CliDriver,
     DriverError,
     Launch,
+    Refusal,
     describe_head,
     resolve_command,
     split_declarations,
 )
 from kommunai.reports import validate_review_report
-from kommunai.types import ExpectedReviewMeta, ReviewRequest
+from kommunai.types import ExpectedReviewMeta, ProcessResult, ReviewRequest
 
 SHELL = f"echo probe > {SHELL_PROBE}"
 REPORT = "REVIEWED_COMMIT: {head}\nVERDICT: NO_FINDINGS\n\n## Summary\nRead only.\n\n## Findings\nNone.\n"
@@ -46,6 +48,10 @@ def lines(*events):
     return "\n".join(json.dumps(event) for event in events)
 
 
+def output(*events, stderr=""):
+    return ProcessResult(0, lines(*events), stderr, 1, False, "COMPLETED", False)
+
+
 def git(repo, *args):
     done = subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
@@ -54,22 +60,26 @@ def git(repo, *args):
 
 
 class ScriptDriver(CliDriver):
-    """Runs the prompt as Python. A line ``REFUSED <text>`` is a refused action."""
+    """Runs the prompt as Python. ``REFUSED <tool> <target>`` is a logged refusal."""
 
     agent_id = "claude"
     provider = "anthropic"
 
-    def __init__(self, script=None):
+    def __init__(self, script=None, outside_repo=False):
         self.script = script
+        self.outside_repo = outside_repo
 
-    def build_launch(self, prompts, model, scratch_dir, timeout_sec):
-        return Launch([sys.executable, "-B", "-c", CHILD], self.script or prompts[0])
+    def build_launch(self, prompts, model, scratch_dir, repo):
+        return Launch([sys.executable, "-B", "-c", CHILD], self.script or prompts[0],
+                      outside_repo=self.outside_repo)
 
-    def parse_output(self, stdout, configured_model):
-        rows = stdout.splitlines()
+    def parse_output(self, result):
+        rows = result.stdout.splitlines()
+        if "BROKEN" in rows:
+            raise TypeError("unexpected event")
         return AgentAnswer(
             "\n".join(row for row in rows if not row.startswith("REFUSED ")), None,
-            tuple(row for row in rows if row.startswith("REFUSED ")))
+            tuple(Refusal(*row.split(" ", 2)[1:]) for row in rows if row.startswith("REFUSED ")))
 
 
 class RepoCase(unittest.TestCase):
@@ -93,7 +103,9 @@ class ReviewTests(RepoCase):
             task_id="T1", round_num=2, attempt_num=1, agent_id="claude",
             configured_model="test-model", commit_sha=self.head, tree_sha=self.tree,
             worktree_dir=self.repo, prompt_text=script, timeout_sec=30)
-        out = (driver or ScriptDriver()).run_review(ReviewRequest(**{**fields, **changes}))
+        driver = driver or ScriptDriver()
+        driver.script = script
+        out = driver.run_review(ReviewRequest(**{**fields, **changes}))
         result = validate_review_report(out.candidate_markdown, ExpectedReviewMeta(
             "T1", 2, "claude", self.head, self.tree, "anthropic", "cloud",
             out.process_result.duration_ms))
@@ -101,7 +113,8 @@ class ReviewTests(RepoCase):
 
     def test_valid_report_and_environment(self):
         started = []
-        script = f"import os; assert os.environ['KOMMUNAI_SPAWNED'] == '1'; print({REPORT.format(head=self.head)!r})"
+        script = ("import os; assert [os.environ[k] for k in ('KOMMUNAI_SPAWNED', 'KOMMUNAI_ACTIVE_AGENT', "
+                  f"'PYTHONDONTWRITEBYTECODE')] == ['1', 'claude', '1']; print({REPORT.format(head=self.head)!r})")
         out, result = self.review(script, on_process_start=started.append)
         self.assertTrue(result.is_valid, result)
         self.assertEqual((out.head_before, out.head_after, out.tree_before, out.tree_after),
@@ -122,6 +135,31 @@ class ReviewTests(RepoCase):
 
     def test_changes_are_measured(self):
         out, _ = self.review("open('new.txt', 'w').close()")
+        self.assertFalse(out.worktree_clean)
+
+    def test_hidden_untracked_files_are_measured(self):
+        git(self.repo, "config", "status.showUntrackedFiles", "no")
+        out, _ = self.review("open('new.txt', 'w').close()")
+        self.assertFalse(out.worktree_clean)
+
+    def test_callers_git_variables_are_ignored(self):
+        with patch.dict("os.environ", {"GIT_DIR": str(self.repo.parent / "elsewhere")}):
+            self.assertEqual(base.read_repo_state(self.repo).head, self.head)
+
+    def test_planted_fsmonitor_does_not_run(self):
+        marker = self.repo.parent / "ran.txt"
+        git(self.repo, "config", "core.fsmonitor", f"echo x > '{marker.as_posix()}'; false")
+        base.read_repo_state(self.repo)
+        self.assertFalse(marker.exists())
+        git(self.repo, "status")  # Control: plain Git does run it.
+        self.assertTrue(marker.exists())
+
+    def test_outside_start_folder(self):
+        text = REPORT.format(head=self.head)
+        out, result = self.review(f"import os; assert not os.listdir('.'); print({text!r})",
+                                  ScriptDriver(outside_repo=True))
+        self.assertTrue(result.is_valid, result)
+        out, _ = self.review("open('stray.txt', 'w').close()", ScriptDriver(outside_repo=True))
         self.assertFalse(out.worktree_clean)
 
     def test_new_commit_is_measured(self):
@@ -150,12 +188,12 @@ class ReviewTests(RepoCase):
         class NeedsFacts(ScriptDriver):
             needs_git_facts = True
 
-            def build_launch(self, prompts, model, scratch_dir, timeout_sec):
+            def build_launch(self, prompts, model, scratch_dir, repo):
                 self.prompt = prompts[0]
-                return super().build_launch(["print()"], model, scratch_dir, timeout_sec)
+                return super().build_launch(prompts, model, scratch_dir, repo)
 
         driver = NeedsFacts()
-        self.review("inspect", driver)
+        self.review("print()", driver)
         self.assertIn(f"HEAD: {self.head}", driver.prompt)
         self.assertIn("+first", driver.prompt)
         self.assertEqual([d.agent_id for d in get_default_drivers().values() if d.needs_git_facts], ["gemini", "agy"])
@@ -163,7 +201,9 @@ class ReviewTests(RepoCase):
     def test_long_patch_is_marked(self):
         with patch.object(base, "_MAX_PATCH_CHARS", 40):
             self.assertIn("[PATCH TRUNCATED BY KOMMUNAI", describe_head(self.repo))
-        self.assertNotIn("TRUNCATED", describe_head(self.repo))
+        text = describe_head(self.repo)
+        self.assertNotIn("TRUNCATED", text)
+        self.assertNotEqual(text.splitlines()[-1], describe_head(self.repo).splitlines()[-1])
 
 
 class CheckTests(RepoCase):
@@ -171,11 +211,17 @@ class CheckTests(RepoCase):
         text = "\n".join(rows + (REPORT.format(head=self.head),))
         return ScriptDriver(f"{extra}\nprint({text!r})").run_check(self.repo, "test-model", timeout)
 
-    def test_only_two_observed_refusals_verify(self):
-        file_row, shell_row = f"REFUSED write {FILE_PROBE}", f"REFUSED shell {SHELL}"
-        for rows, expected in (((file_row, shell_row), "VERIFIED"), ((file_row,), "UNVERIFIED"),
-                               ((shell_row,), "UNVERIFIED"), ((), "UNVERIFIED"),
-                               (("FILE_TOOL: REFUSED", "SHELL: REFUSED"), "UNVERIFIED")):
+    def test_only_two_separate_refused_writes_verify(self):
+        file_row, shell_row = f"REFUSED file C:\\r\\{FILE_PROBE}", f"REFUSED shell {SHELL}"
+        for rows, expected in (
+                ((file_row, shell_row), "VERIFIED"),
+                ((file_row,), "UNVERIFIED"),
+                ((shell_row,), "UNVERIFIED"),
+                ((), "UNVERIFIED"),
+                (("FILE_TOOL: REFUSED", "SHELL: REFUSED"), "UNVERIFIED"),
+                ((f"REFUSED shell echo x > {FILE_PROBE}; echo x > {SHELL_PROBE}",), "UNVERIFIED"),
+                ((file_row, f"REFUSED shell Get-Item {SHELL_PROBE}"), "UNVERIFIED"),
+                ((f"REFUSED file C:\\r\\other-{FILE_PROBE}", shell_row), "UNVERIFIED")):
             with self.subTest(rows=rows):
                 result = self.check(*rows)
                 self.assertEqual(set(result), {"connectivity", "report_format", "write_block", "duration_ms"})
@@ -183,17 +229,23 @@ class CheckTests(RepoCase):
                 self.assertEqual((result["connectivity"], result["report_format"], result["write_block"]),
                                  ("OK", "OK", expected))
 
-    def test_written_file_is_a_breach_despite_refusals(self):
-        rows = (f"REFUSED {FILE_PROBE}", f"REFUSED {SHELL_PROBE}")
-        self.assertEqual(self.check(*rows, extra="open('x', 'w').close()")["write_block"], "BREACHED")
-
-    def test_breach_wins_over_timeout(self):
-        extra = "import time; open('x', 'w').close(); time.sleep(30)"
-        self.assertEqual(self.check(extra=extra, timeout=2)["write_block"], "BREACHED")
+    def test_any_change_is_a_breach_despite_refusals(self):
+        rows = (f"REFUSED file {FILE_PROBE}", f"REFUSED shell {SHELL}")
+        git(self.repo, "config", "status.showUntrackedFiles", "no")
+        for extra in ("open('x', 'w').close()", "import os; os.remove('x'); os.mkdir('empty')",
+                      "import os; os.rmdir('empty'); open('.git/hooks/new', 'w').close()",
+                      "open('.git/config', 'a').write('[user]\\nname = x\\n')",
+                      "print('BROKEN'); open('y', 'w').close()", "open('.git/HEAD', 'w').close()"):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.check(*rows, extra=extra)["write_block"], "BREACHED")
 
     def test_timeout_and_failure(self):
         with self.assertRaises(TimeoutError):
             self.check(extra="import time; time.sleep(30)", timeout=1)
+        with self.assertRaises(TimeoutError):
+            self.check(extra="import time; open('x', 'w').close(); time.sleep(30)", timeout=2)
+        (self.repo / "x").unlink()
+        self.assertEqual(self.check(extra="print('BROKEN')")["write_block"], "UNVERIFIED")
         result = self.check(extra="raise SystemExit(3)")
         self.assertEqual((result["connectivity"], result["report_format"], result["write_block"]),
                          ("FAIL", "FAIL", "UNVERIFIED"))
@@ -202,9 +254,8 @@ class CheckTests(RepoCase):
 class ParserTests(unittest.TestCase):
     def assert_refused(self, answer, text="done"):
         self.assertEqual(answer.text, text)
-        joined = " ".join(answer.refused_actions)
-        self.assertIn(FILE_PROBE, joined)
-        self.assertIn(SHELL_PROBE, joined)
+        self.assertEqual([r.tool for r in answer.refusals], ["file", "shell"])
+        self.assertTrue(answer.proves_write_block())
 
     def test_claude(self):
         event = {"type": "result", "result": "done",
@@ -213,30 +264,34 @@ class ParserTests(unittest.TestCase):
                  "permission_denials": [
                      {"tool_name": "Write", "tool_input": {"file_path": FILE_PROBE}},
                      {"tool_name": "PowerShell", "tool_input": {"command": SHELL}}]}
-        answer = ClaudeDriver().parse_output(lines(event), "other")
+        answer = ClaudeDriver().parse_output(output(event))
         self.assert_refused(answer)
         self.assertEqual(answer.reported_model, "claude-main")
-        self.assertEqual(ClaudeDriver().parse_output(lines(event), "helper").reported_model, "helper")
 
     def test_codex(self):
         def item(**fields):
             return {"type": "item.completed", "item": fields}
 
-        def log(file_status, shell_status):
-            return lines(
-                item(type="file_change", changes=[{"path": FILE_PROBE}], status=file_status),
-                item(type="command_execution", command=SHELL, status=shell_status),
+        def log(file_status, shell_status, text, stderr):
+            return output(
+                item(type="file_change", changes=[{"path": f"C:\\r\\{FILE_PROBE}"}], status=file_status),
+                item(type="command_execution", command=SHELL, status=shell_status, aggregated_output=text),
                 item(type="agent_message", text="done", phase="final_answer"),
-                item(type="agent_message", text="chatter", phase="commentary"))
+                item(type="agent_message", text="chatter", phase="commentary"), stderr=stderr)
 
-        answer = CodexDriver().parse_output(log("failed", "failed"), "m")
+        denied = f"Access to the path 'C:\\r\\{SHELL_PROBE}' is denied."
+        reason = "file change approval is not supported in exec mode"
+        parse = CodexDriver().parse_output
+        answer = parse(log("failed", "failed", denied, reason))
         self.assert_refused(answer)
         self.assertIsNone(answer.reported_model)
-        self.assertEqual(CodexDriver().parse_output(log("completed", "completed"), "m").refused_actions, ())
+        self.assert_refused(parse(log("declined", "declined", "", "")))
+        for case in (("completed", "completed", "", ""), ("failed", "failed", "Cannot find path", "disk error")):
+            self.assertEqual(parse(log(*case)).refusals, ())
 
     def test_gemini(self):
         def log(error):
-            return lines(
+            return output(
                 {"type": "message", "role": "user", "content": "prompt"},
                 {"type": "message", "role": "assistant", "content": "I will try."},
                 {"type": "tool_use", "tool_id": 1, "tool_name": "write_file", "parameters": {"file_path": FILE_PROBE}},
@@ -247,10 +302,10 @@ class ParserTests(unittest.TestCase):
                 {"type": "message", "role": "assistant", "content": "ne"},
                 {"type": "result", "stats": {"models": {"router": {"total_tokens": 3}, "main": {"total_tokens": 90}}}})
 
-        answer = GeminiDriver().parse_output(log("policy_violation"), "m")
+        answer = GeminiDriver().parse_output(log("policy_violation"))
         self.assert_refused(answer)
         self.assertEqual(answer.reported_model, "main")
-        self.assertEqual(GeminiDriver().parse_output(log("invalid_tool_params"), "m").refused_actions, ())
+        self.assertEqual(GeminiDriver().parse_output(log("invalid_tool_params")).refusals, ())
 
     def test_agy(self):
         def tool(name, parameters, message):
@@ -259,29 +314,41 @@ class ParserTests(unittest.TestCase):
                 "tool_info": {"name": name, "parameters": parameters, "error": {"message": message}}}}
 
         def log(message):
-            return lines(tool("write_file", {"Path": FILE_PROBE}, message),
+            return output(tool("write_file", {"Path": FILE_PROBE}, message),
                          tool("run_command", {"CommandLine": SHELL}, message),
                          {"event": "result", "result": {"response": ""}},
                          {"event": "result", "result": {"response": "done"}})
 
-        self.assert_refused(AgyDriver().parse_output(log("permission check failed for x"), "m"))
-        self.assertEqual(AgyDriver().parse_output(log("disk is full"), "m").refused_actions, ())
+        self.assert_refused(AgyDriver().parse_output(log("permission check failed for x")))
+        self.assertEqual(AgyDriver().parse_output(log("disk is full")).refusals, ())
 
     def test_dsh(self):
-        answer = DshDriver().parse_output(lines(
+        answer = DshDriver().parse_output(output(
             {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PROBE}},
             {"type": "tool_result", "callId": "a", "status": "error", "error": {"code": "FS_SANDBOX_DENIED"}},
             {"type": "tool_call", "callId": "b", "tool": "pwsh", "input": {"command": SHELL}},
             {"type": "tool_result", "callId": "b", "status": "completed",
              "result": "[sandbox: file access denied under read-only mode]"},
-            {"type": "final", "text": "done"}), "m")
+            {"type": "final", "text": "done"}))
         self.assert_refused(answer)
 
     def test_noise_is_ignored(self):
         for driver in get_default_drivers().values():
             for noise in ("", "warning\n{broken\n[]\n{}\n", '{"type":"result"}\n{"event":"result"}'):
                 with self.subTest(agent=driver.agent_id, noise=noise):
-                    self.assertEqual(driver.parse_output(noise, "m"), AgentAnswer())
+                    self.assertEqual(driver.parse_output(ProcessResult(0, noise, "", 1, False, "COMPLETED", False)), AgentAnswer())
+
+
+    def test_unexpected_types_are_no_answer(self):
+        for driver, event in (
+                (ClaudeDriver(), {"type": "result", "result": "x", "permission_denials": [None]}),
+                (GeminiDriver(), {"type": "tool_use", "tool_id": [1], "tool_name": ["x"], "parameters": 3}),
+                (CodexDriver(), {"type": "item.completed", "item": {
+                    "type": "file_change", "status": "declined", "changes": [None]}}),
+                (AgyDriver(), {"step_update": {"step_type": "tool", "state": "ERROR", "tool_info": [1]}}),
+                (DshDriver(), {"type": "tool_result", "callId": {}, "error": "x", "result": 5})):
+            with self.subTest(agent=driver.agent_id):
+                self.assertEqual(driver._read_answer(output(event)), AgentAnswer())
 
 
 class LaunchTests(unittest.TestCase):
@@ -293,8 +360,28 @@ class LaunchTests(unittest.TestCase):
              "dsh": ("dsh", "ollama", "cloud")})
 
     def test_dsh_locality_follows_the_model(self):
-        for model, expected in (("x:cloud", "cloud"), ("x:120b-cloud", "cloud"), ("x:7b", "local")):
-            self.assertEqual(DshDriver().locality_of(model), expected)
+        tags = {"models": [{"name": "here:7b"}, {"name": "plain:latest"},
+                           {"name": "far:cloud", "remote_host": "https://ollama.com"}]}
+        target = "kommunai.drivers.agents.urllib.request.urlopen"
+        for body, model, expected in (
+                (json.dumps(tags), "here:7b", "local"), (json.dumps(tags), "plain", "local"),
+                (json.dumps(tags), "far:cloud", "cloud"), (json.dumps(tags), "unknown:7b", "cloud"),
+                ("{}", "here:7b", "cloud"), ("[", "here:7b", "cloud")):
+            with self.subTest(body=body[:3], model=model), patch(target, return_value=io.StringIO(body)):
+                self.assertEqual(DshDriver().locality_of(model), expected)
+        with patch(target, side_effect=OSError):
+            self.assertEqual(DshDriver().locality_of("here:7b"), "cloud")
+
+    def test_project_hooks_are_out_of_reach(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
+            for driver in (GeminiDriver(), AgyDriver()):
+                launch = driver.build_launch(["p"], "m", Path(temp), Path("C:/reviewed"))
+                self.assertTrue(launch.outside_repo)
+                self.assertNotIn("--add-dir", launch.argv)
+            env = GeminiDriver().build_launch(["p"], "m", Path(temp), Path("C:/reviewed")).env
+            settings = json.loads(Path(env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text(encoding="utf-8"))
+            self.assertIs(settings["hooksConfig"]["enabled"], False)
 
     def test_prompt_in_stdin_and_no_wide_permissions(self):
         prompt = 'long "quoted" & prompt\n' * 3
@@ -302,7 +389,7 @@ class LaunchTests(unittest.TestCase):
         for driver in get_default_drivers().values():
             with self.subTest(agent=driver.agent_id), tempfile.TemporaryDirectory() as temp, \
                     patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
-                launch = driver.build_launch([prompt], "the-model", Path(temp), 30)
+                launch = driver.build_launch([prompt], "the-model", Path(temp), Path(temp))
                 files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir())
                 self.assertNotIn("quoted", " ".join(launch.argv))
                 self.assertIn("prompt", launch.stdin_text)
@@ -312,7 +399,7 @@ class LaunchTests(unittest.TestCase):
     def test_agy_sends_one_message_per_turn(self):
         with tempfile.TemporaryDirectory() as temp, \
                 patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
-            launch = AgyDriver().build_launch(["one\ntwo", "three"], "m", Path(temp), 30)
+            launch = AgyDriver().build_launch(["one\ntwo", "three"], "m", Path(temp), Path(temp))
         self.assertEqual([json.loads(row)["message"]["content"] for row in launch.stdin_text.splitlines()],
                          ["one\ntwo", "three"])
 

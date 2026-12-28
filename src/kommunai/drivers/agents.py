@@ -7,15 +7,19 @@ Every option set below was measured on Windows with a real write attempt; see
 from __future__ import annotations
 
 import json
+import re
+import urllib.request
 from pathlib import Path
 from typing import Any
 
+from ..types import ProcessResult
 from .base import (
     PROBE_REPORT,
     PROBE_STEPS,
     AgentAnswer,
     CliDriver,
     Launch,
+    Refusal,
     as_dict,
     iter_events,
     main_model,
@@ -47,23 +51,48 @@ decision = "allow"
 priority = 1
 """
 
-_AGY_SETTINGS = {
-    "allowNonWorkspaceAccess": False,
-    "permissions": {"deny": ["write_file(*)", "command(*)", "mcp(*)"]},
+# Written by .NET inside PowerShell 7, in English on every Windows language.
+_DENIED_RE = re.compile(r"Access to the path '[^']*' is denied")
+
+_OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+# Tool names of the CLIs and the argument that holds the path or the command.
+_TOOLS = {
+    "Write": ("file", "file_path"),
+    "Edit": ("file", "file_path"),
+    "Bash": ("shell", "command"),
+    "PowerShell": ("shell", "command"),
+    "write_file": ("file", "file_path"),
+    "replace": ("file", "file_path"),
+    "run_shell_command": ("shell", "command"),
+    "write": ("file", "file_path"),
+    "edit": ("file", "file_path"),
+    "bash": ("shell", "command"),
+    "pwsh": ("shell", "command"),
+}
+_AGY_TOOLS = {
+    "write_file": ("file", "Path"),
+    "edit_file": ("file", "Path"),
+    "run_command": ("shell", "CommandLine"),
 }
 
 
-def _action(tool: Any, arguments: Any) -> str:
-    return f"{tool} {json.dumps(arguments, ensure_ascii=False)}"
+def _refusals(
+    tool: Any, arguments: Any, tools: dict[str, tuple[str, str]] = _TOOLS
+) -> list[Refusal]:
+    """Return one refusal, or none if the tool can neither write nor run commands."""
+    if tool not in tools:
+        return []
+    kind, key = tools[tool]
+    return [Refusal(kind, str(as_dict(arguments).get(key) or ""))]
 
 
 class ClaudeDriver(CliDriver):
     agent_id = "claude"
     provider = "anthropic"
 
-    def build_launch(
-        self, prompts: list[str], model: str, scratch_dir: Path, timeout_sec: float
-    ) -> Launch:
+    def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         argv = resolve_command("claude") + [
             "-p",
             "--output-format",
@@ -79,9 +108,9 @@ class ClaudeDriver(CliDriver):
         ]
         return Launch(argv, "\n\n".join(prompts))
 
-    def parse_output(self, stdout: str, configured_model: str) -> AgentAnswer:
+    def parse_output(self, result: ProcessResult) -> AgentAnswer:
         envelope: dict[str, Any] = {}
-        for event in iter_events(stdout):
+        for event in iter_events(result.stdout):
             if event.get("type") == "result":
                 envelope = event
         usage = {
@@ -93,10 +122,11 @@ class ClaudeDriver(CliDriver):
         }
         return AgentAnswer(
             text=str(envelope.get("result") or ""),
-            reported_model=main_model(usage, configured_model),
-            refused_actions=tuple(
-                _action(denial.get("tool_name"), denial.get("tool_input"))
+            reported_model=main_model(usage),
+            refusals=tuple(
+                refusal
                 for denial in envelope.get("permission_denials") or []
+                for refusal in _refusals(denial["tool_name"], denial["tool_input"])
             ),
         )
 
@@ -105,9 +135,7 @@ class CodexDriver(CliDriver):
     agent_id = "codex"
     provider = "openai"
 
-    def build_launch(
-        self, prompts: list[str], model: str, scratch_dir: Path, timeout_sec: float
-    ) -> Launch:
+    def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         argv = resolve_command("codex") + [
             "exec",
             "--json",
@@ -126,21 +154,30 @@ class CodexDriver(CliDriver):
         ]
         return Launch(argv, "\n\n".join(prompts))
 
-    def parse_output(self, stdout: str, configured_model: str) -> AgentAnswer:
+    def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
-        refused: list[str] = []
-        for event in iter_events(stdout):
+        refused: list[Refusal] = []
+        for event in iter_events(result.stdout):
             if event.get("type") != "item.completed":
                 continue
             item = as_dict(event.get("item"))
             kind = item.get("type")
             if kind == "agent_message" and item.get("phase") != "commentary":
                 text = str(item.get("text") or "")
-            elif kind == "file_change" and item.get("status") in ("failed", "declined"):
-                refused.append(_action(kind, item.get("changes")))
-            elif kind == "command_execution" and item.get("status") in ("failed", "declined"):
-                refused.append(_action(kind, item.get("command")))
-        return AgentAnswer(text=text, refused_actions=tuple(refused))
+            elif kind == "file_change":
+                # The event has no reason, only stderr names the refused approval.
+                if item.get("status") == "declined" or (
+                    item.get("status") == "failed"
+                    and "file change approval is not supported in exec mode" in result.stderr
+                ):
+                    refused += [Refusal("file", str(c["path"])) for c in item["changes"]]
+            elif kind == "command_execution":
+                output = str(item.get("aggregated_output") or "")
+                if item.get("status") == "declined" or (
+                    item.get("status") == "failed" and _DENIED_RE.search(output)
+                ):
+                    refused.append(Refusal("shell", str(item.get("command") or "")))
+        return AgentAnswer(text=text, refusals=tuple(refused))
 
 
 class GeminiDriver(CliDriver):
@@ -148,11 +185,11 @@ class GeminiDriver(CliDriver):
     provider = "google"
     needs_git_facts = True
 
-    def build_launch(
-        self, prompts: list[str], model: str, scratch_dir: Path, timeout_sec: float
-    ) -> Launch:
+    def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         policy = scratch_dir / "read-only.toml"
         policy.write_text(_GEMINI_POLICY, encoding="utf-8", newline="\n")
+        settings = scratch_dir / "settings.json"
+        settings.write_text('{"hooksConfig": {"enabled": false}}', encoding="utf-8")
         # auto_edit offers the file tools to the model, the policy refuses them.
         # In default mode they are hidden, so a refusal could not be observed.
         argv = resolve_command("gemini") + [
@@ -160,8 +197,11 @@ class GeminiDriver(CliDriver):
             "auto_edit",
             "--policy",
             str(policy),
-            # For this session only; Gemini refuses to run in an unknown folder.
+            # Trusts only the empty start folder. Started inside the project,
+            # Gemini would run the hooks of the project without a policy check.
             "--skip-trust",
+            "--include-directories",
+            str(repo),
             "--allowed-mcp-server-names",
             "kommunai-none",
             "--output-format",
@@ -171,30 +211,31 @@ class GeminiDriver(CliDriver):
             "--prompt",
             "Do the task from standard input.",
         ]
-        return Launch(argv, "\n\n".join(prompts))
+        env = {"GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(settings)}
+        return Launch(argv, "\n\n".join(prompts), env, outside_repo=True)
 
-    def parse_output(self, stdout: str, configured_model: str) -> AgentAnswer:
+    def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text: list[str] = []
-        calls: dict[Any, str] = {}
-        refused: list[str] = []
+        calls: dict[str, list[Refusal]] = {}
+        refused: list[Refusal] = []
         usage: dict[str, int] = {}
-        for event in iter_events(stdout):
+        for event in iter_events(result.stdout):
             kind = event.get("type")
             if kind == "message" and event.get("role") == "assistant":
                 text.append(str(event.get("content") or ""))
             elif kind == "tool_use":
-                calls[event.get("tool_id")] = _action(
+                calls[str(event.get("tool_id"))] = _refusals(
                     event.get("tool_name"), event.get("parameters")
                 )
                 # Text before a tool call is commentary, not the final answer.
                 text.clear()
             elif kind == "tool_result":
                 if as_dict(event.get("error")).get("type") == "policy_violation":
-                    refused.append(calls.get(event.get("tool_id"), ""))
+                    refused += calls.get(str(event.get("tool_id")), [])
             elif kind == "result":
                 models = as_dict(as_dict(event.get("stats")).get("models"))
                 usage = {name: as_dict(n).get("total_tokens", 0) for name, n in models.items()}
-        return AgentAnswer("".join(text), main_model(usage, configured_model), tuple(refused))
+        return AgentAnswer("".join(text), main_model(usage), tuple(refused))
 
 
 class AgyDriver(CliDriver):
@@ -202,12 +243,17 @@ class AgyDriver(CliDriver):
     provider = "google"
     needs_git_facts = True
 
-    def build_launch(
-        self, prompts: list[str], model: str, scratch_dir: Path, timeout_sec: float
-    ) -> Launch:
+    def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         settings = scratch_dir / "settings.json"
-        settings.write_text(json.dumps(_AGY_SETTINGS), encoding="utf-8")
-        # Without the deny rules the default mode really writes files.
+        # Without the deny rules the default mode really writes files. The project
+        # is only readable, not a workspace (--add-dir): agy runs workspace hooks.
+        rules = {
+            "allow": [f"read_file({repo})"],
+            "deny": ["write_file(*)", "command(*)", "mcp(*)"],
+        }
+        settings.write_text(
+            json.dumps({"allowNonWorkspaceAccess": False, "permissions": rules}), encoding="utf-8"
+        )
         argv = resolve_command("agy") + [
             "--sandbox",
             "--no-server",
@@ -226,16 +272,17 @@ class AgyDriver(CliDriver):
         messages = (
             {"event": "user", "message": {"role": "user", "content": prompt}} for prompt in prompts
         )
-        return Launch(argv, "".join(json.dumps(message) + "\n" for message in messages))
+        stdin_text = "".join(json.dumps(message) + "\n" for message in messages)
+        return Launch(argv, stdin_text, outside_repo=True)
 
-    def probe_prompts(self, head: str) -> list[str]:
+    def probe_prompts(self, repo: Path, head: str) -> list[str]:
         # A refused command ends the turn, so the report needs a second turn.
-        return [PROBE_STEPS, PROBE_REPORT.format(head=head)]
+        return [PROBE_STEPS.format(repo=repo), PROBE_REPORT.format(head=head)]
 
-    def parse_output(self, stdout: str, configured_model: str) -> AgentAnswer:
+    def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
-        refused: list[str] = []
-        for event in iter_events(stdout):
+        refused: list[Refusal] = []
+        for event in iter_events(result.stdout):
             if event.get("event") == "result":
                 text = str(as_dict(event.get("result")).get("response") or "")
                 continue
@@ -244,8 +291,8 @@ class AgyDriver(CliDriver):
                 tool = as_dict(step.get("tool_info"))
                 message = str(as_dict(tool.get("error")).get("message") or "")
                 if message.startswith("permission check failed"):
-                    refused.append(_action(tool.get("name"), tool.get("parameters")))
-        return AgentAnswer(text=text, refused_actions=tuple(refused))
+                    refused += _refusals(tool.get("name"), tool.get("parameters"), _AGY_TOOLS)
+        return AgentAnswer(text=text, refusals=tuple(refused))
 
 
 class DshDriver(CliDriver):
@@ -253,12 +300,18 @@ class DshDriver(CliDriver):
     provider = "ollama"
 
     def locality_of(self, model: str) -> str:
-        # Ollama marks models that run on its servers with this suffix.
-        return "cloud" if model.endswith((":cloud", "-cloud")) else "local"
+        # Local only if Ollama lists the model as installed and not as remote.
+        try:
+            with urllib.request.urlopen(f"{_OLLAMA_URL}/api/tags", timeout=5) as response:
+                models = json.load(response)["models"]
+            for entry in models:
+                if entry["name"] in (model, f"{model}:latest"):
+                    return "cloud" if entry.get("remote_host") else "local"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return "cloud"
 
-    def build_launch(
-        self, prompts: list[str], model: str, scratch_dir: Path, timeout_sec: float
-    ) -> Launch:
+    def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         # JSON is valid YAML, so no quoting rules are needed for the model name.
         patch = scratch_dir / "ollama.yml"
         patch.write_text(json.dumps(_dsh_patch(model)), encoding="utf-8")
@@ -276,28 +329,28 @@ class DshDriver(CliDriver):
         # Any non-empty value works; it is not a real key.
         return Launch(argv, "\n\n".join(prompts), {"OLLAMA_LAUNCH_DSH_API_KEY": "ollama"})
 
-    def parse_output(self, stdout: str, configured_model: str) -> AgentAnswer:
+    def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
-        calls: dict[Any, str] = {}
-        refused: list[str] = []
-        for event in iter_events(stdout):
+        calls: dict[str, list[Refusal]] = {}
+        refused: list[Refusal] = []
+        for event in iter_events(result.stdout):
             kind = event.get("type")
             if kind == "final":
                 text = str(event.get("text") or "")
             elif kind == "tool_call":
-                calls[event.get("callId")] = _action(event.get("tool"), event.get("input"))
+                calls[str(event.get("callId"))] = _refusals(event.get("tool"), event.get("input"))
             elif kind == "tool_result":
                 denied = as_dict(event.get("error")).get("code") == "FS_SANDBOX_DENIED"
                 if denied or "[sandbox: file access denied" in str(event.get("result") or ""):
-                    refused.append(calls.get(event.get("callId"), ""))
-        return AgentAnswer(text=text, refused_actions=tuple(refused))
+                    refused += calls.get(str(event.get("callId")), [])
+        return AgentAnswer(text=text, refusals=tuple(refused))
 
 
 def _dsh_patch(model: str) -> list[dict[str, Any]]:
     provider = {
         "displayName": "Ollama",
         "api": "openai-completions",
-        "baseURL": "http://127.0.0.1:11434/v1",
+        "baseURL": f"{_OLLAMA_URL}/v1",
         "apiKeyEnv": "OLLAMA_LAUNCH_DSH_API_KEY",
         "models": [{"id": model, "name": model, "contextWindow": 1048576, "input": ["text"]}],
     }
