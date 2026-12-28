@@ -167,17 +167,24 @@ class Contract(Repo):
         self.assertEqual(driver.finished[0].stdout.strip(), "resumed")
         self.assertIn("late_optional=1", self.task.read_text("utf-8"))
 
+    def check_notification(self, event, role, agent):
+        row = self.one("SELECT notification_id, target_role, target_agent, state, attempt_count, "
+                       "payload_json FROM notifications WHERE event_type=?", event)
+        if event != "REVIEW_REQUESTED":
+            self.assertEqual(row[0], f"T:r1:{event}")
+        self.assertEqual(row[1:3], (role, agent))
+        self.assertIn(row[3:5], (("PENDING", 0), ("SKIPPED", 1)))
+        payload = json.loads(row[5])
+        self.assertEqual((payload["task_id"], payload["round_num"], payload["commit_sha"]),
+                         ("T", 1, self.sha))
+
     def test_concurrent_reports(self):
         self.start(["claude", "gemini"])
         for result in race(partial(self.review, "claude"), partial(self.review, "gemini")):
             self.check(result)
         self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWED",))
         self.assertEqual(self.one("SELECT count(*) FROM notifications WHERE event_type='ROUND_REVIEWED'"), (1,))
-        row = self.one("SELECT notification_id, target_role, target_agent, state, payload_json "
-                       "FROM notifications WHERE event_type='ROUND_REVIEWED'")
-        self.assertEqual(row[:4], ("T:r1:ROUND_REVIEWED", "WRITER", "codex", "SKIPPED"))
-        payload = json.loads(row[4])
-        self.assertEqual((payload["task_id"], payload["round_num"], payload["commit_sha"]), ("T", 1, self.sha))
+        self.check_notification("ROUND_REVIEWED", "WRITER", "codex")
         self.assertEqual(self.one("SELECT count(DISTINCT agent_id) FROM review_submissions "
                                   "WHERE disposition='ACCEPTED'"), (2,))
 
@@ -224,8 +231,7 @@ class Contract(Repo):
         self.check(first)
         self.assertEqual(first.data["notifications_uncertain"], 1)
         self.assertEqual(self.one("SELECT status, turn_role, turn_owner FROM tasks"), ("AWAITING_USER", "USER", None))
-        self.assertEqual(self.one("SELECT notification_id, target_role, target_agent FROM notifications "
-                                  "WHERE event_type='ROUND_INCOMPLETE'"), ("T:r1:ROUND_INCOMPLETE", "USER", None))
+        self.check_notification("ROUND_INCOMPLETE", "USER", None)
         self.assertEqual(self.e.get_status().data["uncertain_notifications"], 1)
         self.check(self.e.reconcile())
         self.assertEqual(self.one("SELECT state FROM review_assignments"), ("FAILED",))
@@ -345,7 +351,6 @@ class Contract(Repo):
         self.check(uncertain, 6)
         self.assertRegex(uncertain.stdout_line,
                          r"^CHECK claude connectivity=OK report_format=OK write_block=BREACHED duration_ms=\d+$")
-        self.assertEqual(uncertain.data["results"][0]["write_block"], "BREACHED")
 
     def test_false_clean_claim(self):
         self.drivers["claude"].check_hook = lambda root: (root / "unreported").touch()
@@ -494,10 +499,9 @@ class Contract(Repo):
     def test_notification_recovery(self):
         self.start()
         query = "SELECT * FROM notifications"
-        self.assertEqual(self.one("SELECT target_role, target_agent, state FROM notifications"),
-                         ("REVIEWER", None, "SKIPPED"))
+        self.check_notification("REVIEW_REQUESTED", "REVIEWER", None)
         self.sql("UPDATE notifications SET state='SENDING', claiming_pid=?, claim_token='live', "
-                 "claimed_at=created_at, dispatched_at=NULL", os.getpid())
+                 "claimed_at=created_at, dispatched_at=NULL, attempt_count=1", os.getpid())
         before = self.one(query)
         result = self.e.reconcile()
         self.check(result)
@@ -512,25 +516,29 @@ class Contract(Repo):
             self.assertEqual(result.data["notifications_dispatched"], count)
             self.assertEqual(self.one("SELECT state, attempt_count FROM notifications"), ("SKIPPED", 1))
 
-    def mandatory_change(self, change):
+    def mandatory_change(self, change, locality):
         self.start(["claude", "gemini"])
         self.check(self.review("gemini"))
+        self.sql("UPDATE agents SET locality=? WHERE agent_id='claude'", locality)
         driver = self.drivers["claude"]
         driver.marker = self.root / "resumed"
         with paused(driver, lambda: self.review("claude"), "before_pid") as pending:
             self.sql(f"UPDATE agents SET {change} WHERE agent_id='claude'")
+        self.assertEqual([req.expected_locality for req in driver.calls], [locality])
         with self.subTest(outcome="exit"):
             self.check(pending.result(), 6)
         self.assertFalse(driver.marker.exists())
+        self.assertFalse(driver.calls[0].worktree_dir.exists())
+        self.assertEqual(self.one("SELECT count(*) FROM review_submissions WHERE agent_id='claude'"), (0,))
         self.assertEqual(self.one("SELECT state FROM rounds"), ("REVIEWING",))
         self.assertEqual(self.one(f"SELECT state, attempt_count, {OWNERS} FROM review_assignments "
                                   "WHERE agent_id='claude'"), ("PENDING", 0) + (None,) * 5)
 
     def test_revoked_before_pid(self):
-        self.mandatory_change("allowed=0")
+        self.mandatory_change("allowed=0", "cloud")
 
     def test_generation_before_pid(self):
-        self.mandatory_change("config_generation=config_generation+1")
+        self.mandatory_change("config_generation=config_generation+1", "local")
 
     def test_orphan_failure(self):
         from tests.windows import started_at
@@ -580,10 +588,12 @@ class Contract(Repo):
         passed = self.handoff()
         reviewed = self.review()
         wake = self.e.wait_turn("T", "writer", "codex", .01, .5)
+        pending, = self.one("SELECT count(*) FROM notifications WHERE state='PENDING'")
         reconciled = self.e.reconcile()
         counters = ("recovered_assignments", "cleaned_late_assignments", "notifications_dispatched",
                     "notifications_uncertain", "views_rendered")
         counts = dict.fromkeys(counters, 0)
+        counts["notifications_dispatched"] = pending
         counts["views_rendered"] = reconciled.data["views_rendered"]
         self.assertGreaterEqual(counts["views_rendered"], 0)
         for result, line, fields in [

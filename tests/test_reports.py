@@ -6,7 +6,7 @@ from tests.support import FakeDriver, Repo
 class Reports(Repo):
     def test_measurements_and_identity(self):
         req = ReviewRequest("T", 1, 1, "claude", "claude-test", self.sha, self.tree,
-                            self.root, "review")
+                            self.root, "review", expected_locality="cloud")
         report = FakeDriver("claude").run_review(req).candidate_markdown
         expected = ExpectedReviewMeta("T", 1, "claude", self.sha, self.tree,
                                       "anthropic", "cloud", 1250)

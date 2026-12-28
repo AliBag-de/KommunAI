@@ -13,7 +13,7 @@ class Tools(Repo):
     def setUp(self):
         super().setUp()
         self.req = ReviewRequest("T", 1, 1, "claude", "claude-test", self.sha,
-                                 self.tree, self.root, "review")
+                                 self.tree, self.root, "review", expected_locality="cloud")
 
     def test_repo_and_connections(self):
         self.assertIn(" ", self.root.name)
