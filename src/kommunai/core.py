@@ -360,57 +360,31 @@ def _snapshot_directory(root: Path) -> dict[str, Any]:
     if not root.exists():
         return {"": ("missing", uuid.uuid4().hex)}
 
-    def _walk_error(err: OSError) -> None:
-        snapshot[f"__unreadable_dir_{uuid.uuid4().hex}"] = ("unreadable_dir", str(err))
+    try:
+        targets = [root, *root.rglob("*")]
+    except Exception:
+        return {"": ("unreadable", uuid.uuid4().hex)}
 
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
-        dp = Path(dirpath)
-        if dp != root:
-            try:
-                rel_dir = dp.relative_to(root).as_posix()
-                snapshot[rel_dir] = ("dir",)
-            except Exception:
-                snapshot[f"__dir_err_{uuid.uuid4().hex}"] = ("unreadable_dir", uuid.uuid4().hex)
+    for p in targets:
+        try:
+            rel = "" if p == root else p.relative_to(root).as_posix()
+        except Exception:
+            snapshot[f"__path_err_{uuid.uuid4().hex}"] = ("unreadable", uuid.uuid4().hex)
+            continue
 
-        for d in dirnames:
-            try:
-                rel_sub = (dp / d).relative_to(root).as_posix()
-                snapshot[rel_sub] = ("dir",)
-            except Exception:
-                snapshot[f"__dir_err_{uuid.uuid4().hex}"] = ("unreadable_dir", uuid.uuid4().hex)
-
-        for f in filenames:
-            fpath = dp / f
-            try:
-                rel_f = fpath.relative_to(root).as_posix()
-            except Exception:
-                snapshot[f"__file_err_{uuid.uuid4().hex}"] = ("unreadable", uuid.uuid4().hex)
-                continue
-
-            try:
-                if fpath.is_symlink():
-                    snapshot[rel_f] = ("symlink", os.readlink(fpath))
-                else:
-                    data = fpath.read_bytes()
-                    snapshot[rel_f] = ("file", hashlib.sha256(data).hexdigest())
-            except Exception:
-                snapshot[rel_f] = ("unreadable", uuid.uuid4().hex)
+        try:
+            st = p.lstat()
+            mtime_ns = st.st_mtime_ns
+            if p.is_symlink():
+                snapshot[rel] = ("symlink", os.readlink(p), mtime_ns)
+            elif p.is_dir():
+                snapshot[rel] = ("dir", mtime_ns)
+            else:
+                snapshot[rel] = ("file", hashlib.sha256(p.read_bytes()).hexdigest(), mtime_ns)
+        except Exception:
+            snapshot[rel] = ("unreadable", uuid.uuid4().hex)
 
     return snapshot
-
-
-def _is_git_read_command(args: list[str]) -> bool:
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "-c":
-            i += 2
-            continue
-        if a.startswith("-"):
-            i += 1
-            continue
-        return a in ("status", "rev-parse", "diff", "log", "show", "cat-file")
-    return False
 
 
 class KommunEngine:
@@ -2909,6 +2883,7 @@ class KommunEngine:
                     tree_sha=tree_sha,
                     worktree_dir=worktree_dir,
                     prompt_text=prompt_text,
+                    expected_locality=expected_locality,
                     timeout_sec=timeout_sec,
                     cancel_event=None,
                     on_process_start=_on_process_start,
@@ -5227,7 +5202,7 @@ class KommunEngine:
             if not k.startswith("GIT_") or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
         }
         env["GIT_TERMINAL_PROMPT"] = "0"
-        if read_only or _is_git_read_command(args):
+        if read_only:
             env["GIT_OPTIONAL_LOCKS"] = "0"
         return subprocess.run(
             ["git", "-C", str(repo_dir), "-c", "core.fsmonitor=false", *args],
