@@ -9,3 +9,6 @@
 | MEDIUM | Başlatma reddedilir, klasör kilitlidir ve veritabanı işareti beş kez yazamaz | Atama, komutu çalıştıran süreç kapanana kadar `RUNNING` kalır | Süreç kapandıktan sonra `reconcile` çalıştır. Kalıcı çözüm: işi ancak kayıt yazılınca takipten çıkarmak. Uzun yaşayan MCP sunucusundan önce yapılmalı | I02, 6. tur, Codex |
 | LOW | İnceleme biterken bir dosya açık kaldığı için deneme klasörü silinemez | `coordination/worktrees/` altında artık klasör kalabilir | Çalışan inceleme yokken klasörü elle sil | I02, 6. tur, Codex |
 | LOW | Git kendi kabuğunu başlatamaz (kısıtlı ortam) | `fsmonitor` testi atlanır | Testi normal ortamda çalıştır | I03, 6. tur, DeepSeek |
+| MEDIUM | `init --migrate-v1` veritabanını açmak üzereyken aynı projede `legacy/rollback.py` çalıştırılır | Kilit işareti kaybolabilir; eski ve yeni betik aynı anda yazma izni verebilir | İki komutu aynı anda çalıştırma | I06, 4. tur, Codex |
+| MEDIUM | Rapor, başka bir Windows hesabının boşluklu adını tırnaksız bir yolda içerir | Panelde adın ikinci sözcüğü görünebilir. Bu bilgisayarın kendi hesabı tam gizlenir | Paneli yalnız kendi bilgisayarında aç | I13, 5. tur, Codex |
+| LOW | Ajan, inceleme isteğinden bir süre sonra başlatılır | Paneldeki "İnceliyor, 10 dk" süresi istekten başladığı için uzun görünür | Süreyi yaklaşık say | I13, 5. tur, Codex |
