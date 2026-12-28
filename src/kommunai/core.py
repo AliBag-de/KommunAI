@@ -86,6 +86,7 @@ _SPAWNED_FORBIDDEN_COMMANDS: frozenset[str] = frozenset(
     {
         "init",
         "agents",
+        "check",
         "new",
         "lock",
         "unlock",
@@ -1029,6 +1030,10 @@ class KommunEngine:
                 rows = conn_check.execute(
                     "SELECT agent_id, write_block_status FROM agents"
                 ).fetchall()
+                req_row = conn_check.execute(
+                    "SELECT value FROM project_config WHERE key = 'require_local'"
+                ).fetchone()
+                cur_req_local = req_row["value"] == "1" if req_row else False
             finally:
                 conn_check.close()
 
@@ -1045,7 +1050,16 @@ class KommunEngine:
                             f"Cannot grant unverified write-block override to BREACHED agent '{aid}'.",
                         )
 
-            if not self._confirm_user(f"agents allow {','.join(cleaned_ids)}"):
+            confirm_parts = [f"agents allow {','.join(cleaned_ids)}"]
+            if require_local is not None:
+                cur_val = 1 if cur_req_local else 0
+                new_val = 1 if require_local else 0
+                confirm_parts.append(f"require_local: {cur_val} -> {new_val}")
+            if allow_unverified_write_block:
+                confirm_parts.append(f"allow_unverified_write_block reason='{reason.strip()}'")
+
+            confirm_msg = " ".join(confirm_parts)
+            if not self._confirm_user(confirm_msg):
                 return self._err(
                     EXIT_PERMISSION_DENIED,
                     "agents",
@@ -1137,6 +1151,25 @@ class KommunEngine:
             )
 
         try:
+            conn_ro = connect_ro(self._db_path)
+            try:
+                row = conn_ro.execute(
+                    "SELECT session_id FROM agents WHERE agent_id = ?",
+                    (agent_id,),
+                ).fetchone()
+                if row is None:
+                    return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
+                old_session_id = row["session_id"]
+            finally:
+                conn_ro.close()
+
+            if not self._confirm_user(f"agents bind {agent_id} session={session_id}"):
+                return self._err(
+                    EXIT_PERMISSION_DENIED,
+                    "agents",
+                    "Interactive user confirmation failed or timed out for 'agents bind'.",
+                )
+
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
@@ -1146,6 +1179,16 @@ class KommunEngine:
                     )
                     if cur.rowcount == 0:
                         return self._err(EXIT_NOT_FOUND, "agents", f"Agent '{agent_id}' not found.")
+                    self._record_audit(
+                        conn,
+                        command="agents bind",
+                        reason="agents bind",
+                        details={
+                            "agent_id": agent_id,
+                            "old_session_id": old_session_id,
+                            "new_session_id": session_id,
+                        },
+                    )
             finally:
                 conn.close()
             return self._ok(
@@ -1287,37 +1330,31 @@ class KommunEngine:
             try:
                 if agent_id is not None:
                     row = conn_ro.execute(
-                        """
-                        SELECT agent_id, configured_model, locality, config_generation, write_block_status
-                          FROM agents WHERE agent_id = ?
-                        """,
+                        "SELECT agent_id FROM agents WHERE agent_id = ?",
                         (agent_id,),
                     ).fetchone()
                     if row is None:
                         return self._err(EXIT_NOT_FOUND, "check", f"Agent '{agent_id}' not found.")
-                    targets = [row]
+                    target_aids = [agent_id]
                 else:
                     all_rows = conn_ro.execute(
-                        """
-                        SELECT agent_id, configured_model, locality, config_generation, write_block_status
-                          FROM agents ORDER BY agent_id ASC
-                        """
+                        "SELECT agent_id FROM agents ORDER BY agent_id ASC"
                     ).fetchall()
                     if self._drivers_injected and self._drivers:
-                        targets = [r for r in all_rows if r["agent_id"] in self._drivers]
+                        target_aids = [r["agent_id"] for r in all_rows if r["agent_id"] in self._drivers]
                     else:
-                        targets = list(all_rows)
-                    if not targets:
-                        targets = list(all_rows)
+                        target_aids = [r["agent_id"] for r in all_rows]
+                    if not target_aids:
+                        target_aids = [r["agent_id"] for r in all_rows]
             finally:
                 conn_ro.close()
 
-            for target_row in targets:
-                if target_row["agent_id"] not in self._drivers:
+            for aid in target_aids:
+                if aid not in self._drivers:
                     return self._err(
                         EXIT_INTERNAL,
                         "check",
-                        f"No driver registered for agent '{target_row['agent_id']}'.",
+                        f"No driver registered for agent '{aid}'.",
                     )
 
             _enter_outer_job_for_runner()
@@ -1334,14 +1371,58 @@ class KommunEngine:
             out_lines: list[str] = []
             results_data: list[dict[str, Any]] = []
 
-            for target_row in targets:
-                aid = target_row["agent_id"]
-                line, item_code, item_err, item_dict = self._check_single_agent(
-                    aid=aid,
-                    configured_model=target_row["configured_model"],
-                    started_generation=int(target_row["config_generation"]),
-                    timeout_sec=timeout_sec,
-                )
+            for aid in target_aids:
+                conn_ro = connect_ro(self._db_path)
+                try:
+                    target_row = conn_ro.execute(
+                        """
+                        SELECT agent_id, configured_model, locality, config_generation, write_block_status, allowed
+                          FROM agents WHERE agent_id = ?
+                        """,
+                        (aid,),
+                    ).fetchone()
+                    req_row = conn_ro.execute(
+                        "SELECT value FROM project_config WHERE key = 'require_local'"
+                    ).fetchone()
+                    current_require_local = req_row["value"] == "1" if req_row else False
+                finally:
+                    conn_ro.close()
+
+                if target_row is None:
+                    line = f"CHECK {aid} SKIPPED reason=agent not found"
+                    item_code = EXIT_NOT_FOUND
+                    item_err = f"Agent '{aid}' not found."
+                    item_dict = {
+                        "agent_id": aid,
+                        "status": "NOT_FOUND",
+                        "exit_code": item_code,
+                        "reason": item_err,
+                    }
+                else:
+                    driver = self._drivers.get(aid)
+                    policy_err = self._check_agent_eligibility(
+                        target_row,
+                        current_require_local,
+                        driver=driver,
+                    )
+                    if policy_err is not None:
+                        line = f"CHECK {aid} SKIPPED reason={policy_err}"
+                        item_code = EXIT_PERMISSION_DENIED
+                        item_err = f"Agent '{aid}' check not permitted: {policy_err}"
+                        item_dict = {
+                            "agent_id": aid,
+                            "status": "SKIPPED",
+                            "exit_code": item_code,
+                            "reason": policy_err,
+                        }
+                    else:
+                        line, item_code, item_err, item_dict = self._check_single_agent(
+                            aid=aid,
+                            configured_model=target_row["configured_model"],
+                            started_generation=int(target_row["config_generation"]),
+                            timeout_sec=timeout_sec,
+                        )
+
                 out_lines.append(line)
                 results_data.append(item_dict)
                 if priority.get(item_code, 0) > priority.get(worst_code, 0):
@@ -2621,19 +2702,36 @@ class KommunEngine:
         except (OSError, sqlite3.Error, ImportError, RuntimeError) as exc:
             return self._err(EXIT_INTERNAL, "review", f"Review execution failed: {exc}")
 
-    def _check_reviewer_policy_row(
+    def _check_agent_eligibility(
         self,
-        agent_row: sqlite3.Row | None,
+        agent_row: sqlite3.Row | dict[str, Any] | None,
         require_local: bool,
+        driver: Any = None,
     ) -> str | None:
         if agent_row is None:
             return "agent is not registered"
         if int(agent_row["allowed"]) != 1:
             return "agent is not allowed"
-        if agent_row["configured_model"] == "unknown" or not str(agent_row["configured_model"]).strip():
+        model = str(agent_row["configured_model"] or "").strip()
+        if not model or model == "unknown":
             return "agent model is 'unknown' (run 'agents configure' first)"
         if require_local and agent_row["locality"] != "local":
             return "agent locality is not 'local' under require_local policy"
+        if driver is not None and hasattr(driver, "locality_of") and callable(getattr(driver, "locality_of")):
+            driver_loc = driver.locality_of(model)
+            if driver_loc != agent_row["locality"]:
+                return f"driver locality '{driver_loc}' does not match registered locality '{agent_row['locality']}'"
+        return None
+
+    def _check_reviewer_policy_row(
+        self,
+        agent_row: sqlite3.Row | None,
+        require_local: bool,
+        driver: Any = None,
+    ) -> str | None:
+        base_err = self._check_agent_eligibility(agent_row, require_local, driver)
+        if base_err is not None:
+            return base_err
         wb = agent_row["write_block_status"]
         ov = int(agent_row["write_block_override"])
         if wb == "BREACHED":
@@ -3688,6 +3786,17 @@ class KommunEngine:
                     )
                     if error_code is None:
                         valid_late_submission_id = int(cur_sub.lastrowid)
+                    elif error_code == "DIRTY_WORKTREE":
+                        conn.execute(
+                            """
+                            UPDATE agents
+                               SET write_block_status = 'BREACHED',
+                                   write_block_override = 0,
+                                   config_generation = config_generation + 1
+                             WHERE agent_id = ?
+                            """,
+                            (agent_id,),
+                        )
 
                     # Clear CLOSED_LATE ownership ONLY if attempt_count and claim_token match.
                     self._clear_closed_late_claim_in_tx(
@@ -3830,7 +3939,34 @@ class KommunEngine:
                                 now,
                             ),
                         )
-                        if claimed_attempt < 2:
+                        if error_code == "DIRTY_WORKTREE":
+                            conn.execute(
+                                """
+                                UPDATE agents
+                                   SET write_block_status = 'BREACHED',
+                                       write_block_override = 0,
+                                       config_generation = config_generation + 1
+                                 WHERE agent_id = ?
+                                """,
+                                (agent_id,),
+                            )
+                            conn.execute(
+                                """
+                                UPDATE review_assignments
+                                   SET state = 'FAILED',
+                                       runner_pid = NULL,
+                                       runner_started_at = NULL,
+                                       active_pid = NULL,
+                                       active_pid_started_at = NULL,
+                                       claim_token = NULL,
+                                       finished_at = ?,
+                                       last_error = ?
+                                 WHERE task_id = ? AND round_num = ? AND agent_id = ?
+                                """,
+                                (now, error_code, task_id, round_num, agent_id),
+                            )
+                            should_retry = False
+                        elif claimed_attempt < 2:
                             conn.execute(
                                 """
                                 UPDATE review_assignments
@@ -5131,11 +5267,18 @@ class KommunEngine:
                     ).fetchone()
                     if notif_row is not None and notif_row["target_agent"]:
                         ag = conn.execute(
-                            "SELECT session_id FROM agents WHERE agent_id = ?",
+                            "SELECT session_id, allowed, locality FROM agents WHERE agent_id = ?",
                             (notif_row["target_agent"],),
                         ).fetchone()
+                        req_row = conn.execute(
+                            "SELECT value FROM project_config WHERE key = 'require_local'"
+                        ).fetchone()
+                        req_local = req_row["value"] == "1" if req_row else False
                         if ag is not None and ag["session_id"]:
                             session_id = str(ag["session_id"])
+                        is_allowed = ag is not None and int(ag["allowed"]) == 1
+                        locality_ok = not (req_local and (ag is None or ag["locality"] != "local"))
+                        agent_eligible = is_allowed and locality_ok
             finally:
                 conn.close()
 
@@ -5143,7 +5286,7 @@ class KommunEngine:
                 continue
 
             final_state = "SKIPPED"
-            if notif_row["target_agent"] == "codex" and session_id:
+            if notif_row["target_agent"] == "codex" and session_id and agent_eligible:
                 msg = (
                     f"[KOMMUNAI_NOTIFICATION_ID={nid}] "
                     f"{notif_row['event_type']} task={notif_row['task_id']} round={notif_row['round_num']}"
@@ -5176,7 +5319,14 @@ class KommunEngine:
         return dispatched, uncertain
 
     def _try_send_codex_queue(self, session_id: str, message: str) -> str:
-        codex_bin = os.environ.get("PAIR_CODEX") or shutil.which("codex")
+        pair_codex = os.environ.get("PAIR_CODEX")
+        codex_bin: str | None = None
+        if pair_codex:
+            p = Path(pair_codex)
+            if p.is_absolute() and p.is_file():
+                codex_bin = str(p)
+        if not codex_bin:
+            codex_bin = shutil.which("codex")
         if not codex_bin:
             return "SKIPPED"
 
