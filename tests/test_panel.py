@@ -425,11 +425,6 @@ class PanelTest(Repo):
             h1.get("content-security-policy"), h2.get("content-security-policy")
         )
 
-        # Verify HEAD works on both routes with empty body.
-        head_status, _, head_body = self._request("HEAD", "/api/state")
-        self.assertEqual(head_status, 200)
-        self.assertEqual(head_body, b"")
-
     def test_foreign_host_returns_403(self):
         bad_hosts = [
             f"evil.example:{self.port}",
@@ -445,16 +440,23 @@ class PanelTest(Repo):
                 self.assertEqual(
                     status, 403, f"Expected 403 for Host={bad_host!r} on {path}"
                 )
+        head_status, _, head_body = self._request(
+            "HEAD", "/api/state", host=f"evil.example:{self.port}"
+        )
+        self.assertEqual(head_status, 403)
+        self.assertEqual(head_body, b"")
 
     def test_non_get_methods_return_405(self):
-        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PROPFIND"):
+        for method in ("HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PROPFIND"):
             body = b'{"action":"mutate"}' if method in ("POST", "PUT", "PATCH") else None
             for path in ("/", "/api/state"):
-                status, headers, _ = self._request(method, path, body=body)
+                status, headers, raw = self._request(method, path, body=body)
                 self.assertEqual(
                     status, 405, f"Expected 405 for {method} {path}"
                 )
-                self.assertEqual(headers.get("allow"), "GET, HEAD")
+                self.assertEqual(headers.get("allow"), "GET")
+                if method == "HEAD":
+                    self.assertEqual(raw, b"")
 
     def test_unknown_paths_return_404(self):
         unknown_paths = (
@@ -492,8 +494,15 @@ class PanelTest(Repo):
         asg_states = {
             a["agent_id"]: a["state"] for a in reviewing_round["assignments"]
         }
-        self.assertEqual(asg_states["claude"], "ACCEPTED")
+        self.assertEqual(asg_states["claude"], "DONE")
         self.assertEqual(asg_states["codex"], "RUNNING")
+        self.assertIsNone(reviewing_round["mandatory_accepted"])
+        self.assertIsNone(reviewing_round["optional_accepted"])
+        self.assertIsNone(reviewing_task["mandatory_accepted"])
+        self.assertIsNone(reviewing_task["optional_accepted"])
+        for asg in reviewing_round["assignments"]:
+            self.assertIsNone(asg["attempt_count"])
+            self.assertIsNone(asg["last_error"])
 
         # Closed round: accepted reports visible, findings sorted HIGH -> MEDIUM -> LOW,
         # fenced fake finding ignored, unverified model flagged, late & rejected separate.
@@ -521,7 +530,10 @@ class PanelTest(Repo):
             [f["location"] for f in codex_rep["findings"]],
             ["src/kommunai/core.py:42", "sample file.txt:1", "docs/readme.md:4"],
         )
-        self.assertNotIn("fake/fenced.py", json.dumps(codex_rep["findings"]))
+        self.assertNotIn(
+            "fake/fenced.py:99",
+            [f["location"] for f in codex_rep["findings"]],
+        )
 
         self.assertEqual(len(closed_round["late_reports"]), 1)
         self.assertEqual(closed_round["late_reports"][0]["agent_id"], "dsh")
@@ -656,6 +668,13 @@ class PanelTest(Repo):
             self.assertIn("Summary (long)", html_text)
             self.assertIn("formatElapsed", html_text)
             self.assertIn("header-project", html_text)
+            self.assertIn("sectionKeys", html_text)
+            self.assertIn("hasActiveTextSelection", html_text)
+            self.assertIn("updateRunningElapsed", html_text)
+            self.assertIn("db_unavailable", html_text)
+            self.assertIn("render_error", html_text)
+            self.assertIn("asg_reviewing_DONE", html_text)
+            self.assertIn("findings-lead-note", html_text)
             # Findings appear before summary inside renderReportColumn.
             col_start = html_text.index("function renderReportColumn")
             col_end = html_text.index("function renderRejectedReport", col_start)
@@ -664,6 +683,165 @@ class PanelTest(Repo):
                 col_src.index("findings_heading"),
                 col_src.index("summary_heading"),
             )
+
+    def test_multiline_findings_and_leading_notes(self):
+        md = (
+            "---\n"
+            "task_id: T1\n"
+            "round: 1\n"
+            "agent: claude\n"
+            "---\n\n"
+            "## Summary\nShort summary.\n\n"
+            "## Findings\n"
+            "Leading note before any finding.\n\n"
+            "- [LOW] docs/a.md:2 - First low finding.\n"
+            "  Continuation line one.\n"
+            "  Continuation line two.\n\n"
+            "- [HIGH] src/app.py:10 - First high finding.\n"
+            "  Detail paragraph.\n"
+            "  ```markdown\n"
+            "  - [HIGH] fake/inside_fence.py:1 - Must not become a finding.\n"
+            "  ```\n"
+        )
+        parsed = panel.parse_report_content(md)
+        self.assertEqual(parsed["findings_notes"], "Leading note before any finding.")
+        self.assertEqual([f["severity"] for f in parsed["findings"]], ["HIGH", "LOW"])
+        self.assertEqual(
+            [f["location"] for f in parsed["findings"]],
+            ["src/app.py:10", "docs/a.md:2"],
+        )
+        high_desc = parsed["findings"][0]["description"]
+        self.assertIn("First high finding.", high_desc)
+        self.assertIn("Detail paragraph.", high_desc)
+        self.assertIn("fake/inside_fence.py:1", high_desc)
+        low_desc = parsed["findings"][1]["description"]
+        self.assertIn("First low finding.", low_desc)
+        self.assertIn("Continuation line one.", low_desc)
+        self.assertIn("Continuation line two.", low_desc)
+
+    def test_two_location_finding_stays_unsplit(self):
+        cases = (
+            "`a.py:3`, `b.py:4` - Both files need the same guard.",
+            "a.py:3, b.py:4 - Both files need the same guard.",
+            "`a.py:3` and `b.py:4` - Both files need the same guard.",
+        )
+        for line in cases:
+            loc, desc = panel._split_finding_location(line)
+            self.assertIsNone(loc, f"Expected unsplit location for {line!r}")
+            self.assertEqual(desc, line)
+
+        single_loc, single_desc = panel._split_finding_location(
+            "`src/a.py:12` - Single location still splits."
+        )
+        self.assertEqual(single_loc, "src/a.py:12")
+        self.assertEqual(single_desc, "Single location still splits.")
+
+    def test_windows_user_profile_paths_masked_in_api(self):
+        md_with_paths = (
+            "---\n"
+            "task_id: T-CLOSED-ROUND\n"
+            "round: 1\n"
+            "agent: claude\n"
+            "---\n\n"
+            "## Summary\n"
+            "Checked C:\\Users\\Some User\\repo\\a.py and c:/users/Jane Doe/repo/b.py.\n\n"
+            "## Findings\n"
+            "Note in \"D:\\USERS\\John Smith\" and C:\\Users\\singleuser.\n\n"
+            "- [HIGH] C:\\Users\\Some User\\repo\\a.py:10 - Failed reading C:/Users/Jane Doe/cfg.ini.\n"
+            "  Extra trace in C:\\Users\\Some User/mixed/trace.log.\n"
+        )
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(
+                "UPDATE rounds SET writer_summary = ? "
+                "WHERE task_id = 'T-CLOSED-ROUND' AND round_num = 1",
+                ("Built in C:\\Users\\Some User\\worktree and c:/users/Jane Doe/out",),
+            )
+            conn.execute(
+                "UPDATE review_submissions SET report_markdown = ? "
+                "WHERE task_id = 'T-CLOSED-ROUND' AND round_num = 1 "
+                "AND agent_id = 'claude' AND disposition = 'ACCEPTED'",
+                (md_with_paths,),
+            )
+
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        text = raw.decode("utf-8")
+        for leaked in ("Some User", "Jane Doe", "John Smith", "singleuser"):
+            self.assertNotIn(leaked, text)
+
+        data = json.loads(text)
+        closed_round = next(
+            t["rounds"][0] for t in data["tasks"] if t["task_id"] == "T-CLOSED-ROUND"
+        )
+        self.assertEqual(
+            closed_round["writer_summary"],
+            "Built in <home>\\worktree and <home>/out",
+        )
+        claude_rep = next(
+            r for r in closed_round["reports"] if r["agent_id"] == "claude"
+        )
+        self.assertEqual(
+            claude_rep["summary"],
+            "Checked <home>\\repo\\a.py and <home>/repo/b.py.",
+        )
+        self.assertEqual(
+            claude_rep["findings_notes"],
+            'Note in "<home>" and <home>.',
+        )
+        self.assertEqual(claude_rep["findings"][0]["location"], "<home>\\repo\\a.py:10")
+        self.assertIn("<home>/cfg.ini", claude_rep["findings"][0]["description"])
+        self.assertIn("<home>/mixed/trace.log", claude_rep["findings"][0]["description"])
+
+    def test_reviewing_round_hides_attempt_count_and_terminal_outcomes(self):
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute(
+                "INSERT INTO review_assignments ("
+                "task_id, round_num, agent_id, is_mandatory, commit_sha, "
+                "state, attempt_count, last_error"
+                ") VALUES "
+                "('T-REVIEWING', 1, 'dsh', 0, ?, 'FAILED', 2, 'TIMEOUT'),"
+                "('T-REVIEWING', 1, 'agy', 0, ?, 'SKIPPED', 0, 'PERMISSION_OR_CONFIG_DENIED')",
+                (self.sha, self.sha),
+            )
+
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        data = json.loads(raw.decode("utf-8"))
+        tasks_by_id = {t["task_id"]: t for t in data["tasks"]}
+
+        rev_task = tasks_by_id["T-REVIEWING"]
+        rev_round = rev_task["rounds"][0]
+        asg_by_agent = {a["agent_id"]: a for a in rev_round["assignments"]}
+        self.assertEqual(asg_by_agent["claude"]["state"], "DONE")
+        self.assertEqual(asg_by_agent["dsh"]["state"], "DONE")
+        self.assertEqual(asg_by_agent["agy"]["state"], "DONE")
+        self.assertEqual(asg_by_agent["codex"]["state"], "RUNNING")
+        for asg in rev_round["assignments"]:
+            self.assertIsNone(asg["attempt_count"])
+            self.assertIsNone(asg["last_error"])
+
+        cur_by_agent = {r["agent_id"]: r for r in rev_task["current_reviewers"]}
+        self.assertEqual(cur_by_agent["claude"]["state"], "DONE")
+        self.assertEqual(cur_by_agent["dsh"]["state"], "DONE")
+        self.assertEqual(cur_by_agent["agy"]["state"], "DONE")
+        self.assertIsNone(rev_round["mandatory_accepted"])
+        self.assertIsNone(rev_round["optional_accepted"])
+        self.assertIsNone(rev_task["mandatory_accepted"])
+        self.assertIsNone(rev_task["optional_accepted"])
+
+        # Closed rounds still show real states, attempt counts, and accepted totals.
+        inc_round = tasks_by_id["T-INCOMPLETE"]["rounds"][0]
+        self.assertEqual(inc_round["assignments"][0]["state"], "FAILED")
+        self.assertEqual(inc_round["assignments"][0]["attempt_count"], 2)
+        self.assertEqual(inc_round["mandatory_accepted"], 0)
+
+    def test_api_state_returns_503_when_db_unreadable(self):
+        self.db.unlink()
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 503)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertIn("error", payload)
 
     def test_missing_state_db_errors_and_creates_nothing(self):
         with tempfile.TemporaryDirectory(prefix="I13 empty ") as tmp_dir:

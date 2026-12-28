@@ -639,6 +639,11 @@
 
     .finding-desc {
       color: var(--text);
+      white-space: pre-wrap;
+    }
+
+    .findings-lead-note {
+      margin-bottom: 8px;
     }
 
     .inline-code {
@@ -827,6 +832,21 @@
           tr: "Yerel panel sunucusuna ulaşılamıyor (son başarılı güncelleme: {time}). 5 saniyede bir yeniden denenecek.",
           en: "Cannot reach the local panel server (last successful update: {time}). Retrying every 5 seconds."
         },
+        conn_db_error_inline: { tr: "Veritabanı okunamıyor", en: "Database unreadable" },
+        conn_db_error_banner: {
+          tr: "Durum veritabanı şu anda okunamıyor (HTTP 503). Son alınan veri gösteriliyor; 5 saniyede bir yeniden denenecek.",
+          en: "State database cannot be read right now (HTTP 503). Showing last loaded state; retrying every 5 seconds."
+        },
+        conn_http_error_inline: { tr: "Sunucu hatası", en: "Server error" },
+        conn_http_error_banner: {
+          tr: "Panel sunucusu beklenmeyen yanıt döndürdü (HTTP {status}). 5 saniyede bir yeniden denenecek.",
+          en: "Panel server returned an unexpected response (HTTP {status}). Retrying every 5 seconds."
+        },
+        conn_render_error_inline: { tr: "Çizim hatası", en: "Render error" },
+        conn_render_error_banner: {
+          tr: "Alınan durum ekrana çizilirken bir hata oluştu.",
+          en: "An error occurred while rendering the loaded state."
+        },
 
         sec_decisions: { tr: "Bekleyen Kararlar", en: "Pending Decisions" },
         sec_tasks: { tr: "Görevler", en: "Tasks" },
@@ -956,6 +976,7 @@
 
         asg_reviewing_PENDING: { tr: "Bekliyor", en: "Waiting" },
         asg_reviewing_RUNNING: { tr: "İnceliyor", en: "Reviewing" },
+        asg_reviewing_DONE: { tr: "Bitti", en: "Done" },
         asg_reviewing_ACCEPTED: { tr: "Teslim etti", en: "Submitted" },
         asg_reviewing_FAILED: { tr: "Başarısız", en: "Failed" },
         asg_reviewing_SKIPPED: { tr: "Atlandı", en: "Skipped" },
@@ -963,6 +984,7 @@
 
         asg_closed_PENDING: { tr: "Bekliyor", en: "Pending" },
         asg_closed_RUNNING: { tr: "Çalışıyor", en: "Running" },
+        asg_closed_DONE: { tr: "Bitti", en: "Done" },
         asg_closed_ACCEPTED: { tr: "Kabul edildi", en: "Accepted" },
         asg_closed_FAILED: { tr: "Başarısız", en: "Failed" },
         asg_closed_SKIPPED: { tr: "Atlandı", en: "Skipped" },
@@ -1168,19 +1190,56 @@
         return base;
       }
 
-      function labelAssignmentState(asgState, isReviewing, startedAt) {
+      function labelAssignmentState(asgState, isReviewing, startedAt, referenceIso) {
         if (!asgState) {
           return t("asg_waiting_round");
         }
         const prefix = isReviewing ? "asg_reviewing_" : "asg_closed_";
         const base = t(prefix + asgState);
         if (asgState === "RUNNING" && startedAt) {
-          const elapsed = formatElapsed(startedAt, state.data && state.data.generated_at);
+          const refIso = referenceIso || (state.data && state.data.generated_at);
+          const elapsed = formatElapsed(startedAt, refIso);
           if (elapsed) {
             return base + ", " + elapsed;
           }
         }
         return base;
+      }
+
+      function makeAssignmentBadge(asgState, isReviewing, startedAt) {
+        const node = badge(
+          labelAssignmentState(asgState, isReviewing, startedAt),
+          toneAssignmentState(asgState)
+        );
+        if (asgState === "RUNNING" && startedAt) {
+          node.dataset.runningStartedAt = startedAt;
+          node.dataset.runningReviewing = isReviewing ? "1" : "0";
+        }
+        return node;
+      }
+
+      function updateRunningElapsed(referenceIso) {
+        const nodes = document.querySelectorAll("[data-running-started-at]");
+        for (let i = 0; i < nodes.length; i += 1) {
+          const node = nodes[i];
+          const startedAt = node.dataset.runningStartedAt;
+          const isReviewing = node.dataset.runningReviewing === "1";
+          const nextText = labelAssignmentState("RUNNING", isReviewing, startedAt, referenceIso);
+          if (node.textContent !== nextText) {
+            node.textContent = nextText;
+          }
+        }
+      }
+
+      function hasActiveTextSelection() {
+        if (typeof window.getSelection !== "function") {
+          return false;
+        }
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+          return false;
+        }
+        return String(sel.toString()).length > 0;
       }
 
       function toneAssignmentState(state) {
@@ -1245,8 +1304,17 @@
         selectedTaskId: null,
         closedOpen: false,
         summaryOpenMap: Object.create(null),
-        connected: true,
+        sectionKeys: {
+          header: null,
+          decisions: null,
+          tasks: null,
+          detail: null,
+          agents: null
+        },
+        errorKind: null,
+        errorStatus: null,
         lastSuccessAt: null,
+        renderDeferred: false,
         inFlight: false
       };
 
@@ -1293,7 +1361,7 @@
       });
 
       function renderConnectionState() {
-        if (state.connected) {
+        if (!state.errorKind) {
           dom.connBanner.classList.add("hidden");
           dom.connBanner.textContent = "";
           if (state.lastSuccessAt) {
@@ -1301,8 +1369,22 @@
           } else {
             dom.headerConn.textContent = t("conn_loading");
           }
+          return;
+        }
+
+        dom.connBanner.classList.remove("hidden");
+        if (state.errorKind === "db_unavailable") {
+          dom.connBanner.textContent = t("conn_db_error_banner");
+          dom.headerConn.textContent = t("conn_db_error_inline");
+        } else if (state.errorKind === "render_error") {
+          dom.connBanner.textContent = t("conn_render_error_banner");
+          dom.headerConn.textContent = t("conn_render_error_inline");
+        } else if (state.errorKind === "http_error") {
+          dom.connBanner.textContent = t("conn_http_error_banner", {
+            status: state.errorStatus || "?"
+          });
+          dom.headerConn.textContent = t("conn_http_error_inline");
         } else {
-          dom.connBanner.classList.remove("hidden");
           if (state.lastSuccessAt) {
             const stamp = formatClock(state.lastSuccessAt);
             dom.connBanner.textContent = t("conn_lost_banner_time", { time: stamp });
@@ -1465,10 +1547,7 @@
             item.appendChild(el("span", "", "(" + t("optional_tag") + ")"));
           }
           item.appendChild(
-            badge(
-              labelAssignmentState(rev.state, isReviewing, rev.started_at),
-              toneAssignmentState(rev.state)
-            )
+            makeAssignmentBadge(rev.state, isReviewing, rev.started_at)
           );
           revStrip.appendChild(item);
         });
@@ -1477,7 +1556,24 @@
         return btn;
       }
 
+      function ensureSelectedTask(data) {
+        const tasks = data.tasks || [];
+        const hasSelected = tasks.some(function (task) { return task.task_id === state.selectedTaskId; });
+        if (hasSelected) {
+          return;
+        }
+        const activeTasks = tasks.filter(function (task) { return task.status !== "CLOSED"; });
+        activeTasks.sort(function (a, b) {
+          const prioA = a.status === "AWAITING_USER" ? 0 : 1;
+          const prioB = b.status === "AWAITING_USER" ? 0 : 1;
+          if (prioA !== prioB) return prioA - prioB;
+          return a.task_id.localeCompare(b.task_id);
+        });
+        state.selectedTaskId = activeTasks.length > 0 ? activeTasks[0].task_id : null;
+      }
+
       function renderTasks(data) {
+        ensureSelectedTask(data);
         const tasks = data.tasks || [];
         const activeTasks = tasks.filter(function (task) { return task.status !== "CLOSED"; });
         const closedTasks = tasks.filter(function (task) { return task.status === "CLOSED"; });
@@ -1494,12 +1590,6 @@
           open: activeTasks.length,
           closed: closedTasks.length
         });
-
-        // Ensure selection stays valid or picks first active task on initial load
-        const hasSelected = tasks.some(function (task) { return task.task_id === state.selectedTaskId; });
-        if (!hasSelected) {
-          state.selectedTaskId = activeTasks.length > 0 ? activeTasks[0].task_id : null;
-        }
 
         const activeFrag = document.createDocumentFragment();
         if (activeTasks.length === 0) {
@@ -1581,19 +1671,21 @@
         col.appendChild(meta);
 
         col.appendChild(el("div", "report-subhead", t("findings_heading")));
-        if (report.findings && report.findings.length > 0) {
+        const hasFindings = Boolean(report.findings && report.findings.length > 0);
+        if (report.findings_notes) {
+          const noteP = el("p", "report-text" + (hasFindings ? " findings-lead-note" : ""));
+          appendFormattedText(noteP, report.findings_notes);
+          col.appendChild(noteP);
+        }
+        if (hasFindings) {
           const list = el("ul", "findings-list");
           report.findings.forEach(function (f) {
             list.appendChild(renderFindingItem(f));
           });
           col.appendChild(list);
-        } else {
+        } else if (!report.findings_notes) {
           const noteP = el("p", "report-text");
-          if (report.findings_notes) {
-            appendFormattedText(noteP, report.findings_notes);
-          } else {
-            noteP.textContent = t("no_findings_text");
-          }
+          noteP.textContent = t("no_findings_text");
           col.appendChild(noteP);
         }
 
@@ -1663,7 +1755,10 @@
         const table = el("table");
         const thead = el("thead");
         const headRow = el("tr");
-        [t("col_reviewer"), t("col_role"), t("col_status"), t("col_attempt")].forEach(function (label) {
+        const headers = isReviewing
+          ? [t("col_reviewer"), t("col_role"), t("col_status")]
+          : [t("col_reviewer"), t("col_role"), t("col_status"), t("col_attempt")];
+        headers.forEach(function (label) {
           const th = el("th", "", label);
           th.scope = "col";
           headRow.appendChild(th);
@@ -1678,16 +1773,18 @@
           tr.appendChild(el("td", "", asg.is_mandatory ? t("mandatory_tag") : t("optional_tag")));
           const statusTd = el("td");
           statusTd.appendChild(
-            badge(
-              labelAssignmentState(asg.state, isReviewing, asg.started_at),
-              toneAssignmentState(asg.state)
-            )
+            makeAssignmentBadge(asg.state, isReviewing, asg.started_at)
           );
           if (!isReviewing && asg.last_error) {
             statusTd.appendChild(el("div", "section-subtitle", t("reason_label", { reason: labelRejectionReason(asg.last_error) })));
           }
           tr.appendChild(statusTd);
-          tr.appendChild(el("td", "mono", String(asg.attempt_count)));
+          if (!isReviewing) {
+            const attemptText = (asg.attempt_count === null || asg.attempt_count === undefined)
+              ? "-"
+              : String(asg.attempt_count);
+            tr.appendChild(el("td", "mono", attemptText));
+          }
           tbody.appendChild(tr);
         });
         table.appendChild(tbody);
@@ -1917,32 +2014,121 @@
         dom.agentsBody.replaceChildren(wrap);
       }
 
-      function renderAll(data) {
-        const prevX = window.scrollX;
-        const prevY = window.scrollY;
-        const activeFocusKey = (
-          document.activeElement &&
-          document.activeElement.dataset &&
-          document.activeElement.dataset.focusKey
-        ) ? document.activeElement.dataset.focusKey : null;
+      function tasksSnapshot(data) {
+        const tasks = (data.tasks || []).map(function (task) {
+          return {
+            task_id: task.task_id,
+            title: task.title,
+            is_core: task.is_core,
+            writer_id: task.writer_id,
+            status: task.status,
+            current_round: task.current_round,
+            current_round_state: task.current_round_state,
+            turn_role: task.turn_role,
+            turn_owner: task.turn_owner,
+            current_reviewers: task.current_reviewers || []
+          };
+        });
+        return JSON.stringify({
+          selectedTaskId: state.selectedTaskId,
+          tasks: tasks
+        });
+      }
 
-        renderHeader(data);
-        renderDecisions(data);
-        renderTasks(data);
-        renderDetail(data);
-        renderAgents(data);
+      function detailSnapshot(data) {
+        const tasks = data.tasks || [];
+        const task = tasks.find(function (item) {
+          return item.task_id === state.selectedTaskId;
+        }) || null;
+        const lockAgent = (
+          task && data.lock && data.lock.held && data.lock.task_id === task.task_id
+        ) ? data.lock.agent_id : null;
+        return JSON.stringify({
+          task: task,
+          lockAgent: lockAgent
+        });
+      }
+
+      function renderAll(data) {
+        ensureSelectedTask(data);
+
+        const nextKeys = {
+          header: JSON.stringify({
+            project: data.project || null,
+            lock: data.lock || null
+          }),
+          decisions: JSON.stringify({
+            pending_decisions: data.pending_decisions || [],
+            uncertain: (data.notifications && data.notifications.uncertain) || 0
+          }),
+          tasks: tasksSnapshot(data),
+          detail: detailSnapshot(data),
+          agents: JSON.stringify(data.agents || [])
+        };
+
+        const headerChanged = nextKeys.header !== state.sectionKeys.header;
+        const decisionsChanged = nextKeys.decisions !== state.sectionKeys.decisions;
+        const tasksChanged = nextKeys.tasks !== state.sectionKeys.tasks;
+        const detailChanged = nextKeys.detail !== state.sectionKeys.detail;
+        const agentsChanged = nextKeys.agents !== state.sectionKeys.agents;
+        const anySectionChanged = (
+          headerChanged || decisionsChanged || tasksChanged || detailChanged || agentsChanged
+        );
+
+        let prevX = 0;
+        let prevY = 0;
+        let activeFocusKey = null;
+        if (anySectionChanged) {
+          prevX = window.scrollX;
+          prevY = window.scrollY;
+          activeFocusKey = (
+            document.activeElement &&
+            document.activeElement.dataset &&
+            document.activeElement.dataset.focusKey
+          ) ? document.activeElement.dataset.focusKey : null;
+        }
+
+        if (headerChanged) {
+          renderHeader(data);
+          state.sectionKeys.header = nextKeys.header;
+        }
+        if (decisionsChanged) {
+          renderDecisions(data);
+          state.sectionKeys.decisions = nextKeys.decisions;
+        }
+        if (tasksChanged) {
+          renderTasks(data);
+          state.sectionKeys.tasks = nextKeys.tasks;
+        }
+        if (detailChanged) {
+          renderDetail(data);
+          state.sectionKeys.detail = nextKeys.detail;
+        }
+        if (agentsChanged) {
+          renderAgents(data);
+          state.sectionKeys.agents = nextKeys.agents;
+        }
+
+        updateRunningElapsed(data.generated_at);
         renderConnectionState();
 
-        if (activeFocusKey) {
-          const candidates = document.querySelectorAll("[data-focus-key]");
-          for (let i = 0; i < candidates.length; i += 1) {
-            if (candidates[i].dataset.focusKey === activeFocusKey) {
-              candidates[i].focus({ preventScroll: true });
-              break;
+        if (anySectionChanged) {
+          const currentFocusKey = (
+            document.activeElement &&
+            document.activeElement.dataset &&
+            document.activeElement.dataset.focusKey
+          ) ? document.activeElement.dataset.focusKey : null;
+          if (activeFocusKey && currentFocusKey !== activeFocusKey) {
+            const candidates = document.querySelectorAll("[data-focus-key]");
+            for (let i = 0; i < candidates.length; i += 1) {
+              if (candidates[i].dataset.focusKey === activeFocusKey) {
+                candidates[i].focus({ preventScroll: true });
+                break;
+              }
             }
           }
+          window.scrollTo(prevX, prevY);
         }
-        window.scrollTo(prevX, prevY);
       }
 
       function selectTask(taskId) {
@@ -1953,9 +2139,15 @@
           });
           if (target && target.status === "CLOSED") {
             state.closedOpen = true;
+            dom.closedDetails.open = true;
           }
-          renderTasks(state.data);
-          renderDetail(state.data);
+          try {
+            renderAll(state.data);
+          } catch (_renderErr) {
+            state.errorKind = "render_error";
+            state.errorStatus = null;
+            renderConnectionState();
+          }
         }
       }
 
@@ -1965,20 +2157,48 @@
         }
         state.inFlight = true;
         fetch("/api/state", { cache: "no-store" })
-          .then(function (resp) {
-            if (!resp.ok) {
-              throw new Error("HTTP " + resp.status);
+          .then(
+            function (resp) {
+              if (!resp.ok) {
+                const err = new Error("HTTP " + resp.status);
+                err.kind = resp.status === 503 ? "db_unavailable" : "http_error";
+                err.status = resp.status;
+                throw err;
+              }
+              return resp.json().catch(function () {
+                const err = new Error("Invalid JSON");
+                err.kind = "http_error";
+                err.status = resp.status;
+                throw err;
+              });
+            },
+            function () {
+              const err = new Error("Network error");
+              err.kind = "unreachable";
+              throw err;
             }
-            return resp.json();
-          })
+          )
           .then(function (data) {
             state.data = data;
-            state.connected = true;
+            state.errorKind = null;
+            state.errorStatus = null;
             state.lastSuccessAt = new Date();
-            renderAll(data);
+            if (hasActiveTextSelection()) {
+              state.renderDeferred = true;
+              return;
+            }
+            state.renderDeferred = false;
+            try {
+              renderAll(data);
+            } catch (_renderErr) {
+              state.errorKind = "render_error";
+              state.errorStatus = null;
+              renderConnectionState();
+            }
           })
-          .catch(function () {
-            state.connected = false;
+          .catch(function (err) {
+            state.errorKind = (err && err.kind) ? err.kind : "unreachable";
+            state.errorStatus = (err && err.status) ? err.status : null;
             renderConnectionState();
           })
           .finally(function () {

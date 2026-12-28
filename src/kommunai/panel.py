@@ -12,6 +12,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import textwrap
 from typing import Any
 import webbrowser
 
@@ -40,19 +41,53 @@ _SEVERITY_ORDER: dict[str, int] = {
 }
 
 _SAFE_CODE_RE = re.compile(r"^[A-Z0-9_]+(?::[A-Z0-9_]+)?$")
-_LOCATION_WITH_LINE_RE = re.compile(r"^(.+):(\d+(?:[-:]\d+)?)$")
+_LOCATION_WITH_LINE_RE = re.compile(
+    r"^((?:[A-Za-z]:)?[^:`,;]+):(\d+(?:[-:]\d+)?)$"
+)
 _BACKTICK_LOC_PREFIX_RE = re.compile(
-    r"^`([^`]+:\d+(?:[-:]\d+)?)`\s*(?:[-\u2013\u2014:]\s*)?(.*)$"
+    r"^`((?:[A-Za-z]:)?[^:`,;]+:\d+(?:[-:]\d+)?)`(?::\s+|\s+[-\u2013\u2014]\s+|\s+)(.*)$"
 )
 _BARE_LOC_PREFIX_RE = re.compile(
-    r"^([^\s`]+:\d+(?:[-:]\d+)?)\s*(?:[-\u2013\u2014:]\s+)(.*)$"
+    r"^((?:[A-Za-z]:)?[^\s:`,;]+:\d+(?:[-:]\d+)?)(?::\s+|\s+[-\u2013\u2014]\s+)(.*)$"
+)
+_SECOND_LOC_CONNECTOR_RE = re.compile(
+    r"^(?:and|ve|or|veya|&|\+|/)\s+`?(?:[A-Za-z]:)?[^:\s`,;]+:\d+",
+    re.IGNORECASE,
 )
 _SEP_SPLIT_RE = re.compile(r"\s+[-\u2013\u2014]\s+")
 _MAX_DISCARD_BODY_BYTES = 65536
 
+_REVIEWING_DONE_STATES = frozenset({"ACCEPTED", "FAILED", "SKIPPED"})
+
+_WIN_PROFILE_PREFIX = r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]+Users[\\/]+"
+_WIN_USER_SEGMENT_WITH_SPACE = (
+    r"[^\s\\/:*?\"<>|'`,;()\[\]{}]"
+    r"(?:[^\\/:*?\"<>|\r\n\t'`,;()\[\]{}]*"
+    r"[^\s\\/:*?\"<>|'`,;()\[\]{}])?"
+)
+_WIN_USER_SEGMENT_SINGLE = (
+    r"[^\s\\/:*?\"<>|'`,;()\[\]{}]*"
+    r"[^\s\\/:*?\"<>|'`,;()\[\]{}.]"
+)
+_WINDOWS_USER_PROFILE_RE = re.compile(
+    rf"(?:{_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=[\\/])"
+    rf"|(?<=\"){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=\")"
+    rf"|(?<='){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=')"
+    rf"|(?<=`){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=`)"
+    rf"|(?<=\(){_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_WITH_SPACE}(?=\))"
+    rf"|{_WIN_PROFILE_PREFIX}{_WIN_USER_SEGMENT_SINGLE})",
+    re.IGNORECASE,
+)
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _mask_user_paths(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _WINDOWS_USER_PROFILE_RE.sub("<home>", value)
 
 
 def _sanitize_code(value: str | None) -> str | None:
@@ -87,13 +122,15 @@ def _split_finding_location(rest: str) -> tuple[str | None, str]:
     if bt_match is not None:
         loc = bt_match.group(1).strip()
         desc = bt_match.group(2).strip()
-        return loc, desc or text
+        if desc and not _SECOND_LOC_CONNECTOR_RE.match(desc):
+            return loc, desc
 
     bare_match = _BARE_LOC_PREFIX_RE.match(text)
     if bare_match is not None:
         loc = bare_match.group(1).strip()
         desc = bare_match.group(2).strip()
-        return loc, desc or text
+        if desc:
+            return loc, desc
 
     return None, text
 
@@ -108,6 +145,7 @@ def parse_report_content(report_markdown: str) -> dict[str, Any]:
     summary_lines: list[str] = []
     findings_notes: list[str] = []
     findings: list[dict[str, Any]] = []
+    current_finding_extra: list[str] | None = None
 
     fence_char: str | None = None
     fence_len = 0
@@ -118,7 +156,10 @@ def parse_report_content(report_markdown: str) -> dict[str, Any]:
             if current_h2 == "Summary":
                 summary_lines.append(line)
             elif current_h2 == "Findings":
-                findings_notes.append(line)
+                if current_finding_extra is not None:
+                    current_finding_extra.append(line)
+                else:
+                    findings_notes.append(line)
             if reports._is_fence_close(line, fence_char, fence_len):
                 fence_char = None
                 fence_len = 0
@@ -130,7 +171,10 @@ def parse_report_content(report_markdown: str) -> dict[str, Any]:
             if current_h2 == "Summary":
                 summary_lines.append(line)
             elif current_h2 == "Findings":
-                findings_notes.append(line)
+                if current_finding_extra is not None:
+                    current_finding_extra.append(line)
+                else:
+                    findings_notes.append(line)
             continue
 
         heading = reports._parse_heading(line)
@@ -138,10 +182,15 @@ def parse_report_content(report_markdown: str) -> dict[str, Any]:
             level, title = heading
             if level <= 2:
                 current_h2 = title if level == 2 else None
+                if current_h2 != "Findings":
+                    current_finding_extra = None
             elif current_h2 == "Summary":
                 summary_lines.append(line)
             elif current_h2 == "Findings":
-                findings_notes.append(line)
+                if current_finding_extra is not None:
+                    current_finding_extra.append(line)
+                else:
+                    findings_notes.append(line)
             continue
 
         if current_h2 == "Summary":
@@ -152,20 +201,44 @@ def parse_report_content(report_markdown: str) -> dict[str, Any]:
             if reports._TAGGED_FINDING_RE.match(line):
                 close_idx = line.index("]")
                 severity = line[3:close_idx]
-                rest = line[close_idx + 1 :].strip()
+                rest = _mask_user_paths(line[close_idx + 1 :].strip()) or ""
                 location, description = _split_finding_location(rest)
+                extra_lines: list[str] = []
                 findings.append(
                     {
                         "severity": severity,
                         "location": location,
                         "description": description,
                         "raw": rest,
+                        "_extra_lines": extra_lines,
                     }
                 )
+                current_finding_extra = extra_lines
+            elif current_finding_extra is not None:
+                current_finding_extra.append(line)
             else:
                 findings_notes.append(line)
 
-    findings.sort(key=lambda item: _SEVERITY_ORDER.get(item["severity"], 99))
+    final_findings: list[dict[str, Any]] = []
+    for item in findings:
+        extra = item.pop("_extra_lines")
+        while extra and not extra[0]:
+            extra.pop(0)
+        while extra and not extra[-1]:
+            extra.pop()
+        if extra:
+            extra_text = _mask_user_paths(textwrap.dedent("\n".join(extra))) or ""
+            item["description"] = (
+                f"{item['description']}\n{extra_text}"
+                if item["description"]
+                else extra_text
+            )
+            item["raw"] = (
+                f"{item['raw']}\n{extra_text}" if item["raw"] else extra_text
+            )
+        final_findings.append(item)
+
+    final_findings.sort(key=lambda item: _SEVERITY_ORDER.get(item["severity"], 99))
 
     while summary_lines and not summary_lines[0]:
         summary_lines.pop(0)
@@ -177,9 +250,9 @@ def parse_report_content(report_markdown: str) -> dict[str, Any]:
         findings_notes.pop()
 
     return {
-        "summary": "\n".join(summary_lines),
-        "findings": findings,
-        "findings_notes": "\n".join(findings_notes),
+        "summary": _mask_user_paths("\n".join(summary_lines)) or "",
+        "findings": final_findings,
+        "findings_notes": _mask_user_paths("\n".join(findings_notes)) or "",
     }
 
 
@@ -381,12 +454,20 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
             asg_rows = assignments_by_round.get((tid, rnum), [])
             asg_items: list[dict[str, Any]] = []
             for arow in asg_rows:
+                raw_asg_state = str(arow["state"])
+                visible_asg_state = (
+                    "DONE"
+                    if reports_hidden and raw_asg_state in _REVIEWING_DONE_STATES
+                    else raw_asg_state
+                )
                 asg_items.append(
                     {
                         "agent_id": str(arow["agent_id"]),
                         "is_mandatory": bool(int(arow["is_mandatory"]) == 1),
-                        "state": str(arow["state"]),
-                        "attempt_count": int(arow["attempt_count"]),
+                        "state": visible_asg_state,
+                        "attempt_count": (
+                            None if reports_hidden else int(arow["attempt_count"])
+                        ),
                         "started_at": arow["started_at"],
                         "finished_at": arow["finished_at"],
                         "last_error": (
@@ -399,22 +480,28 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
 
             if asg_rows:
                 mand_total = sum(1 for a in asg_rows if int(a["is_mandatory"]) == 1)
-                mand_accepted = sum(
-                    1
-                    for a in asg_rows
-                    if int(a["is_mandatory"]) == 1 and str(a["state"]) == "ACCEPTED"
-                )
                 opt_total = sum(1 for a in asg_rows if int(a["is_mandatory"]) == 0)
-                opt_accepted = sum(
-                    1
-                    for a in asg_rows
-                    if int(a["is_mandatory"]) == 0 and str(a["state"]) == "ACCEPTED"
-                )
+                if reports_hidden:
+                    mand_accepted: int | None = None
+                    opt_accepted: int | None = None
+                else:
+                    mand_accepted = sum(
+                        1
+                        for a in asg_rows
+                        if int(a["is_mandatory"]) == 1
+                        and str(a["state"]) == "ACCEPTED"
+                    )
+                    opt_accepted = sum(
+                        1
+                        for a in asg_rows
+                        if int(a["is_mandatory"]) == 0
+                        and str(a["state"]) == "ACCEPTED"
+                    )
             else:
                 mand_total = len(mand_reviewers)
-                mand_accepted = 0
                 opt_total = len(opt_reviewers)
-                opt_accepted = 0
+                mand_accepted = None if reports_hidden else 0
+                opt_accepted = None if reports_hidden else 0
 
             accepted_reports: list[dict[str, Any]] = []
             late_reports: list[dict[str, Any]] = []
@@ -444,7 +531,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 "state": rstate,
                 "commit_sha": rrow["commit_sha"],
                 "tree_sha": rrow["tree_sha"],
-                "writer_summary": rrow["writer_summary"],
+                "writer_summary": _mask_user_paths(rrow["writer_summary"]),
                 "opened_at": str(rrow["opened_at"]),
                 "closed_at": rrow["closed_at"],
                 "reports_hidden": reports_hidden,
@@ -741,22 +828,27 @@ class PanelRequestHandler(BaseHTTPRequestHandler):
             head_only=head_only,
         )
 
-    def _handle_method_not_allowed(self) -> None:
+    def _handle_method_not_allowed(self, *, head_only: bool = False) -> None:
         self._discard_small_request_body()
         if not self._is_allowed_host():
-            self._send_json_error(HTTPStatus.FORBIDDEN, "Forbidden host header")
+            self._send_json_error(
+                HTTPStatus.FORBIDDEN,
+                "Forbidden host header",
+                head_only=head_only,
+            )
             return
         self._send_json_error(
             HTTPStatus.METHOD_NOT_ALLOWED,
             "Method not allowed",
-            extra_headers={"Allow": "GET, HEAD"},
+            extra_headers={"Allow": "GET"},
+            head_only=head_only,
         )
 
     def do_GET(self) -> None:
         self._handle_read(head_only=False)
 
     def do_HEAD(self) -> None:
-        self._handle_read(head_only=True)
+        self._handle_method_not_allowed(head_only=True)
 
     do_POST = _handle_method_not_allowed
     do_PUT = _handle_method_not_allowed
