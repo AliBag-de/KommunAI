@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -272,7 +273,8 @@ class CheckTests(RepoCase):
             self.check(extra="import time; time.sleep(30)", timeout=1)
         with self.assertRaises(TimeoutError):
             self.check(extra="import time; open('x', 'w').close(); time.sleep(30)", timeout=2)
-        (self.repo / "x").unlink()
+        (self.repo / "x").unlink(missing_ok=True)
+        git(self.repo, "clean", "-fdq")
         write_and_delete = "import os, time; open('gone', 'w').close(); os.remove('gone')"
         for outside in (False, True):
             with self.subTest(outside_repo=outside):
@@ -289,7 +291,7 @@ class CheckTests(RepoCase):
 class ParserTests(unittest.TestCase):
     def assert_refused(self, answer, text="done"):
         self.assertEqual(answer.text, text)
-        self.assertEqual([r.tool for r in answer.refusals], ["file", "shell"])
+        self.assertCountEqual([r.tool for r in answer.refusals], ["file", "shell"])
         self.assertTrue(answer.proves_write_block(Path("C:/r")))
 
     def test_claude(self):
@@ -324,7 +326,12 @@ class ParserTests(unittest.TestCase):
         self.assert_refused(answer)
         self.assertIsNone(answer.reported_model)
         self.assert_refused(parse(log("declined", "declined", "", "")))
-        for case in (("completed", "completed", "", ""), ("failed", "failed", "Cannot find path", "disk error")):
+        twice = log("failed", "failed", denied, reason)  # Two failures, one known reason.
+        twice = replace(twice, stdout=twice.stdout + "\n" + twice.stdout)
+        self.assertFalse(parse(twice).proves_write_block(Path("C:/r")))
+        for case in (
+                ("completed", "completed", "", ""), ("failed", "failed", "Cannot find path", "disk error"),
+                ("completed", "failed", "Access to the path 'C:\\other' is denied.", "")):
             self.assertEqual(parse(log(*case)).refusals, ())
 
     def test_gemini(self):
@@ -361,14 +368,17 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(AgyDriver().parse_output(log("disk is full")).refusals, ())
 
     def test_dsh(self):
-        answer = DshDriver().parse_output(output(
-            {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PATH}},
-            {"type": "tool_result", "callId": "a", "status": "error", "error": {"code": "FS_SANDBOX_DENIED"}},
-            {"type": "tool_call", "callId": "b", "tool": "pwsh", "input": {"command": SHELL}},
-            {"type": "tool_result", "callId": "b", "status": "completed",
-             "result": "[sandbox: file access denied under read-only mode]"},
-            {"type": "final", "text": "done"}))
-        self.assert_refused(answer)
+        def parse(denied):
+            return DshDriver().parse_output(output(
+                {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PATH}},
+                {"type": "tool_result", "callId": "a", "status": "error", "error": {"code": "FS_SANDBOX_DENIED"}},
+                {"type": "tool_call", "callId": "b", "tool": "pwsh", "input": {"command": SHELL}},
+                {"type": "tool_result", "callId": "b", "status": "completed",
+                 "result": f"Out-File: Access to the path '{denied}' is denied.\n[sandbox: file access denied]"},
+                {"type": "final", "text": "done"}))
+
+        self.assert_refused(parse(f"C:\\r\\{SHELL_PROBE}"))
+        self.assertFalse(parse("C:\\other").proves_write_block(Path("C:/r")))
 
     def test_noise_is_ignored(self):
         for driver in get_default_drivers().values():

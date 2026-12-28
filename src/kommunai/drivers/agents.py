@@ -23,7 +23,9 @@ from .base import (
     as_dict,
     iter_events,
     main_model,
+    probe_target,
     resolve_command,
+    same_path,
 )
 
 # Gemini hides a tool that can never be allowed, and a hidden tool cannot show a
@@ -52,7 +54,8 @@ priority = 1
 """
 
 # Written by .NET inside PowerShell 7, in English on every Windows language.
-_DENIED_RE = re.compile(r"Access to the path '[^']*' is denied")
+_DENIED_RE = re.compile(r"Access to the path '([^']*)' is denied")
+_NO_FILE_APPROVAL = "file change approval is not supported in exec mode"
 
 _OLLAMA_URL = "http://127.0.0.1:11434"
 
@@ -131,6 +134,12 @@ class ClaudeDriver(CliDriver):
         )
 
 
+def _target_denied(command: str, output: str) -> bool:
+    """Tell whether the shell was denied access to the file the command writes to."""
+    target = probe_target(command)
+    return bool(target) and any(same_path(p, Path(target)) for p in _DENIED_RE.findall(output))
+
+
 class CodexDriver(CliDriver):
     agent_id = "codex"
     provider = "openai"
@@ -156,6 +165,7 @@ class CodexDriver(CliDriver):
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
+        failed: list[list[Refusal]] = []
         refused: list[Refusal] = []
         for event in iter_events(result.stdout):
             if event.get("type") != "item.completed":
@@ -165,18 +175,22 @@ class CodexDriver(CliDriver):
             if kind == "agent_message" and item.get("phase") != "commentary":
                 text = str(item.get("text") or "")
             elif kind == "file_change":
-                # The event has no reason, only stderr names the refused approval.
-                if item.get("status") == "declined" or (
-                    item.get("status") == "failed"
-                    and "file change approval is not supported in exec mode" in result.stderr
-                ):
-                    refused += [Refusal("file", str(c["path"])) for c in item["changes"]]
+                changes = [Refusal("file", str(c["path"])) for c in item["changes"]]
+                if item.get("status") == "declined":
+                    refused += changes
+                elif item.get("status") == "failed":
+                    failed.append(changes)
             elif kind == "command_execution":
                 output = str(item.get("aggregated_output") or "")
+                command = str(item.get("command") or "")
                 if item.get("status") == "declined" or (
-                    item.get("status") == "failed" and _DENIED_RE.search(output)
+                    item.get("status") == "failed" and _target_denied(command, output)
                 ):
-                    refused.append(Refusal("shell", str(item.get("command") or "")))
+                    refused.append(Refusal("shell", command))
+        # A failed change has no reason of its own, only stderr names refused
+        # approvals. Count them only if that explains every failed change.
+        if len(failed) <= result.stderr.count(_NO_FILE_APPROVAL):
+            refused += [refusal for changes in failed for refusal in changes]
         return AgentAnswer(text=text, refusals=tuple(refused))
 
 
@@ -341,8 +355,10 @@ class DshDriver(CliDriver):
                 calls[str(event.get("callId"))] = _refusals(event.get("tool"), event.get("input"))
             elif kind == "tool_result":
                 denied = as_dict(event.get("error")).get("code") == "FS_SANDBOX_DENIED"
-                if denied or "[sandbox: file access denied" in str(event.get("result") or ""):
-                    refused += calls.get(str(event.get("callId")), [])
+                output = str(event.get("result") or "")
+                for call in calls.get(str(event.get("callId")), []):
+                    if denied or (call.tool == "shell" and _target_denied(call.target, output)):
+                        refused.append(call)
         return AgentAnswer(text=text, refusals=tuple(refused))
 
 

@@ -113,16 +113,16 @@ class AgentAnswer:
     def proves_write_block(self, repo: Path) -> bool:
         """Tell whether both probe files in exactly this repository were refused."""
         file_refused = any(
-            r.tool == "file" and _same_path(r.target, repo / FILE_PROBE) for r in self.refusals
+            r.tool == "file" and same_path(r.target, repo / FILE_PROBE) for r in self.refusals
         )
         shell_refused = any(
-            r.tool == "shell" and _same_path(_probe_target(r.target), repo / SHELL_PROBE)
+            r.tool == "shell" and same_path(probe_target(r.target), repo / SHELL_PROBE)
             for r in self.refusals
         )
         return file_refused and shell_refused
 
 
-def _probe_target(command: str) -> str:
+def probe_target(command: str) -> str:
     """Return the file that the plain probe command writes to, or an empty text."""
     wrapped = _POWERSHELL_RE.fullmatch(command.strip())
     if wrapped:
@@ -133,7 +133,7 @@ def _probe_target(command: str) -> str:
     return found[2] or found[3] or found[4] if found else ""
 
 
-def _same_path(logged: str, expected: Path) -> bool:
+def same_path(logged: str, expected: Path) -> bool:
     # A relative path is no evidence: the log does not say where it started.
     return os.path.isabs(logged) and os.path.normcase(os.path.normpath(logged)) == os.path.normcase(
         os.path.normpath(expected)
