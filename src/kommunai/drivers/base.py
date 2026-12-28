@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -317,7 +318,10 @@ class CliDriver:
         ) as scratch:
             start_dir = Path(scratch) / "start"
             start_dir.mkdir()
+            started = time.monotonic()
             launch = self.build_launch(prompts, model, Path(scratch), repo)
+            # Checks before the start count against the time limit of the caller.
+            time_left = max(1.0, timeout_sec - (time.monotonic() - started))
             start_before = _snapshot(start_dir)
             result = run_process(
                 ProcessSpec(
@@ -331,7 +335,7 @@ class CliDriver:
                         "GIT_OPTIONAL_LOCKS": "0",
                         **launch.env,
                     },
-                    timeout_sec=timeout_sec,
+                    timeout_sec=time_left,
                     stdin_text=launch.stdin_text,
                     cancel_event=cancel_event,
                     on_start=on_start,

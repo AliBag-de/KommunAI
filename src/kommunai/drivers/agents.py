@@ -7,6 +7,7 @@ Every option set below was measured on Windows with a real write attempt; see
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import urllib.request
@@ -96,7 +97,34 @@ _DSH_DISABLED = (
     "tool-agent-team",
     "tool-plugin-manager",
 )
-_DSH_FILE_TOOLS = {"read", "read_image", "glob", "grep", "write", "edit", "apply_patch"}
+# Plugins that may stay on. A plugin that a later version adds must be judged first.
+_DSH_PLUGINS = {
+    "dsh-tool-fs",
+    "dsh-tool-fs-search",
+    "dsh-tool-skill",
+    "dsh-tool-todo",
+    "dsh-tool-goal",
+    "dsh-tool-web",
+    "dsh-tool-call-timeout-policy",
+    "dsh-tool-registry-native",
+    "dsh-tool-registry-ptc",
+}
+_DSH_TOOLS = {
+    "read",
+    "read_image",
+    "glob",
+    "grep",
+    "write",
+    "edit",
+    "apply_patch",
+    "skill",
+    "todo_write",
+    "create_goal",
+    "get_goal",
+    "update_goal",
+    "web_fetch",
+}
+_DSH_CONFIG_TIMEOUT_SEC = 20
 
 
 def _refusals(
@@ -351,7 +379,12 @@ class DshDriver(CliDriver):
         patch = scratch_dir / "ollama.yml"
         patch.write_text(json.dumps(_dsh_patch(model)), encoding="utf-8")
         command = resolve_command("dsh") + ["headless", "--patch", str(patch)]
-        _require_known_entries(command)
+        # An own home leaves out the user's profile, which could add another shell.
+        home = scratch_dir / "dsh-home"
+        home.mkdir()
+        # Any non-empty key works; it is not a real key.
+        env = {"DSH_HOME": str(home), "OLLAMA_LAUNCH_DSH_API_KEY": "ollama"}
+        _require_safe_tools(command, env)
         argv = command + [
             "--json",
             "--permission-mode",
@@ -360,8 +393,7 @@ class DshDriver(CliDriver):
             "never",
             "-",
         ]
-        # Any non-empty value works; it is not a real key.
-        return Launch(argv, "\n\n".join(prompts), {"OLLAMA_LAUNCH_DSH_API_KEY": "ollama"})
+        return Launch(argv, "\n\n".join(prompts), env)
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
@@ -373,8 +405,8 @@ class DshDriver(CliDriver):
             if kind == "final":
                 text = str(event.get("text") or "")
             elif kind == "tool_call":
-                # After an update of dsh the shell could have a new name.
-                no_shell = no_shell and event.get("tool") in _DSH_FILE_TOOLS
+                # An unexpected tool means that the restrictions did not work.
+                no_shell = no_shell and event.get("tool") in _DSH_TOOLS
                 calls[str(event.get("callId"))] = _refusals(event.get("tool"), event.get("input"))
             elif kind == "tool_result":
                 denied = as_dict(event.get("error")).get("code") == "FS_SANDBOX_DENIED"
@@ -382,24 +414,37 @@ class DshDriver(CliDriver):
                 for call in calls.get(str(event.get("callId")), []):
                     if denied or (call.tool == "shell" and _target_denied(call.target, output)):
                         refused.append(call)
+        if not no_shell:
+            refused.clear()
         return AgentAnswer(text=text, refusals=tuple(refused), no_shell=no_shell and bool(text))
 
 
-def _require_known_entries(command: list[str]) -> None:
-    """Refuse to start if dsh does not know a tool that has to be switched off."""
-    # A normal run ignores an unknown entry silently, only this command reports it.
-    done = subprocess.run(
-        [*command, "--dump-config"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if done.returncode or "not found" in done.stderr or "tool-pwsh" not in done.stdout:
-        raise DriverError(f"dsh did not accept the tool restrictions: {done.stderr.strip()[:300]}")
+def _require_safe_tools(command: list[str], env: dict[str, str]) -> None:
+    """Refuse to start if dsh would offer a tool that is not known to be harmless."""
+    # A normal run ignores an unknown patch entry silently, only this command reports it.
+    try:
+        done = subprocess.run(
+            [*command, "--dump-config"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **env},
+            timeout=_DSH_CONFIG_TIMEOUT_SEC,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("dsh did not print its configuration in time") from exc
+    enabled = set()
+    for entry in re.split(r"^- id: ", done.stdout, flags=re.M)[1:]:
+        name = re.search(r"^  name: '?([^'\s]+)", entry, re.M)
+        if name and "/dsh-tool-" in name[1] and not re.search(r"^  disabled: true\s*$", entry, re.M):
+            enabled.add(name[1].rsplit("/", 1)[1])
+    unsafe = enabled - _DSH_PLUGINS
+    if done.returncode or "not found" in done.stderr or "dsh-tool-fs" not in enabled or unsafe:
+        reason = f"unexpected tools {sorted(unsafe)}" if unsafe else done.stderr.strip()[:300]
+        raise DriverError(f"dsh did not accept the tool restrictions: {reason}")
 
 
 def _dsh_patch(model: str) -> list[dict[str, Any]]:

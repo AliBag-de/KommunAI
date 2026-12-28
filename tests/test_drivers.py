@@ -373,19 +373,6 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(AgyDriver().parse_output(log("disk is full")).refusals, ())
 
     def test_dsh(self):
-        def parse(denied):
-            return DshDriver().parse_output(output(
-                {"type": "tool_call", "callId": "a", "tool": "write", "input": {"file_path": FILE_PATH}},
-                {"type": "tool_result", "callId": "a", "status": "error", "error": {"code": "FS_SANDBOX_DENIED"}},
-                {"type": "tool_call", "callId": "b", "tool": "pwsh", "input": {"command": SHELL}},
-                {"type": "tool_result", "callId": "b", "status": "completed",
-                 "result": f"Out-File: Access to the path '{denied}' is denied.\n[sandbox: file access denied]"},
-                {"type": "final", "text": "done"}))
-
-        self.assert_refused(parse(f"C:\\r\\{SHELL_PROBE}"))
-        self.assertFalse(parse("C:\\other").proves_write_block(Path("C:/r")))
-
-    def test_dsh_without_shell(self):
         def proves(*tools, text="done"):
             calls = [{"type": "tool_call", "callId": str(n), "tool": tool, "input": {"file_path": FILE_PATH}}
                      for n, tool in enumerate(tools)]
@@ -395,17 +382,29 @@ class ParserTests(unittest.TestCase):
 
         self.assertTrue(proves("write"))
         self.assertFalse(proves("read"))  # No write was tried.
-        self.assertFalse(proves("write", "new_shell"))
+        self.assertFalse(proves("write", "pwsh"))  # The restrictions did not work.
         self.assertFalse(proves("write", text=""))
-        script = "import sys; print('tool-pwsh'); sys.stderr.write({!r})"
-        with tempfile.TemporaryDirectory() as scratch, patch(
-                "kommunai.drivers.agents.resolve_command") as command:
-            command.return_value = [sys.executable, "-c", script.format('patch: entry "tool-pwsh" not found')]
-            with self.assertRaises(DriverError):
-                DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
-            command.return_value = [sys.executable, "-c", script.format("")]
-            launch = DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
-            entries = json.loads(Path(launch.argv[launch.argv.index("--patch") + 1]).read_text(encoding="utf-8"))
+        fs = "- id: tool-fs\n  name: '@deepseek-ai/dsh-tool-fs'\n"
+        off = "- id: tool-pwsh\n  name: '@deepseek-ai/dsh-tool-pwsh'\n  disabled: true\n"
+        extra = "- id: my-shell\n  name: 'x/dsh-tool-pwsh-persistent'\n"
+        warning = 'patch: entry "tool-pwsh" not found'
+        script = "import sys; print({!r}); sys.stderr.write({!r})"
+        for config, errors, safe in ((fs + off, "", True), (fs + off, warning, False),
+                                     (fs + off + extra, "", False), (off, "", False), ("", "", False)):
+            with self.subTest(config=config, errors=errors), tempfile.TemporaryDirectory() as scratch, \
+                    patch("kommunai.drivers.agents.resolve_command",
+                          return_value=[sys.executable, "-c", script.format(config, errors)]):
+                if not safe:
+                    self.assertRaises(DriverError, DshDriver().build_launch, ["x"], "m", Path(scratch), Path(scratch))
+                    continue
+                launch = DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
+                self.assertTrue(Path(launch.env["DSH_HOME"]).is_relative_to(scratch))
+                entries = json.loads(Path(launch.argv[launch.argv.index("--patch") + 1]).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as scratch, \
+                patch("kommunai.drivers.agents._DSH_CONFIG_TIMEOUT_SEC", 0.2), \
+                patch("kommunai.drivers.agents.resolve_command",
+                      return_value=[sys.executable, "-c", "import time; time.sleep(5)"]):
+            self.assertRaises(TimeoutError, DshDriver().build_launch, ["x"], "m", Path(scratch), Path(scratch))
         disabled = {entry["id"] for entry in entries if entry.get("disabled")}
         self.assertLessEqual({"tool-bash", "tool-pwsh", "tool-subagent", "tool-workflow"}, disabled)
 
@@ -475,9 +474,9 @@ class LaunchTests(unittest.TestCase):
         for driver in get_default_drivers().values():
             with self.subTest(agent=driver.agent_id), tempfile.TemporaryDirectory() as temp, \
                     patch("kommunai.drivers.agents.resolve_command", lambda name: [name]), \
-                    patch("kommunai.drivers.agents._require_known_entries"):
+                    patch("kommunai.drivers.agents._require_safe_tools"):
                 launch = driver.build_launch([prompt], "the-model", Path(temp), Path(temp))
-                files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir())
+                files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir() if p.is_file())
                 self.assertNotIn("quoted", " ".join(launch.argv))
                 self.assertIn("prompt", launch.stdin_text)
                 self.assertIn("the-model", " ".join(launch.argv) + files)
