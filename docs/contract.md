@@ -342,6 +342,13 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 - **Süreler ve sınırlar:** açık turda yalnız atama durumları döner. `NOT_RUNNING`, 15 saniye boyunca canlı yürütücü görülmezse verilir; başlatılan sürecin kimliği geçici klasörde tutulur, böylece yeni açılan sunucu da onu görür. İzin eksikse sonuç kullanıcı komutlarını da taşır. Rapor başına en çok 30.000, inceleme isteğindeki önceki rapor için 20.000 karakter taşınır.
 - **Hatalar:** araç sonucu `ok`, `code` ve gerekirse `error`, `commands_for_user` taşır. MCP üzerinden kullanıcı onayı verilemez.
 
+### 3.14 Panel düğmeleri (Kullanıcı Onayı, 28.12.2026)
+
+- Panelde onay, terminal kodu yerine ayrı Windows penceresindeki **Evet** ile verilir. Yalnız paneldeki şu işlemler için geçerlidir: `close`, `reopen`, `agents configure`, `agents allow`, `check`, duran incelemeyi sürdürme. Komut satırında kod istenen işlemlerde kod kalır.
+- Pencere işlemi ve kaydedilecek değerleri tam gösterir. Hayır, kapatma, hata ve 120 saniye sessizlik işlem yapmaz. Onaylanan durum değiştiyse hiçbir şey yazılmaz.
+- HTTP isteği tek başına onay sayılmaz. `KOMMUNAI_SPAWNED=1` iken panel açılmaz.
+- Ayrıntı: `docs/panel-actions.md`.
+
 ## 4. SQLite Veritabanı Şeması ve Durum Makineleri
 
 ### 4.1 Bağlantı Ayarları (Her Bağlantıda Zorunlu)
