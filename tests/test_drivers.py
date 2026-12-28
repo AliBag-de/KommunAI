@@ -394,17 +394,19 @@ class ParserTests(unittest.TestCase):
             with self.subTest(config=config, errors=errors), tempfile.TemporaryDirectory() as scratch, \
                     patch("kommunai.drivers.agents.resolve_command",
                           return_value=[sys.executable, "-c", script.format(config, errors)]):
-                if not safe:
-                    self.assertRaises(DriverError, DshDriver().build_launch, ["x"], "m", Path(scratch), Path(scratch))
-                    continue
                 launch = DshDriver().build_launch(["x"], "m", Path(scratch), Path(scratch))
+                if not safe:
+                    self.assertRaises(DriverError, DshDriver().verify_launch, launch, 30)
+                    continue
+                DshDriver().verify_launch(launch, 30)
                 self.assertTrue(Path(launch.env["DSH_HOME"]).is_relative_to(scratch))
                 entries = json.loads(Path(launch.argv[launch.argv.index("--patch") + 1]).read_text(encoding="utf-8"))
-        with tempfile.TemporaryDirectory() as scratch, \
-                patch("kommunai.drivers.agents._DSH_CONFIG_TIMEOUT_SEC", 0.2), \
+        with tempfile.TemporaryDirectory() as repo, patch("kommunai.drivers.base.run_process") as agent, \
                 patch("kommunai.drivers.agents.resolve_command",
-                      return_value=[sys.executable, "-c", "import time; time.sleep(5)"]):
-            self.assertRaises(TimeoutError, DshDriver().build_launch, ["x"], "m", Path(scratch), Path(scratch))
+                      return_value=[sys.executable, "-c", "import time; time.sleep(9)"]):
+            result, _ = DshDriver()._run(["x"], "m", Path(repo), 0.3)
+        self.assertEqual((result.timed_out, result.termination_reason), (True, "TIMEOUT"))
+        agent.assert_not_called()
         disabled = {entry["id"] for entry in entries if entry.get("disabled")}
         self.assertLessEqual({"tool-bash", "tool-pwsh", "tool-subagent", "tool-workflow"}, disabled)
 
@@ -473,8 +475,7 @@ class LaunchTests(unittest.TestCase):
         banned = ("dangerously", "yolo", "bypass", "workspace-write", "accept-edits", "danger-full-access")
         for driver in get_default_drivers().values():
             with self.subTest(agent=driver.agent_id), tempfile.TemporaryDirectory() as temp, \
-                    patch("kommunai.drivers.agents.resolve_command", lambda name: [name]), \
-                    patch("kommunai.drivers.agents._require_safe_tools"):
+                    patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
                 launch = driver.build_launch([prompt], "the-model", Path(temp), Path(temp))
                 files = "".join(p.read_text(encoding="utf-8") for p in Path(temp).iterdir() if p.is_file())
                 self.assertNotIn("quoted", " ".join(launch.argv))

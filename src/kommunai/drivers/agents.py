@@ -378,14 +378,15 @@ class DshDriver(CliDriver):
         # JSON is valid YAML, so no quoting rules are needed for the model name.
         patch = scratch_dir / "ollama.yml"
         patch.write_text(json.dumps(_dsh_patch(model)), encoding="utf-8")
-        command = resolve_command("dsh") + ["headless", "--patch", str(patch)]
         # An own home leaves out the user's profile, which could add another shell.
         home = scratch_dir / "dsh-home"
         home.mkdir()
         # Any non-empty key works; it is not a real key.
         env = {"DSH_HOME": str(home), "OLLAMA_LAUNCH_DSH_API_KEY": "ollama"}
-        _require_safe_tools(command, env)
-        argv = command + [
+        argv = resolve_command("dsh") + [
+            "headless",
+            "--patch",
+            str(patch),
             "--json",
             "--permission-mode",
             "read-only",
@@ -394,6 +395,30 @@ class DshDriver(CliDriver):
             "-",
         ]
         return Launch(argv, "\n\n".join(prompts), env)
+
+    def verify_launch(self, launch: Launch, timeout_sec: float) -> None:
+        """Refuse to start if dsh would offer a tool that is not known to be harmless."""
+        # A normal run ignores an unknown patch entry silently, only this command reports it.
+        done = subprocess.run(
+            [*launch.argv[: launch.argv.index("--json")], "--dump-config"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **launch.env},
+            timeout=min(timeout_sec, _DSH_CONFIG_TIMEOUT_SEC),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        enabled = set()
+        for entry in re.split(r"^- id: ", done.stdout, flags=re.M)[1:]:
+            name = re.search(r"^  name: '?([^'\s]+)", entry, re.M)
+            if name and "/dsh-tool-" in name[1] and not re.search(r"^  disabled: true\s*$", entry, re.M):
+                enabled.add(name[1].rsplit("/", 1)[1])
+        unsafe = enabled - _DSH_PLUGINS
+        if done.returncode or "not found" in done.stderr or "dsh-tool-fs" not in enabled or unsafe:
+            reason = f"unexpected tools {sorted(unsafe)}" if unsafe else done.stderr.strip()[:300]
+            raise DriverError(f"dsh did not accept the tool restrictions: {reason}")
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         text = ""
@@ -417,34 +442,6 @@ class DshDriver(CliDriver):
         if not no_shell:
             refused.clear()
         return AgentAnswer(text=text, refusals=tuple(refused), no_shell=no_shell and bool(text))
-
-
-def _require_safe_tools(command: list[str], env: dict[str, str]) -> None:
-    """Refuse to start if dsh would offer a tool that is not known to be harmless."""
-    # A normal run ignores an unknown patch entry silently, only this command reports it.
-    try:
-        done = subprocess.run(
-            [*command, "--dump-config"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            env={**os.environ, **env},
-            timeout=_DSH_CONFIG_TIMEOUT_SEC,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError("dsh did not print its configuration in time") from exc
-    enabled = set()
-    for entry in re.split(r"^- id: ", done.stdout, flags=re.M)[1:]:
-        name = re.search(r"^  name: '?([^'\s]+)", entry, re.M)
-        if name and "/dsh-tool-" in name[1] and not re.search(r"^  disabled: true\s*$", entry, re.M):
-            enabled.add(name[1].rsplit("/", 1)[1])
-    unsafe = enabled - _DSH_PLUGINS
-    if done.returncode or "not found" in done.stderr or "dsh-tool-fs" not in enabled or unsafe:
-        reason = f"unexpected tools {sorted(unsafe)}" if unsafe else done.stderr.strip()[:300]
-        raise DriverError(f"dsh did not accept the tool restrictions: {reason}")
 
 
 def _dsh_patch(model: str) -> list[dict[str, Any]]:

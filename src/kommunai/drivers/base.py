@@ -178,6 +178,9 @@ class CliDriver:
     def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         raise NotImplementedError
 
+    def verify_launch(self, launch: Launch, timeout_sec: float) -> None:
+        """Refuse a launch that would not be restricted. Must end within the time limit."""
+
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         raise NotImplementedError
 
@@ -320,7 +323,13 @@ class CliDriver:
             start_dir.mkdir()
             started = time.monotonic()
             launch = self.build_launch(prompts, model, Path(scratch), repo)
-            # Checks before the start count against the time limit of the caller.
+            try:
+                self.verify_launch(launch, timeout_sec)
+            except subprocess.TimeoutExpired:
+                used_ms = int((time.monotonic() - started) * 1000)
+                reason = f"{self.agent_id} did not finish its start check in time"
+                return ProcessResult(-1, "", reason, used_ms, True, "TIMEOUT", True), False
+            # The check counts against the time limit of the caller.
             time_left = max(1.0, timeout_sec - (time.monotonic() - started))
             start_before = _snapshot(start_dir)
             result = run_process(
