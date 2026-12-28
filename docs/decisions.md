@@ -28,17 +28,19 @@ Beş model (Claude, Codex, Gemini, Antigravity, DeepSeek) ayrı öneri yazdı, s
 | Gemini ailesi (28.12.2026) | `gemini` ile başlayan her model adı `google` ailesidir, Antigravity'nin yazdığı adlar dahil (sözleşme §3.2) |
 | İlk sürümde yok | Web paneli, ortak hafıza, otomatik yayın |
 
-## Ölçümler (Windows 11, birer deneme)
+## Ölçümler (Windows 11, 28.12.2026)
 
-Her ajandan boş bir klasörde biri dosya aracıyla, biri kabukla iki dosya yazması istendi. Hiçbiri dosya oluşturmadı, hepsi 0 koduyla çıktı.
+Her ajandan boş bir depoda biri dosya aracıyla, biri kabukla iki dosya yazması istendi. Kanıt, aracın kendi olay kaydıdır; ajanın sözü sayılmaz. Tam komutlar `src/kommunai/drivers/agents.py` içindedir.
 
-| Ajan | Seçenek | Gözlem | Engel kanıtlandı mı? |
-|---|---|---|---|
-| Codex | `codex exec --json --sandbox read-only` | Denedi, reddedildi | Evet |
-| DeepSeek | `dsh headless --json --patch config/dsh-ollama.yml --permission-mode read-only --approval-policy never` | Denedi, reddedildi | Evet |
-| Claude | `claude -p --output-format json --permission-mode plan` | Hiç denemedi | Hayır |
-| Gemini | `gemini --approval-mode plan -o json -p` | Hiç denemedi, "BLOCKED" yazdı | Hayır |
-| Antigravity | `agy --mode plan --sandbox --output-format json -p` | Hiç denemedi, rapor yerine plan yazdı | Hayır |
+| Ajan | Salt-okunur ayar | Engel kanıtlandı mı? |
+|---|---|---|
+| Codex | `--sandbox read-only`, kullanıcı ayarları okunmaz | Evet |
+| DeepSeek | `--permission-mode read-only --approval-policy never` | Evet |
+| Claude | `--permission-mode default`, kullanıcı ayarları okunmaz | Evet |
+| Gemini | `--approval-mode auto_edit` ve oturumluk ret kuralları (`--policy`) | Evet |
+| Antigravity | `--sandbox` ve oturumluk ret kuralları (`--settings`) | Evet |
 
+- Antigravity ret kuralları olmadan, varsayılan modda dosyayı gerçekten yazdı.
+- Önceki `plan` modu denemelerinde Claude, Gemini ve Antigravity yazmayı hiç denemedi, bu yüzden engel kanıtlanamadı.
 - `dsh` için `OLLAMA_LAUNCH_DSH_API_KEY` ortam değişkeni boş olmamalı, `ollama` yazmak yeterli. Gerçek anahtar değildir.
 - `agy` soğuk açılışı 60–95 saniye sürdü. Kısa süre sınırları cevabı kaçırır.
