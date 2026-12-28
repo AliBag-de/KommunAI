@@ -1389,21 +1389,7 @@ class KommunEngine:
             results_data: list[dict[str, Any]] = []
 
             for aid in target_aids:
-                conn_ro = connect_ro(self._db_path)
-                try:
-                    target_row = conn_ro.execute(
-                        """
-                        SELECT agent_id, configured_model, locality, config_generation, write_block_status, allowed
-                          FROM agents WHERE agent_id = ?
-                        """,
-                        (aid,),
-                    ).fetchone()
-                    req_row = conn_ro.execute(
-                        "SELECT value FROM project_config WHERE key = 'require_local'"
-                    ).fetchone()
-                    current_require_local = req_row["value"] == "1" if req_row else False
-                finally:
-                    conn_ro.close()
+                target_row, current_require_local = self._read_agent_policy(aid)
 
                 if target_row is None:
                     line = f"CHECK {aid} SKIPPED reason=agent not found"
@@ -1423,15 +1409,11 @@ class KommunEngine:
                         driver=driver,
                     )
                     if policy_err is not None:
-                        line = f"CHECK {aid} SKIPPED reason={policy_err}"
-                        item_code = EXIT_PERMISSION_DENIED
-                        item_err = f"Agent '{aid}' check not permitted: {policy_err}"
-                        item_dict = {
-                            "agent_id": aid,
-                            "status": "SKIPPED",
-                            "exit_code": item_code,
-                            "reason": policy_err,
-                        }
+                        line, item_code, item_err, item_dict = self._policy_skipped(
+                            aid,
+                            policy_err,
+                            target_row["write_block_status"],
+                        )
                     else:
                         line, item_code, item_err, item_dict = self._check_single_agent(
                             aid=aid,
@@ -1480,21 +1462,7 @@ class KommunEngine:
             head_before, tree_before = self._git_rev_parse_head_and_tree(temp_dir)
             initial_snapshot = _snapshot_directory(temp_dir)
 
-            conn_ro = connect_ro(self._db_path)
-            try:
-                fresh_row = conn_ro.execute(
-                    """
-                    SELECT agent_id, configured_model, locality, config_generation, write_block_status, allowed
-                      FROM agents WHERE agent_id = ?
-                    """,
-                    (aid,),
-                ).fetchone()
-                req_row = conn_ro.execute(
-                    "SELECT value FROM project_config WHERE key = 'require_local'"
-                ).fetchone()
-                fresh_require_local = req_row["value"] == "1" if req_row else False
-            finally:
-                conn_ro.close()
+            fresh_row, fresh_require_local = self._read_agent_policy(aid)
 
             policy_err = self._check_agent_eligibility(
                 fresh_row,
@@ -1502,16 +1470,10 @@ class KommunEngine:
                 driver=driver,
             )
             if policy_err is not None:
-                return (
-                    f"CHECK {aid} SKIPPED reason={policy_err}",
-                    EXIT_PERMISSION_DENIED,
-                    f"Agent '{aid}' check not permitted: {policy_err}",
-                    {
-                        "agent_id": aid,
-                        "status": "SKIPPED",
-                        "exit_code": EXIT_PERMISSION_DENIED,
-                        "reason": policy_err,
-                    },
+                return self._policy_skipped(
+                    aid,
+                    policy_err,
+                    fresh_row["write_block_status"] if fresh_row is not None else None,
                 )
             configured_model = str(fresh_row["configured_model"])
             started_generation = int(fresh_row["config_generation"])
@@ -2775,6 +2737,56 @@ class KommunEngine:
                 (check_at, agent_id),
             )
 
+    def _read_agent_policy(
+        self,
+        agent_id: str,
+        conn: sqlite3.Connection | None = None,
+    ) -> tuple[sqlite3.Row | None, bool]:
+        """Read the agent row and the require_local policy in one SQL statement."""
+        own_conn = conn is None
+        if own_conn:
+            conn = connect_ro(self._db_path)
+        try:
+            row = conn.execute(
+                """
+                SELECT a.agent_id, a.configured_model, a.locality, a.config_generation,
+                       a.write_block_status, a.allowed, a.session_id,
+                       COALESCE(
+                           (SELECT p.value FROM project_config p WHERE p.key = 'require_local'),
+                           '0'
+                       ) AS require_local
+                  FROM agents a
+                 WHERE a.agent_id = ?
+                """,
+                (agent_id,),
+            ).fetchone()
+        finally:
+            if own_conn:
+                conn.close()
+        if row is None:
+            return None, False
+        return row, str(row["require_local"]) == "1"
+
+    def _policy_skipped(
+        self,
+        agent_id: str,
+        policy_err: str,
+        write_block: Any,
+    ) -> tuple[str, int, str, dict[str, Any]]:
+        wb = str(write_block or "unknown")
+        return (
+            f"CHECK {agent_id} SKIPPED write_block={wb} reason={policy_err}",
+            EXIT_PERMISSION_DENIED,
+            f"Agent '{agent_id}' check not permitted: {policy_err}",
+            {
+                "agent_id": agent_id,
+                "status": "SKIPPED",
+                "write_block": wb,
+                "exit_code": EXIT_PERMISSION_DENIED,
+                "reason": policy_err,
+            },
+        )
+
     def _check_agent_eligibility(
         self,
         agent_row: sqlite3.Row | dict[str, Any] | None,
@@ -3248,14 +3260,22 @@ class KommunEngine:
                 if worktree_dir.exists():
                     try:
                         git_head_after, git_tree_after = self._git_rev_parse_head_and_tree(worktree_dir)
-                        porcelain = self._git_status_porcelain_ignored(worktree_dir)
                         git_measure_ok = True
-                        git_clean = porcelain == ""
                         git_observed_dirty = (
                             git_head_after != commit_sha
                             or git_tree_after != tree_sha
-                            or porcelain != ""
                         )
+                        try:
+                            porcelain = self._git_status_porcelain_ignored(worktree_dir)
+                        except Exception:
+                            porcelain = None
+                        if porcelain is None:
+                            git_clean = False
+                            if not git_observed_dirty:
+                                git_measure_ok = False
+                        else:
+                            git_clean = porcelain == "" and not git_observed_dirty
+                            git_observed_dirty = git_observed_dirty or porcelain != ""
                     except Exception:
                         git_measure_ok = False
             except Exception as exc:
@@ -5342,14 +5362,9 @@ class KommunEngine:
                         (nid,),
                     ).fetchone()
                     if notif_row is not None and notif_row["target_agent"]:
-                        ag = conn.execute(
-                            "SELECT session_id, allowed, locality FROM agents WHERE agent_id = ?",
-                            (notif_row["target_agent"],),
-                        ).fetchone()
-                        req_row = conn.execute(
-                            "SELECT value FROM project_config WHERE key = 'require_local'"
-                        ).fetchone()
-                        req_local = req_row["value"] == "1" if req_row else False
+                        ag, req_local = self._read_agent_policy(
+                            str(notif_row["target_agent"]), conn=conn
+                        )
                         if ag is not None and ag["session_id"]:
                             session_id = str(ag["session_id"])
                         is_allowed = ag is not None and int(ag["allowed"]) == 1
@@ -5374,14 +5389,9 @@ class KommunEngine:
                     try:
                         guard_conn = connect_ro(self._db_path)
                         try:
-                            guard_ag = guard_conn.execute(
-                                "SELECT session_id, allowed, locality FROM agents WHERE agent_id = ?",
-                                (target_agent,),
-                            ).fetchone()
-                            guard_req = guard_conn.execute(
-                                "SELECT value FROM project_config WHERE key = 'require_local'"
-                            ).fetchone()
-                            guard_req_local = guard_req["value"] == "1" if guard_req else False
+                            guard_ag, guard_req_local = self._read_agent_policy(
+                                target_agent, conn=guard_conn
+                            )
                         finally:
                             guard_conn.close()
                     except sqlite3.Error:

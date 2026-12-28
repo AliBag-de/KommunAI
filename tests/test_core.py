@@ -8,6 +8,7 @@ from unittest.mock import patch
 from functools import partial
 
 from kommunai.core import KommunEngine
+from kommunai.db import connect_ro
 from tests.support import FakeDriver, MODELS, Repo, git, paused, race
 from tests.windows import exited
 
@@ -670,7 +671,8 @@ class Contract(Repo):
         self.drivers["agy"].check_hook = revoke
         res = self.e.check_agents(check_all=True)
         self.check(res, 6)
-        self.assertIn("CHECK gemini SKIPPED reason=agent is not allowed", res.stdout_line)
+        self.assertIn("CHECK gemini SKIPPED write_block=UNVERIFIED reason=agent is not allowed",
+                      res.stdout_line)
         self.assertEqual(len(self.drivers["gemini"].checks), 0)
         self.assertGreater(len(self.drivers["claude"].checks), 0)
 
@@ -792,6 +794,21 @@ class Contract(Repo):
                                   "WHERE agent_id='claude' ORDER BY attempt_num"),
                          [("REJECTED", "DIRTY_WORKTREE"), ("ACCEPTED", None)])
 
+    def test_head_change_is_write_evidence_when_status_fails(self):
+        self.start(["claude"])
+        driver = self.drivers["claude"]
+
+        def commit_in_worktree(req):
+            (req.worktree_dir / "stray.txt").write_text("x", encoding="utf-8")
+            git(req.worktree_dir, "add", "stray.txt")
+            git(req.worktree_dir, "commit", "-qm", "agent commit")
+
+        driver.hook = commit_in_worktree
+        with patch.object(KommunEngine, "_git_status_porcelain_ignored",
+                          side_effect=RuntimeError("status failed")):
+            self.review("claude")
+        self.assertEqual(self.policy()[0], "BREACHED")
+
     def test_driver_exception_is_not_write_evidence(self):
         self.start(["claude"])
         with patch.object(self.drivers["claude"], "run_review",
@@ -823,6 +840,51 @@ class Contract(Repo):
         self.check(res, 6)
         self.assertIn("agent is not allowed", res.error)
         self.assertEqual(len(self.drivers["claude"].checks), 0)
+
+    def test_check_reads_agent_and_policy_in_one_snapshot(self):
+        statements = []
+
+        def recorder(path):
+            conn = connect_ro(path)
+
+            class Proxy:
+                def execute(self, sql, *args):
+                    statements.append(sql)
+                    return conn.execute(sql, *args)
+
+                def __getattr__(self, name):
+                    return getattr(conn, name)
+
+            return Proxy()
+
+        with patch("kommunai.core.connect_ro", side_effect=recorder):
+            self.check(self.e.check_agents("claude"))
+        self.assertFalse([s for s in statements
+                          if s.strip().startswith("SELECT value FROM project_config")])
+        self.assertTrue([s for s in statements
+                         if "FROM agents a" in s and "require_local" in s])
+
+    def test_skipped_line_carries_write_block_on_both_rejection_paths(self):
+        self.sql("UPDATE agents SET allowed=0, write_block_override=0, "
+                 "write_block_status='BREACHED' WHERE agent_id='claude'")
+        res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("CHECK claude SKIPPED write_block=BREACHED reason=agent is not allowed",
+                      res.stdout_line)
+        self.assertEqual(res.data["results"][0]["write_block"], "BREACHED")
+
+        self.sql("UPDATE agents SET allowed=1 WHERE agent_id='claude'")
+        original = self.e._git_init_empty_repo
+
+        def revoke(path):
+            original(path)
+            self.sql("UPDATE agents SET allowed=0 WHERE agent_id='claude'")
+
+        with patch.object(KommunEngine, "_git_init_empty_repo", side_effect=revoke):
+            res = self.e.check_agents("claude")
+        self.check(res, 6)
+        self.assertIn("CHECK claude SKIPPED write_block=BREACHED reason=agent is not allowed",
+                      res.stdout_line)
 
     def test_codex_queue_rechecks_before_send(self):
         self.start()
