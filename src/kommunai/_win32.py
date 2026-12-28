@@ -377,3 +377,17 @@ def reader_thread_alive_safe(thread: Any) -> bool:
     if thread is None:
         return False
     return bool(thread.is_alive())
+
+
+def message_box_confirm(title: str, text: str, timeout_sec: float = 120.0) -> bool:
+    """Ask in a Windows dialog of its own. No, closing it, an error and silence all mean no."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    ask = user32.MessageBoxTimeoutW
+    ask.argtypes = [
+        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+        ctypes.c_uint, ctypes.c_ushort, ctypes.c_uint,
+    ]
+    ask.restype = ctypes.c_int
+    # YESNO | ICONWARNING | DEFBUTTON2 (No) | SETFOREGROUND | TOPMOST
+    flags = 0x4 | 0x30 | 0x100 | 0x10000 | 0x40000
+    return ask(None, text, title, flags, 0, int(timeout_sec * 1000)) == 6
