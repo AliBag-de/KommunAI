@@ -81,7 +81,8 @@ class Contract(Repo):
                          ("PENDING", 0))
 
     def test_spec_path_validation(self):
-        for bad in ("", " ", "/abs/task.md", "C:/task.md", "c:task.md",
+        for bad in ("", " ", ".", "./task.md", "docs//task.md", "docs/task.md/",
+                    "/abs/task.md", "C:/task.md", "c:task.md",
                     "docs\\task.md", "docs/../task.md", "../task.md"):
             with self.subTest(spec=bad):
                 self.check(self.e.new_task("S", "Spec", bad, "codex", ["claude"]), 2)
@@ -119,6 +120,31 @@ class Contract(Repo):
         self.check(self.engine().pass_turn("S", "codex", "review", 1,
                                            git(self.root, "rev-parse", "HEAD"), "ready"))
         self.assertEqual(self.one("SELECT state FROM rounds WHERE task_id='S'"), ("REVIEWING",))
+
+        after_ready = snapshot()
+        with patch.object(KommunEngine, "_reconcile_internal") as reconcile:
+            self.check(self.engine().pass_turn("S", "codex", "review", 1, self.sha, "stale"), 4)
+            reconcile.assert_not_called()
+        self.assertEqual(snapshot(), after_ready)
+
+    def test_spec_paths_resolve_from_repo_root(self):
+        nested = self.root / "nested"
+        nested_path = nested / "docs/spec.md"
+        nested_path.parent.mkdir(parents=True)
+        nested_path.write_text("Nested only.\n", encoding="utf-8")
+        git(self.root, "add", "nested/docs/spec.md")
+        git(self.root, "commit", "-qm", "nested spec")
+        engine = self.engine()
+        self.assertFalse(engine._git_commit_has_nonempty_file(
+            nested, git(self.root, "rev-parse", "HEAD"), "docs/spec.md"))
+
+        root_path = self.root / "docs/spec.md"
+        root_path.parent.mkdir(parents=True)
+        root_path.write_text("Root.\n", encoding="utf-8")
+        git(self.root, "add", "docs/spec.md")
+        git(self.root, "commit", "-qm", "root spec")
+        self.assertTrue(engine._git_commit_has_nonempty_file(
+            nested, git(self.root, "rev-parse", "HEAD"), "docs/spec.md"))
 
     def test_spec_is_not_a_pathspec(self):
         self.check(self.e.new_task("S", "Spec", "docs/spec*.md", "codex", ["claude"]))

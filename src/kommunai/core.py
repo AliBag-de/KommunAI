@@ -204,7 +204,7 @@ def _is_valid_spec_path(value: str) -> bool:
         return False
     if "\\" in value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
         return False
-    return ".." not in value.split("/")
+    return all(segment not in ("", ".", "..") for segment in value.split("/"))
 
 
 def _write_text_atomic_lf(target: Path, content: str) -> None:
@@ -1659,7 +1659,7 @@ class KommunEngine:
                 EXIT_USAGE,
                 "new",
                 "--spec must be a non-empty single-line repository-relative path with '/' separators, "
-                "no leading '/', drive letter, or '..' segment.",
+                "no leading '/', drive letter, '.', '..', or empty segment.",
             )
         if not _is_valid_id(writer_id):
             return self._err(EXIT_USAGE, "new", f"Invalid writer agent ID '{writer_id}'.")
@@ -5882,7 +5882,7 @@ class KommunEngine:
     def _git_commit_has_nonempty_file(self, repo_dir: Path, commit_sha: str, path: str) -> bool:
         res = self._git_run(
             repo_dir,
-            ["ls-tree", "-z", "-l", commit_sha, "--", f":(literal){path}"],
+            ["ls-tree", "--full-tree", "-z", "-l", commit_sha, "--", f":(literal){path}"],
             check=False,
             read_only=True,
         )
