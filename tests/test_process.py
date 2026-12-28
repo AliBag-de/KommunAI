@@ -180,24 +180,29 @@ child.wait()
             self.assertTrue(exited(int((root / "pid").read_text()), 3000))
 
     def test_output_limit_and_timeout_agree(self):
-        def fake_wait(process_handle, timeout_sec, cancel_event, output_budget):
-            output_budget.exceeded = True
-            return "TIMEOUT"
+        def fake_wait(reason):
+            def wait(process_handle, timeout_sec, cancel_event, output_budget):
+                output_budget.exceeded = True
+                return reason
+            return wait
 
-        with mock.patch.object(process, "_wait_for_exit", side_effect=fake_wait):
-            result = run_process(
-                ProcessSpec(
-                    [sys.executable, "-B", "-c", "print('ok')"],
-                    Path.cwd(),
-                    dict(os.environ),
-                    10,
+        for reason in ("TIMEOUT", "CANCELLED"):
+            with self.subTest(reason=reason), \
+                    mock.patch.object(process, "_wait_for_exit", side_effect=fake_wait(reason)):
+                result = run_process(
+                    ProcessSpec(
+                        [sys.executable, "-B", "-c", "print('ok')"],
+                        Path.cwd(),
+                        dict(os.environ),
+                        10,
+                    )
                 )
-            )
-        self.assertTrue(result.timed_out)
-        self.assertEqual(result.termination_reason, "TIMEOUT")
-        self.assertEqual(result.exit_code, -1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("output limit exceeded", result.stderr)
+            self.assertEqual(result.termination_reason, reason)
+            self.assertEqual(result.timed_out, reason == "TIMEOUT")
+            self.assertEqual(result.exit_code, -1)
+            self.assertEqual(result.stdout, "")
+            self.assertTrue(result.empty_output)
+            self.assertIn("output limit exceeded", result.stderr)
 
     def test_create_process_hides_console(self):
         seen = {}

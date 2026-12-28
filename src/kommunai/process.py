@@ -648,6 +648,11 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
             # CRASHED result here would contradict it.
             termination_reason = "TIMEOUT"
             stderr = f"{detail}; timeout expired"
+        elif state.reason == "CANCELLED":
+            # Cancellation may land in the same wait as the limit.  Cancelled
+            # work stays cancelled; only the partial output is discarded.
+            termination_reason = "CANCELLED"
+            stderr = f"{detail}; cancelled"
         else:
             # "OUTPUT_LIMIT" is internal only; the contract's reason is
             # CRASHED and the cause is carried by the stderr text above.
