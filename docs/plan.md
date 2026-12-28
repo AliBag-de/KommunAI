@@ -19,6 +19,7 @@ I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modelle
 | [I10](../tasks/I10.md) | Rapor doğrulayıcı ve Markdown görünümü | Antigravity | Codex, DeepSeek | Claude | I01 |
 | [I11](../tasks/I11.md) | Pilot sonuçlarını ölçme ve karşılaştırma | Codex | DeepSeek | Gemini | I05, I10 |
 | [I12](../tasks/I12.md) | Süreç denetimi: süre aşımı, iptal, çıkış kodu | DeepSeek | Claude, Codex | Antigravity | I01 |
+| [I13](../tasks/I13.md) | Yalnız gösteren yerel panel | Antigravity | Codex, Claude | - | I02 |
 
 ## Sıra
 
