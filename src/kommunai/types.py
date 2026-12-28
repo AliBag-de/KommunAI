@@ -117,6 +117,7 @@ class RoundViewItem:
 class TaskViewSnapshot:
     task_id: str
     title: str
+    spec_path: str
     status: str
     is_core: bool
     writer_id: str

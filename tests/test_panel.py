@@ -185,6 +185,7 @@ class PanelTest(Repo):
             engine.new_task(
                 "T-CLOSED-ROUND",
                 "Closed round with findings",
+                "sample file.txt",
                 "gemini",
                 ["claude", "codex"],
             ),
@@ -252,6 +253,7 @@ class PanelTest(Repo):
             engine.new_task(
                 "T-REVIEWING",
                 "Active blind review",
+                "sample file.txt",
                 "gemini",
                 ["claude", "codex"],
             ),
@@ -281,6 +283,7 @@ class PanelTest(Repo):
             engine.new_task(
                 "T-AWAIT",
                 "Awaiting user approval",
+                "sample file.txt",
                 "gemini",
                 ["claude", "codex"],
             ),
@@ -307,6 +310,7 @@ class PanelTest(Repo):
             inc_engine.new_task(
                 "T-INCOMPLETE",
                 "Incomplete round task",
+                "sample file.txt",
                 "gemini",
                 ["codex"],
             ),
@@ -324,7 +328,7 @@ class PanelTest(Repo):
 
         # 5. Closed task.
         must_ok(
-            engine.new_task("T-DONE", "Already closed task", "gemini", ["claude"]),
+            engine.new_task("T-DONE", "Already closed task", "sample file.txt", "gemini", ["claude"]),
             "new_task:T-DONE",
         )
         must_ok(engine.close_task("T-DONE", "Finished"), "close_task:T-DONE")

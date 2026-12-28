@@ -40,7 +40,8 @@ class Contract(Repo):
         self.reports = self.coord / "reviews/T"
 
     def new(self, mandatory=("claude",), optional=()):
-        self.check(self.e.new_task("T", "Test", "codex", list(mandatory), list(optional), True))
+        self.check(self.e.new_task("T", "Test", "sample file.txt", "codex",
+                                   list(mandatory), list(optional), True))
 
     def handoff(self, target="review", sha=None):
         return self.engine().pass_turn("T", "codex", target, 1, sha or self.sha, "ready")
@@ -54,7 +55,7 @@ class Contract(Repo):
 
     def test_lock_race(self):
         self.new()
-        self.check(self.e.new_task("U", "Second", "gemini", ["claude"]))
+        self.check(self.e.new_task("U", "Second", "sample file.txt", "gemini", ["claude"]))
         pairs = [("codex", "T"), ("gemini", "U")]
         results = race(*(partial(self.engine().lock_task, *pair) for pair in pairs))
         codes = [r.exit_code for r in results]
@@ -79,16 +80,88 @@ class Contract(Repo):
         self.assertEqual(self.one("SELECT state, attempt_count FROM review_assignments"),
                          ("PENDING", 0))
 
+    def test_spec_path_validation(self):
+        for bad in ("", " ", "/abs/task.md", "C:/task.md", "c:task.md",
+                    "docs\\task.md", "docs/../task.md", "../task.md"):
+            with self.subTest(spec=bad):
+                self.check(self.e.new_task("S", "Spec", bad, "codex", ["claude"]), 2)
+        created = self.e.new_task("S", "Spec", "docs/task.md", "codex", ["claude"])
+        self.check(created)
+        self.assertEqual(created.data["spec"], "docs/task.md")
+        self.assertEqual(self.one("SELECT spec_path FROM tasks WHERE task_id='S'"), ("docs/task.md",))
+        self.assertIn("Spec: docs/task.md", (self.coord / "tasks/S.md").read_text("utf-8"))
+
+    def test_spec_must_be_in_review_commit(self):
+        self.check(self.e.new_task("S", "Spec", "docs/spec.md", "codex", ["claude"]))
+
+        def snapshot():
+            return (
+                self.one("SELECT status, current_round, turn_role, turn_owner FROM tasks WHERE task_id='S'"),
+                self.one("SELECT state, commit_sha FROM rounds WHERE task_id='S'"),
+                self.sql("SELECT * FROM review_assignments"),
+            )
+
+        before = snapshot()
+        self.check(self.engine().pass_turn("S", "codex", "review", 1, self.sha, "missing"), 4)
+        self.assertEqual(snapshot(), before)
+
+        path = self.root / "docs/spec.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("", encoding="utf-8")
+        git(self.root, "add", "docs/spec.md")
+        git(self.root, "commit", "-qm", "empty spec")
+        self.check(self.engine().pass_turn("S", "codex", "review", 1,
+                                           git(self.root, "rev-parse", "HEAD"), "empty"), 4)
+        self.assertEqual(snapshot(), before)
+
+        path.write_text("Requirements.\n", encoding="utf-8")
+        git(self.root, "commit", "-qam", "filled spec")
+        self.check(self.engine().pass_turn("S", "codex", "review", 1,
+                                           git(self.root, "rev-parse", "HEAD"), "ready"))
+        self.assertEqual(self.one("SELECT state FROM rounds WHERE task_id='S'"), ("REVIEWING",))
+
+    def test_spec_is_not_a_pathspec(self):
+        self.check(self.e.new_task("S", "Spec", "docs/spec*.md", "codex", ["claude"]))
+        path = self.root / "docs/spec1.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Requirements.\n", encoding="utf-8")
+        git(self.root, "add", "docs/spec1.md")
+        git(self.root, "commit", "-qm", "glob fixture")
+        self.check(self.engine().pass_turn("S", "codex", "review", 1,
+                                           git(self.root, "rev-parse", "HEAD"), "glob"), 4)
+        self.assertEqual(self.one("SELECT state FROM rounds WHERE task_id='S'"), ("WRITING",))
+
+    def test_review_prompt_names_spec(self):
+        self.start()
+        self.check(self.review())
+        prompt = self.drivers["claude"].calls[0].prompt_text
+        self.assertEqual(
+            prompt.splitlines()[1],
+            "Read the task document 'sample file.txt' first and check the commit against every requirement in it.",
+        )
+
+    def test_schema_4_upgrades_and_preserves_data(self):
+        self.check(self.e.new_task("T", "Test", "sample file.txt", "codex", ["claude"]))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("ALTER TABLE tasks DROP COLUMN spec_path")
+            db.execute("UPDATE project_config SET value='4' WHERE key='schema_version'")
+            db.execute("INSERT INTO project_config (key, value) VALUES ('custom_key', 'keep')")
+        self.check(self.e.init_project())
+        self.assertEqual(self.one("SELECT value FROM project_config WHERE key='schema_version'"), ("5",))
+        self.assertEqual(self.one("SELECT value FROM project_config WHERE key='custom_key'"), ("keep",))
+        self.assertEqual(self.one("SELECT task_id, title, spec_path FROM tasks"), ("T", "Test", ""))
+        self.assertEqual(self.one("SELECT count(*) FROM agents"), (5,))
+
     def test_roles_and_reassignment(self):
         for agent in ("codex", "agy"):
-            self.check(self.e.new_task("X", "Invalid", agent, [agent]), 6)
-        self.check(self.e.new_task("X", "Self", "codex", ["claude"], ["codex"]), 6)
+            self.check(self.e.new_task("X", "Invalid", "sample file.txt", agent, [agent]), 6)
+        self.check(self.e.new_task("X", "Self", "sample file.txt", "codex", ["claude"], ["codex"]), 6)
         self.check(self.e.agents_configure("dsh", "unmapped", reason="family"))
         for writer, reviewer in (("dsh", "claude"), ("codex", "dsh")):
-            self.check(self.e.new_task("X", "Family", writer, [reviewer], [], True), 6)
-        self.check(self.e.new_task("X", "Family", "gemini", ["agy"], ["claude"], True), 6)
+            self.check(self.e.new_task("X", "Family", "sample file.txt", writer, [reviewer], [], True), 6)
+        self.check(self.e.new_task("X", "Family", "sample file.txt", "gemini", ["agy"], ["claude"], True), 6)
         self.new()
-        self.check(self.e.new_task("T", "Duplicate", "codex", ["claude"]), 5)
+        self.check(self.e.new_task("T", "Duplicate", "sample file.txt", "codex", ["claude"]), 5)
         self.check(self.e.reassign_task("T", "switch", writer_id="gemini"))
         self.check(self.e.lock_task("codex", "T"), 5)
         self.check(self.e.lock_task("gemini", "T"))
@@ -279,7 +352,7 @@ class Contract(Repo):
                     self.sql(f"UPDATE agents SET {policy} WHERE agent_id='gemini'")
                 try:
                     if policy in ("allowed=0", "local"):
-                        self.check(self.e.new_task("U", "Denied", "codex", ["gemini"]), 6)
+                        self.check(self.e.new_task("U", "Denied", "sample file.txt", "codex", ["gemini"]), 6)
                     self.check(self.review(), 6)
                     self.assertFalse(any(d.calls for d in self.drivers.values()))
                     self.assertEqual(self.sql("SELECT state, attempt_count FROM review_assignments"),
@@ -571,7 +644,7 @@ class Contract(Repo):
         self.check(agents)
         self.assertIn("AGENT claude model=claude-test family=anthropic locality=cloud allowed=1 "
                       "write_block=UNVERIFIED override=1 session=-", agents.stdout_line.splitlines())
-        created = self.e.new_task("T", "Test", "codex", ["claude"])
+        created = self.e.new_task("T", "Test", "sample file.txt", "codex", ["claude"])
         locked = self.e.lock_task("codex", "T")
         with closing(sqlite3.connect(self.db)) as db:
             version = db.execute("PRAGMA data_version").fetchone()

@@ -509,6 +509,7 @@ def render_task_markdown(snapshot: TaskViewSnapshot) -> str:
         f"# {_single_line(snapshot.task_id)} | {_single_line(snapshot.title)}",
         "",
         f"Status: {_single_line(snapshot.status)}",
+        f"Spec: {_single_line(snapshot.spec_path)}",
         f"Current-Round: {snapshot.current_round}",
         f"Turn-Role: {_single_line(snapshot.turn_role)}",
         f"Turn-Owner: {_single_line(snapshot.turn_owner)}",

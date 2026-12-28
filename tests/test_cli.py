@@ -86,7 +86,7 @@ class CommandLine(Repo):
         self.invoke("init")
         self.invoke("status", spawned=True)
         self.invoke("wait", "T", "--for", "user", spawned=True, expected=4)
-        for command in ("agents list", "new T --title Test --writer codex --reviewers claude",
+        for command in ("agents list", "new T --title Test --spec AGENTS.md --writer codex --reviewers claude",
                         "lock codex T", "unlock codex T", "review T", "reconcile",
                         "pass T --from codex --to-review --expected-round 1 --commit " + self.sha + " --summary ok",
                         "close T --reason end", "reopen T --reason again", "reassign T --writer gemini --reason swap"):
@@ -123,6 +123,6 @@ class CommandLine(Repo):
             self.assertEqual(lines.count(line), 1)
         engine = KommunEngine(self.root, confirm_fn=lambda _: True)
         self.assertEqual(engine.agents_allow(["codex", "claude"]).exit_code, 0)
-        self.assertEqual(engine.new_task("T", "collision", "codex", ["claude"]).exit_code, 5)
+        self.assertEqual(engine.new_task("T", "collision", "AGENTS.md", "codex", ["claude"]).exit_code, 5)
         self.assertEqual(task.read_bytes(), b"Status: Closed\n")
         self.assertFalse(self.sql("SELECT * FROM tasks"))
