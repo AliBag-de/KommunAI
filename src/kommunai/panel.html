@@ -1133,9 +1133,8 @@
     .seat-desk { position: relative; z-index: 1; width: 100%; min-height: 118px; padding: 12px 8px 14px; background: var(--desk); border-top: 10px solid var(--desk-edge); display: flex; flex-direction: column; align-items: center; gap: 8px; }
     .nameplate { padding: 2px 12px; border-radius: 8px; background: #fff6d6; color: #2a1b3d; font-weight: 700; font-size: 14px; }
     .parcels { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-    .parcel { display: inline-flex; align-items: center; gap: 4px; min-height: 38px; max-width: 150px; padding: 3px 10px 3px 5px; border: 2px solid #2a1b3d; border-radius: 10px; background: #f2b872; color: #2a1b3d; font: 700 13px/1.2 var(--font-sans); cursor: pointer; transition: transform 160ms cubic-bezier(.2,.8,.2,1); }
+    .parcel { display: inline-flex; align-items: center; gap: 4px; min-height: 38px; max-width: 150px; padding: 3px 10px 3px 5px; border: 2px solid #2a1b3d; border-radius: 10px; background: #f2b872; color: #2a1b3d; font: 700 13px/1.2 var(--font-sans); cursor: pointer; }
     .parcel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .parcel:hover { transform: translateY(-4px) rotate(-2deg); }
     .parcel:focus-visible { outline: 3px solid #fff; }
     .parcel svg { width: 26px; height: 26px; flex: none; }
     .mood-away .figure { filter: grayscale(1); opacity: 0.55; }
@@ -1152,9 +1151,7 @@
     .section-subtitle, .task-row-meta, .report-meta, .reviewer-strip, .field-label, .disabled-reason { font-size: 13px; }
     .section-body { padding: 12px 20px 20px; }
     .badge { border-radius: 999px; padding: 1px 10px; }
-    .btn, .link-btn { border-radius: 12px; border-width: 2px; padding: 7px 16px; font-size: 14px; transition: transform 160ms cubic-bezier(.2,.8,.2,1); }
-    .btn:hover:not(:disabled), .link-btn:hover { transform: translateY(-2px); }
-    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn, .link-btn { border-radius: 12px; border-width: 2px; padding: 7px 16px; font-size: 14px; }
     .field-input, .field-select, .check-label { border-radius: 10px; font-size: 14px; }
     .cmd-line, .notice-bar, .action-status, .action-alert, .perm-form, .perm-diff, .check-error-note, .connection-banner, .reviewer-item { border-radius: 10px; }
     .check-label .avatar, .reviewer-item .avatar { width: 26px; height: 26px; }
@@ -1203,7 +1200,13 @@
       .route svg { width: 40px; height: 40px; }
     }
 
+    .summary-toggle { min-height: 38px; padding: 8px 2px; }
+
     @media (prefers-reduced-motion: no-preference) {
+      .parcel, .btn, .link-btn { transition: transform 160ms cubic-bezier(.2,.8,.2,1); }
+      .parcel:hover { transform: translateY(-4px) rotate(-2deg); }
+      .btn:hover:not(:disabled), .link-btn:hover { transform: translateY(-2px); }
+      .btn:active:not(:disabled) { transform: translateY(1px); }
       .figure .char { transform-origin: 60px 120px; animation: breathe 3.6s ease-in-out infinite; }
       .figure .eyes { transform-origin: 60px 62px; animation: blink 5s infinite; }
       .seat:nth-child(2n) .char, .seat:nth-child(2n) .eyes { animation-delay: -1.7s; }
@@ -1287,7 +1290,7 @@
   <main id="main-content" class="page-main">
     <section class="panel-section" aria-labelledby="decisions-heading">
       <div class="section-head">
-        <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-mail"/></svg><span id="decisions-heading">Pending Decisions</span></h2>
+        <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-mail"/></svg><span id="decisions-heading" tabindex="-1">Pending Decisions</span></h2>
         <span class="section-subtitle" id="decisions-count"></span>
       </div>
       <div class="section-body" id="decisions-body"></div>
@@ -1308,7 +1311,7 @@
 
       <section class="panel-section" aria-labelledby="detail-heading">
         <div class="section-head">
-          <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-map"/></svg><span id="detail-heading">Task Detail</span></h2>
+          <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-map"/></svg><span id="detail-heading" tabindex="-1">Task Detail</span></h2>
           <span class="section-subtitle" id="detail-subtitle"></span>
         </div>
         <div class="section-body" id="detail-body"></div>
@@ -1521,7 +1524,11 @@
         configure_model_first: { tr: "Önce modelini ayarla", en: "Configure model first" },
         check_running_badge: { tr: "Denetleniyor", en: "Checking" },
         check_running_btn: { tr: "Denetleniyor...", en: "Checking..." },
-        check_error_prefix: { tr: "Son denetim hatası: ", en: "Last check error: " },
+        check_error_note: {
+          tr: "Son denetim tamamlanamadı. Ajanın iznini ve modelini kontrol edip yeniden denetleyin.",
+          en: "The last check did not finish. Look at the agent's permission and model, then check it again."
+        },
+        asg_reviewing_STOPPED: { tr: "Durdu", en: "Stopped" },
 
         review_stopped_title: { tr: "İnceleme süreci durdu.", en: "Review process stopped." },
         review_stopped_EXIT_PERMISSION_DENIED: {
@@ -1962,7 +1969,7 @@
         if (state === "ACCEPTED") return "ok";
         if (state === "RUNNING") return "info";
         if (state === "FAILED") return "danger";
-        if (state === "CLOSED_LATE") return "warn";
+        if (state === "CLOSED_LATE" || state === "STOPPED") return "warn";
         return "neutral";
       }
 
@@ -2351,7 +2358,10 @@
           const seat = { id: ag.agent_id, mood: ag.allowed ? "idle" : "away", task: "", parcels: [] };
           const set = function (mood, task) {
             seat.parcels.push(task.task_id);
-            if (seat.mood === "idle" || seat.mood === "away" || mood === "reviewing" || mood === "writing") {
+            if (!ag.allowed) {
+              return;
+            }
+            if (seat.mood === "idle" || mood === "reviewing" || mood === "writing") {
               seat.mood = mood;
               seat.task = task.task_id;
             }
@@ -2363,7 +2373,7 @@
             if (task.current_round_state === "REVIEWING") {
               const mine = (task.current_reviewers || []).find(function (rev) { return rev.agent_id === ag.agent_id; });
               if (mine && (mine.state === "RUNNING" || mine.state === "PENDING")) {
-                set(mine.state === "RUNNING" && task.review_process === "running" ? "reviewing" : "waiting", task);
+                set(mine.state === "RUNNING" && !mine.is_stopped ? "reviewing" : "waiting", task);
               }
             } else if (task.writer_id === ag.agent_id) {
               const locked = data.lock && data.lock.held && data.lock.task_id === task.task_id;
@@ -2408,8 +2418,9 @@
           btn.appendChild(el("span", "", taskId));
           btn.addEventListener("click", function () {
             selectTask(taskId);
-            const target = mood === "mail" ? dom.decisionsBody : dom.detailBody;
+            const target = mood === "mail" ? dom.decisionsHeading : dom.detailHeading;
             target.closest("section").scrollIntoView({ block: "start" });
+            target.focus({ preventScroll: true });
           });
           wrap.appendChild(btn);
         });
@@ -2440,7 +2451,7 @@
 
       function buildRoute(task) {
         const mine = task.status === "AWAITING_USER" || task.current_round_state === "INCOMPLETE";
-        const now = task.status === "CLOSED" ? 3 : mine ? 2 : task.current_round_state === "WRITING" ? 0 : 1;
+        const now = task.status === "CLOSED" ? 3 : mine ? 2 : task.turn_role === "WRITER" ? 0 : 1;
         const list = el("ol", "route");
         [["route_write", "ic-pencil"], ["route_review", "ic-lens"], ["route_you", "ic-mail"], ["route_done", "ic-flag"]]
           .forEach(function (stop, index) {
@@ -2632,7 +2643,9 @@
               t(isIncomplete ? "decision_incomplete_note" : "decision_awaiting_note", { round: item.round_num })
             ));
 
-            const cardKey = "decision:" + item.task_id;
+            // A draft written for one round must not be sent for the next one.
+            const turnKey = item.task_id + ":" + item.round_num;
+            const cardKey = "decision:" + turnKey;
             const fb = state.actionFeedback[cardKey] || null;
             const isBusy = Boolean(fb && fb.busy);
             const canClose = item.can_close !== false;
@@ -2650,11 +2663,11 @@
             reasonInput.id = inputId;
             reasonInput.maxLength = 300;
             reasonInput.placeholder = t("decision_reason_placeholder");
-            reasonInput.value = state.decisionDrafts[item.task_id] || "";
+            reasonInput.value = state.decisionDrafts[turnKey] || "";
             reasonInput.disabled = isBusy || (!canClose && !canReopen);
-            reasonInput.dataset.focusKey = "decision-reason-" + item.task_id;
+            reasonInput.dataset.focusKey = "decision-reason-" + turnKey;
             reasonInput.addEventListener("input", function () {
-              state.decisionDrafts[item.task_id] = reasonInput.value;
+              state.decisionDrafts[turnKey] = reasonInput.value;
             });
             fieldGroup.appendChild(reasonInput);
             actionBox.appendChild(fieldGroup);
@@ -2669,12 +2682,12 @@
             closeBtn.type = "button";
             closeBtn.disabled = isBusy || !canClose;
             closeBtn.setAttribute("aria-busy", closeBusy ? "true" : "false");
-            closeBtn.dataset.focusKey = "decision-close-" + item.task_id;
+            closeBtn.dataset.focusKey = "decision-close-" + turnKey;
             if (!canClose) {
               closeBtn.setAttribute("aria-describedby", "close-disabled-" + item.task_id);
             }
             closeBtn.addEventListener("click", function () {
-              const typed = (state.decisionDrafts[item.task_id] || "").trim();
+              const typed = (state.decisionDrafts[turnKey] || "").trim();
               const reason = typed || t("default_close_reason");
               sendAction(
                 cardKey,
@@ -2683,7 +2696,7 @@
                 {
                   busyAction: "close",
                   onSuccess: function () {
-                    delete state.decisionDrafts[item.task_id];
+                    delete state.decisionDrafts[turnKey];
                     delete state.actionFeedback[cardKey];
                     state.sectionNotice.decisions = item.task_id + ": " + t("ok_close");
                     celebrate();
@@ -2702,12 +2715,12 @@
             reopenBtn.type = "button";
             reopenBtn.disabled = isBusy || !canReopen;
             reopenBtn.setAttribute("aria-busy", reopenBusy ? "true" : "false");
-            reopenBtn.dataset.focusKey = "decision-reopen-" + item.task_id;
+            reopenBtn.dataset.focusKey = "decision-reopen-" + turnKey;
             if (!canReopen) {
               reopenBtn.setAttribute("aria-describedby", "reopen-disabled-" + item.task_id);
             }
             reopenBtn.addEventListener("click", function () {
-              const reason = (state.decisionDrafts[item.task_id] || "").trim();
+              const reason = (state.decisionDrafts[turnKey] || "").trim();
               if (!reason) {
                 state.actionFeedback[cardKey] = {
                   busy: false,
@@ -2719,7 +2732,7 @@
                 if (state.data) {
                   renderAll(state.data, {
                     forceSection: "decisions",
-                    focusKey: "decision-reason-" + item.task_id
+                    focusKey: "decision-reason-" + turnKey
                   });
                 }
                 return;
@@ -2731,7 +2744,7 @@
                 {
                   busyAction: "reopen",
                   onSuccess: function () {
-                    delete state.decisionDrafts[item.task_id];
+                    delete state.decisionDrafts[turnKey];
                     delete state.actionFeedback[cardKey];
                     state.sectionNotice.decisions = item.task_id + ": " + t("ok_reopen");
                   }
@@ -2874,7 +2887,7 @@
             item.appendChild(el("span", "", "(" + t("optional_tag") + ")"));
           }
           item.appendChild(
-            makeAssignmentBadge(rev.state, isReviewing, rev.started_at)
+            makeAssignmentBadge(rev.is_stopped ? "STOPPED" : rev.state, isReviewing, rev.started_at)
           );
           revStrip.appendChild(item);
         });
@@ -3102,7 +3115,7 @@
           tr.appendChild(el("td", "", asg.is_mandatory ? t("mandatory_tag") : t("optional_tag")));
           const statusTd = el("td");
           statusTd.appendChild(
-            makeAssignmentBadge(asg.state, isReviewing, asg.started_at)
+            makeAssignmentBadge(asg.is_stopped ? "STOPPED" : asg.state, isReviewing, asg.started_at)
           );
           if (!isReviewing && asg.last_error) {
             statusTd.appendChild(el("div", "section-subtitle", t("reason_label", { reason: labelRejectionReason(asg.last_error) })));
@@ -3590,8 +3603,18 @@
           }
           if (ag.check_error) {
             const errNote = el("div", "check-error-note");
-            errNote.appendChild(el("strong", "", t("check_error_prefix")));
-            errNote.appendChild(document.createTextNode(String(ag.check_error)));
+            errNote.appendChild(el("div", "", t("check_error_note")));
+            const errDetails = el("details", "tech-details");
+            const errKey = "check-error-" + ag.agent_id;
+            errDetails.open = Boolean(state.detailsOpenMap[errKey]);
+            errDetails.addEventListener("toggle", function () {
+              state.detailsOpenMap[errKey] = errDetails.open;
+            });
+            const errToggle = el("summary", "tech-toggle", t("technical_detail_toggle"));
+            errToggle.dataset.focusKey = errKey;
+            errDetails.appendChild(errToggle);
+            errDetails.appendChild(el("code", "cmd-line", String(ag.check_error)));
+            errNote.appendChild(errDetails);
             tdChk.appendChild(errNote);
           }
           tr.appendChild(tdChk);
@@ -3690,7 +3713,7 @@
             const modelInp = el("input", "field-input mono");
             modelInp.type = "text";
             modelInp.id = modelId;
-            modelInp.maxLength = 200;
+            modelInp.maxLength = 300;
             modelInp.placeholder = t("configure_model_placeholder");
             modelInp.value = draft.model;
             modelInp.disabled = cfgBusy;

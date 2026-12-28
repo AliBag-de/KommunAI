@@ -1346,6 +1346,7 @@ class KommunEngine:
         agent_id: str | None = None,
         check_all: bool = False,
         timeout_sec: float = 180.0,
+        expected_generation: int | None = None,
     ) -> CommandResult:
         pre = self._precheck("check", require_initialized=True)
         if pre is not None:
@@ -1422,6 +1423,10 @@ class KommunEngine:
                         "exit_code": item_code,
                         "reason": item_err,
                     }
+                elif expected_generation not in (None, int(target_row["config_generation"])):
+                    return self._err(
+                        EXIT_CONFLICT, "check", f"The settings of '{aid}' changed after the check was approved."
+                    )
                 else:
                     driver = self._drivers.get(aid)
                     policy_err = self._check_agent_eligibility(

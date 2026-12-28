@@ -18,6 +18,7 @@ from typing import Any
 import webbrowser
 
 from kommunai import background, db, reports
+from kommunai._win32 import is_process_alive_and_matching
 from kommunai.core import CODE_NAMES
 from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
 
@@ -520,6 +521,9 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                         "agent_id": str(arow["agent_id"]),
                         "is_mandatory": bool(int(arow["is_mandatory"]) == 1),
                         "state": visible_asg_state,
+                        "is_stopped": reports_hidden and raw_asg_state == "RUNNING" and not (
+                            is_process_alive_and_matching(arow["runner_pid"], arow["runner_started_at"])
+                        ),
                         "attempt_count": (
                             None if reports_hidden else int(arow["attempt_count"])
                         ),
@@ -619,6 +623,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     "agent_id": a["agent_id"],
                     "is_mandatory": a["is_mandatory"],
                     "state": a["state"],
+                    "is_stopped": a["is_stopped"],
                     "started_at": a["started_at"],
                 }
                 for a in current_round_obj["assignments"]
@@ -955,7 +960,10 @@ class PanelRequestHandler(BaseHTTPRequestHandler):
             if size > _MAX_ACTION_BODY_BYTES:
                 self._discard_small_request_body()
                 raise ValueError
-            request = json.loads(self.rfile.read(size).decode("utf-8"))
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError
+            request = json.loads(raw.decode("utf-8"))
         except (OSError, ValueError, RecursionError):
             request = None
         problem = argument_error(request)

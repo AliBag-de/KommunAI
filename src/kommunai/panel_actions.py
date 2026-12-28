@@ -3,12 +3,11 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
-import threading
 from typing import Any, Callable
 
 from . import background
 from ._win32 import is_process_alive_and_matching, message_box_confirm
-from .core import CODE_NAMES, EXIT_CONFLICT, EXIT_INTERNAL, EXIT_NOT_FOUND, KommunEngine
+from .core import CODE_NAMES, EXIT_CONFLICT, EXIT_INTERNAL, EXIT_NOT_FOUND, EXIT_USAGE, KommunEngine
 from .db import connect_ro
 from .types import CommandResult
 
@@ -83,6 +82,8 @@ def argument_error(request: Any) -> str | None:
             return f"Wrong type: {name}."
     if not all(isinstance(item, str) for item in request.get("agents", [])):
         return "Wrong type: agents."
+    if request.get("locality", "cloud") not in ("cloud", "local"):
+        return "locality must be cloud or local."
     for name in {"model", "reason", "agent_id", "task_id"} & set(request):
         # The dialog must be able to show exactly what will be stored.
         if request[name].strip() != _plain(request[name]) or len(request[name].strip()) > MAX_VALUE:
@@ -117,20 +118,22 @@ class PanelActions:
         self._ask = ask
         self._engine_factory = engine_factory
         self._start_job = start_job
-        self._dialog = threading.Lock()
 
     def run(self, request: Any) -> dict[str, Any]:
         problem = argument_error(request)
         if problem is not None:
             return self._reply("BAD_REQUEST", problem)
-        if not self._dialog.acquire(blocking=False):
+        dialog = background.exclusive(background.job_log(self._root, "dialog"), wait=False)
+        try:
+            dialog.__enter__()
+        except OSError:
             return self._reply("BUSY", "Another approval window is open.")
         try:
             return self._run(request)
         except Exception as exc:  # A failed action must not end the panel.
             return self._reply(CODE_NAMES[EXIT_INTERNAL], f"{type(exc).__name__}: {exc}")
         finally:
-            self._dialog.release()
+            dialog.__exit__(None, None, None)
 
     @staticmethod
     def _reply(code: str, error: str | None = None) -> dict[str, Any]:
@@ -180,6 +183,10 @@ class PanelActions:
             return self._reply(CODE_NAMES[EXIT_NOT_FOUND], "Not found.")
         if "task_id" in request and before[0][2] != request["round"]:
             return self._reply("CHANGED", "The task is in another round now.")
+        if action == "check":
+            request["generation"] = before[0][2]
+        if action == "check" and _plain(before[0][0]) != before[0][0]:
+            return self._reply(CODE_NAMES[EXIT_USAGE], "The model name cannot be shown completely; set it again.")
         lines = getattr(self, f"_describe_{action}", self._describe_task)(request, before, words)
         text = "\n".join([
             words[action], "",
@@ -278,7 +285,7 @@ class PanelActions:
         if blocked():
             exit_code = EXIT_CONFLICT
         elif confirm():
-            with background.starting(log):
+            with background.exclusive(log):
                 if blocked():
                     exit_code = EXIT_CONFLICT
                 else:
@@ -289,7 +296,10 @@ class PanelActions:
 
     def _do_check(self, request: dict[str, Any], _: Any, confirm: Callable[..., bool]) -> CommandResult:
         log = check_log(self._root, request["agent_id"])
-        return self._start_after(confirm, lambda: background.job_alive(log), log, "check", "--", request["agent_id"])
+        return self._start_after(
+            confirm, lambda: background.job_alive(log), log,
+            "check", "--generation", str(request["generation"]), "--", request["agent_id"],
+        )
 
     def _do_resume_review(self, request: dict[str, Any], _: Any, confirm: Callable[..., bool]) -> CommandResult:
         task_id, round_num = request["task_id"], request["round"]

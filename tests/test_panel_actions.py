@@ -138,6 +138,8 @@ class PanelActionTest(CoreContract):
         first.start()
         self.assertTrue(opened.wait(10))
         self.act("check", "BUSY", agent_id="claude")
+        other = PanelActions(self.root, self.ask, start_job=self.jobs.append)
+        self.assertEqual(other.run({"action": "check", "agent_id": "claude", "lang": "tr"})["code"], "BUSY")
         release.set()
         first.join(10)
         self.assertEqual(len(self.dialogs), 1)
@@ -197,7 +199,13 @@ class PanelActionTest(CoreContract):
         log = check_log(self.root, "claude")
         self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (log, log.with_suffix(".pid"), log.with_suffix(".lock"))])
         self.act("check", agent_id="claude")
-        self.assertEqual(self.jobs[0][2:], ("check", "--", "claude"))
+        generation, = self.one("SELECT config_generation FROM agents WHERE agent_id = 'claude'")
+        self.assertEqual(self.jobs[0][2:], ("check", "--generation", str(generation), "--", "claude"))
+        self.check(self.engine().check_agents("claude", expected_generation=generation - 1), 5)
+        self.assertEqual(self.drivers["claude"].checks, [])
+        self.sql("UPDATE agents SET configured_model = ? WHERE agent_id = 'claude'", "m" * 400)
+        self.act("check", "EXIT_USAGE", agent_id="claude")
+        self.sql("UPDATE agents SET configured_model = 'claude-test' WHERE agent_id = 'claude'")
 
         def claude():
             return next(item for item in self.state()["agents"] if item["agent_id"] == "claude")
@@ -218,7 +226,8 @@ class PanelActionTest(CoreContract):
             with self.subTest(change=change):
                 self.assertEqual(self.post(good, 403, **change)["code"], "BAD_REQUEST")
         for bad in (b"", b"{", b"[]", {}, {"action": "init"}, {"action": "check"}, {**good, "extra": 1},
-                    {**good, "agent_id": 1}, {**good, "lang": "de"}, {**good, "lang": []}, {"action": "check", "agent_id": "claude"}, {"action": "allow", "agents": [1], "require_local": True, "lang": "tr"},
+                    {**good, "agent_id": 1}, {**good, "lang": "de"}, {**good, "lang": []}, {"action": "check", "agent_id": "claude"},
+                    {"action": "configure", "agent_id": "claude", "model": "m", "locality": "LOCAL", "reason": "r", "lang": "tr"}, {"action": "allow", "agents": [1], "require_local": True, "lang": "tr"},
                     {"action": "close", "task_id": "T", "round": True, "reason": "r", "lang": "tr"}, {**good, "agent_id": "x" * 20000}):
             with self.subTest(bad=str(bad)[:60]):
                 self.assertEqual(self.post(bad, 400)["code"], "BAD_REQUEST")
@@ -233,6 +242,12 @@ class PanelActionTest(CoreContract):
                     "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
             client.sendall(head.encode())
             self.assertIn(b" 400 ", client.recv(200))
+        body = json.dumps({"action": "check", "agent_id": "claude", "lang": "tr"}).encode()
+        with socket.create_connection(("127.0.0.1", self.port), 5) as client:
+            client.sendall(head[:-1].encode() + body)
+            client.shutdown(socket.SHUT_WR)
+            self.assertIn(b" 400 ", client.recv(200))
+        self.assertEqual(self.dialogs, [])
 
     def test_spawned_agent_cannot_open_the_panel(self):
         with patch.dict(os.environ, KOMMUNAI_SPAWNED="1"), patch.object(panel, "create_server") as create:

@@ -37,12 +37,12 @@ def job_alive(log: Path) -> bool:
 
 
 @contextmanager
-def starting(log: Path) -> Iterator[None]:
-    """Only one program at a time may look whether a job runs and then start it."""
+def exclusive(log: Path, wait: bool = True) -> Iterator[None]:
+    """One program at a time, across processes. Without wait a taken lock raises OSError at once."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.with_suffix(".lock").open("a+b") as handle:
         handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
         try:
             yield
         finally:
