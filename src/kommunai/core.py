@@ -172,7 +172,7 @@ def derive_effective_family(model_name: str) -> str:
         return "anthropic"
     if m.startswith(("gpt-", "codex", "o1", "o3", "o4")):
         return "openai"
-    if m.startswith("gemini-"):
+    if m.startswith("gemini"):
         return "google"
     if m.startswith("deepseek-"):
         return "deepseek"
