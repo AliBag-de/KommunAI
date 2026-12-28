@@ -723,7 +723,7 @@ class PanelTest(Repo):
             self.assertNotIn("document.write", lowered)
             self.assertIn("textContent", html_text)
             self.assertIn("appendFormattedText", html_text)
-            self.assertIn("summaryOpenMap", html_text)
+            self.assertIn("detailsOpenMap", html_text)
             self.assertIn(
                 "summaryLines.length > 6 || summaryText.length > 400", html_text
             )

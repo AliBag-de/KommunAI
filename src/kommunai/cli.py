@@ -170,6 +170,8 @@ def _build_parser() -> _ContractArgumentParser:
     p_check.add_argument("agent_id", nargs="?", default=None)
     p_check.add_argument("--all", dest="check_all", action="store_true")
     p_check.add_argument("--timeout", dest="timeout_sec", type=float, default=180.0)
+    # Set by the panel: check only the settings the user has approved.
+    p_check.add_argument("--generation", dest="expected_generation", type=int, help=argparse.SUPPRESS)
 
     # 3.4 new
     p_new = sub.add_parser("new", command_label="new")
@@ -377,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                 agent_id=ns.agent_id,
                 check_all=bool(ns.check_all),
                 timeout_sec=float(ns.timeout_sec),
+                expected_generation=ns.expected_generation,
             )
         elif cmd == "new":
             revs = _split_csv_strict(ns.reviewers_csv, "--reviewers", "new")

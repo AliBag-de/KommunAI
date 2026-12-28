@@ -1,4 +1,4 @@
-"""Read-only local web panel for KommunAI (I13)."""
+"""Local web panel for KommunAI (I13, I19). Changes need the user's answer in a Windows dialog."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -16,7 +17,10 @@ import textwrap
 from typing import Any
 import webbrowser
 
-from kommunai import db, reports
+from kommunai import background, db, reports
+from kommunai._win32 import is_process_alive_and_matching
+from kommunai.core import CODE_NAMES
+from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
 
 HOST = "127.0.0.1"
 NONCE_PLACEHOLDER = "__CSP_NONCE__"
@@ -25,6 +29,7 @@ HTML_TEMPLATE_PATH = Path(__file__).with_name("panel.html")
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_NOT_INITIALIZED = 3
+EXIT_PERMISSION_DENIED = 6
 EXIT_INTERNAL = 10
 
 _API_CSP = (
@@ -56,6 +61,7 @@ _SECOND_LOC_CONNECTOR_RE = re.compile(
 )
 _SEP_SPLIT_RE = re.compile(r"\s+[-\u2013\u2014]\s+")
 _MAX_DISCARD_BODY_BYTES = 65536
+_MAX_ACTION_BODY_BYTES = 16384
 
 _REVIEWING_DONE_STATES = frozenset({"ACCEPTED", "FAILED", "SKIPPED"})
 
@@ -301,6 +307,19 @@ def _build_submission_item(
     }
 
 
+def _check_error(root: Path, agent_id: str, last_check_at: str | None) -> str | None:
+    """Why the last check started here failed, unless a later check has replaced it."""
+    log = check_log(root, agent_id)
+    try:
+        ended = datetime.fromtimestamp(log.stat().st_mtime, timezone.utc)
+        checked = datetime.fromisoformat(last_check_at) if last_check_at else None
+    except (OSError, ValueError):
+        return None
+    if checked is not None and (checked - ended).total_seconds() > 5:
+        return None
+    return _mask_user_paths(background.job_error(log, fallback=False)[1])
+
+
 def read_panel_state(db_path: Path) -> dict[str, Any]:
     """Read a consistent, redacted panel snapshot in a single read-only transaction."""
     conn = db.connect_ro(db_path)
@@ -354,7 +373,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
 
             assignment_rows = conn.execute(
                 "SELECT task_id, round_num, agent_id, is_mandatory, state, "
-                "attempt_count, started_at, finished_at, last_error "
+                "attempt_count, started_at, finished_at, last_error, runner_pid, runner_started_at "
                 "FROM review_assignments "
                 "ORDER BY task_id ASC, round_num ASC, is_mandatory DESC, agent_id ASC"
             ).fetchall()
@@ -403,8 +422,10 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
             "acquired_at": None,
         }
 
+    root = Path(db_path).resolve().parent.parent
     agents_list: list[dict[str, Any]] = []
     for row in agent_rows:
+        check_running = background.job_alive(check_log(root, str(row["agent_id"])))
         agents_list.append(
             {
                 "agent_id": str(row["agent_id"]),
@@ -417,6 +438,11 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 "write_block_override": bool(int(row["write_block_override"]) == 1),
                 "last_check_status": _sanitize_code(row["last_check_status"]),
                 "last_check_at": row["last_check_at"],
+                "check_running": check_running,
+                "check_error": (
+                    None if check_running
+                    else _check_error(root, str(row["agent_id"]), row["last_check_at"])
+                ),
             }
         )
 
@@ -495,6 +521,9 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                         "agent_id": str(arow["agent_id"]),
                         "is_mandatory": bool(int(arow["is_mandatory"]) == 1),
                         "state": visible_asg_state,
+                        "is_stopped": reports_hidden and raw_asg_state == "RUNNING" and not (
+                            is_process_alive_and_matching(arow["runner_pid"], arow["runner_started_at"])
+                        ),
                         "attempt_count": (
                             None if reports_hidden else int(arow["attempt_count"])
                         ),
@@ -594,6 +623,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     "agent_id": a["agent_id"],
                     "is_mandatory": a["is_mandatory"],
                     "state": a["state"],
+                    "is_stopped": a["is_stopped"],
                     "started_at": a["started_at"],
                 }
                 for a in current_round_obj["assignments"]
@@ -608,6 +638,13 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 }
                 for r in task_revs
             ]
+
+        runner_alive = review_alive(
+            root, tid, current_round, assignments_by_round.get((tid, current_round), [])
+        )
+        review_process = (
+            None if current_round_state != "REVIEWING" else "running" if runner_alive else "stopped"
+        )
 
         tasks_list.append(
             {
@@ -650,10 +687,19 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     if current_round_obj is not None
                     else 0
                 ),
+                "review_process": review_process,
+                "review_error": (
+                    # Only a code: the text could tell something about a round that is still blind.
+                    CODE_NAMES.get(background.job_error(review_log(root, tid, current_round))[0])
+                    if review_process == "stopped"
+                    else None
+                ),
                 "rounds": built_rounds,
             }
         )
 
+        can_close = lock_data["task_id"] != tid and not runner_alive
+        can_reopen = status == "AWAITING_USER" and current_round_state in ("REVIEWED", "INCOMPLETE")
         if status != "CLOSED":
             if current_round_state == "INCOMPLETE":
                 pending_decisions.append(
@@ -662,6 +708,8 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                         "task_id": tid,
                         "title": title,
                         "round_num": current_round,
+                        "can_close": can_close,
+                        "can_reopen": can_reopen,
                         "status": status,
                         "commands": [
                             f'python -m kommunai reopen {tid} --reason "address incomplete round"',
@@ -676,6 +724,8 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                         "task_id": tid,
                         "title": title,
                         "round_num": current_round,
+                        "can_close": can_close,
+                        "can_reopen": can_reopen,
                         "round_state": current_round_state,
                         "commands": [
                             f'python -m kommunai close {tid} --reason "approved"',
@@ -697,7 +747,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 }
             )
 
-    project_name = Path(db_path).resolve().parent.parent.name
+    project_name = root.name
 
     return {
         "generated_at": _utc_now_iso(),
@@ -726,14 +776,17 @@ class PanelHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         db_path: Path,
         html_template: str,
+        actions: PanelActions | None = None,
     ) -> None:
         self.db_path = db_path
+        self.actions = actions or PanelActions(Path(db_path).resolve().parent.parent)
         self.html_template = html_template
         super().__init__(server_address, PanelRequestHandler)
 
 
 class PanelRequestHandler(BaseHTTPRequestHandler):
     server: PanelHTTPServer
+    timeout = 15  # seconds without data from the client; an open dialog does not count
 
     def version_string(self) -> str:
         return "KommunAI-Panel"
@@ -886,7 +939,45 @@ class PanelRequestHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._handle_method_not_allowed(head_only=True)
 
-    do_POST = _handle_method_not_allowed
+    def do_POST(self) -> None:
+        if self.path != "/api/action":
+            self._handle_method_not_allowed()
+            return
+        length = self.headers.get("Content-Length", "")
+        size = int(length) if length.isascii() and length.isdecimal() and len(length) < 9 else 0
+        host = self.headers.get("Host")
+        # Keeps other web pages out. A local program can pass this; the dialog is what stops it.
+        if (
+            not self._is_allowed_host()
+            or self.headers.get_all("Origin") != [f"http://{host}"]
+            or self.headers.get("X-KommunAI") != "1"
+            or self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json"
+        ):
+            self._discard_small_request_body()
+            self._send_action_reply(HTTPStatus.FORBIDDEN, "BAD_REQUEST", "Forbidden request")
+            return
+        try:
+            if size > _MAX_ACTION_BODY_BYTES:
+                self._discard_small_request_body()
+                raise ValueError
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError
+            request = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
+            request = None
+        problem = argument_error(request)
+        if problem is not None:
+            self._send_action_reply(HTTPStatus.BAD_REQUEST, "BAD_REQUEST", problem)
+            return
+        reply = self.server.actions.run(request)
+        self._send_action_reply(HTTPStatus.OK, reply["code"], reply["error"])
+
+    def _send_action_reply(self, status: int, code: str, error: str | None) -> None:
+        reply = {"ok": error is None, "code": code, "error": _mask_user_paths(error)}
+        body = json.dumps(reply, ensure_ascii=False).encode("utf-8", "replace")
+        self._send_bytes(status, "application/json; charset=utf-8", body, csp=_API_CSP)
+
     do_PUT = _handle_method_not_allowed
     do_DELETE = _handle_method_not_allowed
     do_PATCH = _handle_method_not_allowed
@@ -922,7 +1013,7 @@ def create_server(project_root: Path, port: int = 0) -> PanelHTTPServer:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m kommunai.panel",
-        description="Read-only local web panel for KommunAI.",
+        description="Local web panel for KommunAI.",
     )
     parser.add_argument(
         "--root",
@@ -951,6 +1042,9 @@ def main(argv: list[str] | None = None) -> int:
         code = exc.code if isinstance(exc.code, int) else EXIT_USAGE
         return code
 
+    if os.environ.get("KOMMUNAI_SPAWNED") == "1":
+        print("ERROR [EXIT_PERMISSION_DENIED]: A spawned agent may not open the panel.", file=sys.stderr)
+        return EXIT_PERMISSION_DENIED
     if args.port < 0 or args.port > 65535:
         print(
             "ERROR [EXIT_USAGE]: --port must be between 0 and 65535.",

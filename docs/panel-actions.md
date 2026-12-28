@@ -1,0 +1,51 @@
+# Panel düğmeleri (I19 arka taraf, I20 ekran)
+
+Kullanıcı kararı modellere bıraktı (28.12.2026). Öneriler: `tasks/I19-proposals/`. Antigravity'nin önerisi teknik nedenle gelmedi.
+
+## Kapsam
+
+1. **Karar ver:** görevi kapat veya gerekçeyle düzeltmeye geri gönder.
+2. **Ajan ayarla:** model, yerel/bulut, gerekçe.
+3. **İzinler:** hangi ajanlar çalışabilir, yalnız yerel model kuralı.
+4. **Denetle:** bir ajanın yazma engelini sına.
+5. **Duran incelemeyi sürdür.**
+
+Olmayacak: yeni görev formu (ajan MCP ile açar), zorla kilit açma, yazma engeli istisnası, toplu veya otomatik onay, silme, birleştirme, uzak erişim.
+
+## Onay
+
+Panel düğmesi yalnız istektir. Yerel kabuğu olan bir ajan da istek gönderebilir; bu yüzden her işlemde ayrı bir Windows penceresi işlemi, projeyi ve değerleri gösterir ve "Evet" bekler. Varsayılan düğme "Hayır"dır, 120 saniyede yanıt yoksa işlem yapılmaz. Pencere HTTP ile yanıtlanamaz. Aynı anda tek pencere açılır. Kalan sınır: aynı Windows hesabında ekranı kullanabilen bir ajan pencereye de basabilir; konsol kodunda da durum aynıdır.
+
+`KOMMUNAI_SPAWNED=1` iken panel açılmaz.
+
+## Uç nokta
+
+`POST /api/action`, gövde JSON (en çok 16 KB), başlıklar `Content-Type: application/json` ve `X-KommunAI: 1`; `Origin` panelin adresi olmalıdır. Yanıt pencere yanıtlanınca gelir (en çok yaklaşık 2 dakika).
+
+| `action` | Diğer alanlar |
+|---|---|
+| `close`, `reopen` | `task_id`, `round` (sayı), `reason` |
+| `configure` | `agent_id`, `model`, `locality` (`cloud`/`local`), `reason` |
+| `allow` | `agents` (izinli olacakların tam listesi), `require_local` (true/false) |
+| `check` | `agent_id` |
+| `resume_review` | `task_id`, `round` |
+
+Her istekte `lang`: `tr` veya `en` (pencerenin dili). Metin alanları tek satır ve en çok 300 karakterdir; pencerede tam gösterilemeyen değer reddedilir. Onaylanan durum yazma işleminin içinde yeniden karşılaştırılır.
+
+Yanıt: `{"ok": bool, "code": "...", "error": "..."|null}`. Kodlar: çekirdeğin `EXIT_*` kodları ve `DECLINED` (Hayır, süre doldu), `BUSY` (başka pencere açık), `CHANGED` (pencere açıkken durum değişti), `BAD_REQUEST`. `check` ve `resume_review` işi başlatınca döner; sonuç `/api/state` içinde görünür.
+
+## `/api/state` ekleri
+
+- `pending_decisions[]` (görev kararları): `can_close`, `can_reopen` (bool). `commands` kalır.
+- `tasks[].review_process`: tur `REVIEWING` ise `running` veya `stopped`, değilse `null`. `tasks[].review_error`: durma nedeninin `EXIT_*` kodu veya `null`; tur kapanmadan günlük metni gösterilmez.
+- `agents[].check_running` (bool), `agents[].check_error` (son başarısız denetimin açıklaması veya `null`).
+
+## Ekran kuralları
+
+- Formlar sayfanın içinde açılır, tarayıcı `alert`/`confirm` ve modal yok. Beş saniyelik yenileme yazılan metni, odağı veya açık formu silmez.
+- Her düğme eylemini söyler. Basınca düğme kilitlenir ve "Windows penceresinde onay bekleniyor" yazar; sonuç aynı yerde `role="status"`, hata alanın yanında `role="alert"` olarak görünür.
+- Hata sade dille ne olduğunu ve ne yapılacağını söyler; çekirdeğin İngilizce metni "Teknik ayrıntı" altında kalır.
+- Klavye ile tam kullanım, görünür odak, en az 32 piksel yükseklik, etiketli alanlar, renk olmadan da anlaşılan durum. 390 piksel genişlikte yatay kaydırma yok.
+- Görünüm eğlenceli ve bol çizimlidir (kullanıcı kararı, 28.12.2026): üstte atölye masası, her ajanın kendi karakteri, önünde duran iş paketleri, kullanıcının posta kutusu. Çizim her zaman gerçek durumu gösterir ve aynı bilgi yazıyla da vardır.
+- Hareket azdır, Windows'ta animasyon kapalıysa hiç yoktur. Çizimler sayfanın içindedir, dışarıdan resim veya yazı tipi yüklenmez.
+- Çalışan incelemenin süresi "incelemeye verileli 5 dk" diye yazılır, "inceliyor, 5 dk" diye değil.

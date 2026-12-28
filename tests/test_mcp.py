@@ -159,7 +159,7 @@ class Mcp(CoreContract):
         self.assertTrue(mcp._decision_command(self.root, "close", "-T", "why").endswith(" -- -T"))
 
     def test_review_that_cannot_be_recorded_still_counts_as_started(self):
-        with patch.object(mcp, "record_runner", side_effect=PermissionError), \
+        with patch.object(mcp.background, "record_job", side_effect=PermissionError), \
                 patch.object(subprocess, "Popen") as popen:
             mcp._spawn_review(self.root, "T", 1)
         popen.assert_called_once()

@@ -6,7 +6,6 @@ the user are not offered as tools; the result names the command to run instead.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,8 @@ import threading
 import time
 from typing import Any, BinaryIO, Callable
 
-from ._win32 import get_process_start_time_iso, interactive_console_confirm, is_process_alive_and_matching
+from . import background
+from ._win32 import interactive_console_confirm, is_process_alive_and_matching
 from .core import (
     CODE_NAMES,
     EXIT_CONFLICT,
@@ -155,10 +155,7 @@ def _decision_command(root: Path, command: str, task_id: str, reason: str) -> st
 
 
 def _review_log(root: Path, task_id: str, round_num: int) -> Path:
-    # Task ids differ by case, Windows file names do not; so the id is part of the hash.
-    identity = "\n".join((os.path.normcase(str(root)), task_id, str(round_num)))
-    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-    return Path(tempfile.gettempdir()) / "kommunai-mcp" / f"{key}.log"
+    return background.job_log(root, task_id, str(round_num))
 
 
 def _permission_commands(root: Path) -> list[str]:
@@ -171,49 +168,16 @@ def _permission_commands(root: Path) -> list[str]:
 
 
 def record_runner(root: Path, task_id: str, round_num: int, pid: int) -> None:
-    """Let any server, also one started later, see a review that has not claimed its work yet."""
-    record = {"pid": pid, "started_at": get_process_start_time_iso(pid)}
-    path = _review_log(root, task_id, round_num).with_suffix(".pid")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record), encoding="utf-8")
+    background.record_job(_review_log(root, task_id, round_num), pid)
 
 
 def _recorded_runner_alive(root: Path, task_id: str, round_num: int) -> bool:
-    try:
-        record = json.loads(_review_log(root, task_id, round_num).with_suffix(".pid").read_text("utf-8"))
-        return is_process_alive_and_matching(record["pid"], record["started_at"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
+    return background.job_alive(_review_log(root, task_id, round_num))
 
 
 def _spawn_review(root: Path, task_id: str, round_num: int) -> None:
-    """Start `kommunai review` in its own process, apart from the MCP streams."""
-    # -P and the explicit path keep a kommunai/ folder in the project from being imported.
-    package_parent = str(Path(__file__).resolve().parents[1])
-    code = "import sys; sys.path.insert(0, sys.argv.pop(1)); from kommunai.cli import main; sys.exit(main())"
-    argv = [
-        sys.executable, "-P", "-c", code, package_parent,
-        "--root", str(root), "--json", "review", "--round", str(round_num), "--", task_id,
-    ]
     log = _review_log(root, task_id, round_num)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-    with log.open("wb") as out:
-        def start(extra: int) -> subprocess.Popen[bytes]:
-            return subprocess.Popen(
-                argv, cwd=str(root), stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=flags | extra,
-            )
-
-        try:
-            # Outlive the client when its job object allows that.
-            process = start(subprocess.CREATE_BREAKAWAY_FROM_JOB)
-        except PermissionError:
-            process = start(0)
-    try:
-        record_runner(root, task_id, round_num, process.pid)
-    except OSError:
-        pass  # The review runs; it becomes visible when it claims its work in the database.
+    background.start_job(root, log, "review", "--round", str(round_num), "--", task_id)
 
 
 class McpServer:
@@ -472,7 +436,7 @@ class McpServer:
                 quiet_since = now
             elif now - quiet_since >= self._grace_sec:
                 data["state"] = "NOT_RUNNING"
-                exit_code, data["reason"] = self._last_error(root, task_id, round_num)
+                exit_code, data["reason"] = background.job_error(_review_log(root, task_id, round_num))
                 if exit_code == EXIT_PERMISSION_DENIED:
                     data["commands_for_user"] = _permission_commands(root)
                 data["next"] = "Call submit_for_review again with the same round and commit."
@@ -498,22 +462,6 @@ class McpServer:
                 f"Read the rest in {root / 'coordination' / 'reviews' / task_id / f'round-{round_num}'}"
             )
         return item
-
-    @staticmethod
-    def _last_error(root: Path, task_id: str, round_num: int) -> tuple[int | None, str]:
-        try:
-            lines = _review_log(root, task_id, round_num).read_text("utf-8", "replace").split("\n")
-        except OSError:
-            return None, "The review process is not running."
-        for line in reversed(lines):
-            try:
-                envelope = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(envelope, dict) and envelope.get("error"):
-                return envelope.get("exit_code"), str(envelope["error"])
-        tail = " ".join(line.strip() for line in lines if line.strip())[-500:]
-        return None, tail or "The review process ended without a result."
 
 
 # One-time setup in an MCP client -------------------------------------
