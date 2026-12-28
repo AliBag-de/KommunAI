@@ -30,9 +30,9 @@ Yalnız ürün kodu bulguları.
 
 | Önem | Sorun | Sonuç | Durum |
 |---|---|---|---|
-| HIGH | `check` yasaklı komut listesinde değildi; hedef ajanın iznini ve modelini denetlemiyordu | Ajan başka bir ajan CLI'si başlatabiliyor, `BREACHED` kaydını `VERIFIED` yapabiliyordu | düzeltildi (I14) |
+| HIGH | `check` yasaklı komut listesinde değildi; hedef ajanın iznini ve modelini denetlemiyordu | Sahte sürücüyle `BREACHED` kaydı `VERIFIED` yapılabildi; canlı denemede kabuğun başka bir ajan CLI'si başlatabildiği görüldü | düzeltildi (I14) |
 | HIGH | dsh sürücüsü kabuk, MCP ve kanca izinlerini kapatmıyordu | Ajan kabuktan program çalıştırıp proje veritabanını okuyabiliyordu | düzeltildi (I16) |
-| HIGH | `probe` gerçek yerelliği beklenenle karşılaştırmıyordu | Bulut modeli `VERIFIED` yazılabiliyordu | düzeltildi (I14) |
+| HIGH | Çekirdek `check` yerelliği beklentiyle karşılaştırmıyordu | Yerel beklenirken bulut modeli başlatılabiliyor ve `VERIFIED` yazılabiliyordu | düzeltildi (I14, çekirdek `check`) |
 | MEDIUM | Spawn engeli yalnız `KOMMUNAI_SPAWNED` değişkenine bakıyor | Değişken silinirse engel kalkar; gerçek sınır CLI sandbox'ı | bilinen sınır |
 | MEDIUM | `taskkill` ve `git` çıplak adla çağrılıyordu | Proje köküne konan dosya çalışabilirdi; sahte `git.exe` denendi: düzeltmeden önce çalıştı, düzeltmeden sonra çalışmadı | düzeltildi (I15) |
 | MEDIUM | `agents allow` onayı yerelliği ve yazma istisnasını göstermiyordu | Kullanıcı sonucu bilmeden onaylayabilirdi | düzeltildi (I14) |
@@ -41,12 +41,12 @@ Yalnız ürün kodu bulguları.
 | MEDIUM | `check --all` hedefleri tek seferde okuyordu | Arada değişen politikayla yarış olabilirdi | düzeltildi (I14) |
 | MEDIUM | Alt süreç çıktısı sınırsız bellekte birikiyordu | Bellek tükenebilirdi | düzeltildi (I15) |
 | MEDIUM | `CreateProcessW` `CREATE_NO_WINDOW` kullanmıyordu | Alt süreç üst konsolu miras alabilirdi | düzeltildi (I15) |
-| MEDIUM | `_win32.py` erişim/zaman hatasını "ölü" sayıyordu | Canlı süreç temizlenebilirdi | geçersiz |
+| MEDIUM | `_win32.py` erişim/zaman hatasını "ölü" sayıyordu | Canlı süreç temizlenebilirdi | geçersiz (yalnız aynı yetki düzeyindeki pencerelerde; karışık yönetici/normal pencere bilinen sınır) |
 | LOW | `agents bind` onay ve kayıt olmadan bildirim hedefini değiştiriyordu | Bildirim yönlendirmesi denetimsizdi | düzeltildi (I14) |
-| LOW | agy reddetme listesinde `edit_file(*)` yoktu | Mevcut dosya düzenleme engellendiği denenmemişti | düzeltildi (I16) |
+| LOW | agy reddetme listesinde `edit_file(*)` yoktu | Var olan dosyayı düzenleme engeli canlı denenmedi | kural eklendi (I16); canlı denenmedi |
 | LOW | `taskkill` başarısızsa alt ağacın kapandığı kanıtlanmıyor | Artık süreç kalabilir | bilinen sınır |
 
-`_win32` "bilinmeyen süreç" bulgusu geçersiz: ölçümde erişim reddi yalnız sistem hizmetlerinde görüldü ve "canlı say" denemesi görevleri kilitlediği için geri alındı.
+`_win32` "bilinmeyen süreç" bulgusu, aynı yetki düzeyindeki pencereler için geçersiz: ölçümde erişim reddi yalnız sistem hizmetlerinde görüldü ve "canlı say" denemesi görevleri kilitlediği için geri alındı. Karışık yönetici/normal pencere bu ölçümün kapsamı dışında; §4'te ve `docs/known-limits.md` içinde bilinen sınır olarak duruyor.
 
 ## 4. Kalan sınırlar
 
@@ -63,4 +63,5 @@ Bu sınırlar `docs/known-limits.md` içinde kayıtlıdır.
 - Gerçek `review` yürütücüsü.
 - codex kabuğunun ağ sınırı; dış siteye ve yerel adrese yalnız birer deneme yapıldı.
 - Gemini'nin depo dışı denemesinin 1. turdaki hata türü; ham kayıt yok.
+- agy'nin var olan dosyayı düzenleme engeli; kural I16 ile eklendi ama canlı denenmedi.
 - Farklı Windows sürümleri, ağ yapılandırmaları ve modeller.
