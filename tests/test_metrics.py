@@ -29,6 +29,10 @@ class MetricsTests(unittest.TestCase):
                 INSERT INTO tasks(task_id,title,writer_id,status,turn_role,created_at,updated_at)
                 VALUES (?, 'demo','writer','CLOSED','NONE','t','t')
             """, (task,))
+            self.conn.execute("""
+                INSERT INTO rounds(task_id,round_num,state,opened_at) VALUES (?,1,?,'t')
+            """, (task, "REVIEWED" if task == "X" else "INCOMPLETE"))
+        self.assign("a", task="Y")
 
     def assign(self, agent, state="ACCEPTED", mandatory=1, turn=1, task="X"):
         self.conn.execute("""
@@ -52,7 +56,49 @@ class MetricsTests(unittest.TestCase):
         """, (task, turn, agent, attempt, duration, verdict, disposition, reason, markdown))
 
     def result(self):
-        return metrics.measure(self.database, self.key, {"X": 2})["tasks"][0]
+        return metrics.measure(self.database, self.key, {"X": 2, "Y": 1})["tasks"][0]
+
+    def test_unmapped_open_task_before_key(self):
+        self.conn.execute("UPDATE tasks SET status='OPEN' WHERE task_id='Y'")
+        with patch.object(Path, "open") as opened:
+            with self.assertRaisesRegex(ValueError, "Y.*CLOSED"):
+                metrics.measure(self.database, self.key, {"X": 2})
+            opened.assert_not_called()
+
+    def test_round_before_key(self):
+        for state in ("WRITING", "REVIEWING", None):
+            if state:
+                self.conn.execute("UPDATE rounds SET state=? WHERE task_id='X'", (state,))
+            else:
+                self.conn.execute("DELETE FROM rounds WHERE task_id='X'")
+            with patch.object(Path, "open") as opened:
+                with self.assertRaisesRegex(ValueError, "X.*round 1"):
+                    self.result()
+                opened.assert_not_called()
+
+    def test_unmapped_key_task(self):
+        self.assign("one")
+        with self.assertRaisesRegex(ValueError, "Unmapped.*1"):
+            metrics.measure(self.database, self.key, {"X": 2})
+
+    def test_no_first_round_assignment(self):
+        self.assign("one", turn=2)
+        with self.assertRaisesRegex(ValueError, "X.*no round 1 assignments"):
+            self.result()
+
+    def test_locations(self):
+        self.assign("one")
+        self.submit("one", "- [LOW] ./lib/a.py:1-7\n- [HIGH] `lib/a.py:40`: text\n- [LOW] unknown")
+        report = self.result()["agents"][0]["accepted"]
+        self.assertEqual(report["found"], ["A", "B"])
+        self.assertEqual(report["false_alarms"], 0)
+        self.assertEqual(report["unlocated"], 1)
+
+    def test_nearest_and_tie(self):
+        bugs = [dict(id=i, file="a", line_start=n, line_end=n+2)
+                for i, n in [("B", 14), ("A", 10)]]
+        self.assertEqual(metrics._match("- [LOW] a:14", bugs), (["B"], False))
+        self.assertEqual(metrics._match("- [LOW] a:13", bugs), (["A"], True))
 
     def test_closed_before_key(self):
         for status in ("OPEN", "AWAITING_USER", None):
@@ -83,7 +129,8 @@ class MetricsTests(unittest.TestCase):
         report = self.result()["agents"][0]["accepted"]
         self.assertEqual(report["found"], ["A"])
         self.assertEqual(report["missed"], ["B"])
-        self.assertEqual(report["false_alarms"], 4)
+        self.assertEqual(report["false_alarms"], 3)
+        self.assertEqual(report["unlocated"], 1)
         self.assertEqual([f["matches"] for f in report["findings"]],
                          [["A"], ["A"], [], [], [], []])
 
@@ -97,12 +144,18 @@ class MetricsTests(unittest.TestCase):
         self.assign("d", "SKIPPED", 0)
         task = self.result()
         a, b, c, d = task["agents"]
-        for item in task["agents"]:
+        for item in (a, c, d):
             self.assertTrue(item["missing"])
             self.assertIsNone(item["accepted"])
             self.assertEqual(item["unassessed"], ["A", "B"])
         self.assertEqual(a["rejected"][0]["reason"], "TIMEOUT")
         self.assertFalse(b["mandatory"])
+        self.assertFalse(b["missing"])
+        self.assertTrue(b["late_only"])
+        self.assertIsNone(b["accepted"])
+        self.assertEqual(b["unassessed"], [])
+        self.assertEqual(b["late"][0]["missed"], ["A"])
+        self.assertIn("    late only", metrics._render({"rule": "", "tasks": [task]}))
         self.assertEqual(b["late"][0]["found"], ["B"])
         self.assertEqual(c["late"], [])
         self.assertEqual(d["rejected"], [])
@@ -125,7 +178,6 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(task["found"], ["A", "B"])
 
     def test_cli_stable_read_only(self):
-        self.assign("a", task="Y")
         self.submit("a", "- [LOW] lib/a.py:10", task="Y")
         self.assign("b", "SKIPPED")
         before = self.database.read_bytes()

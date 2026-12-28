@@ -11,11 +11,12 @@ from kommunai import db, reports
 
 
 RULE = (
-    "Same file, line in [line_start-3, line_end+3] inclusive. "
-    "Each bug counts once. Each unmatched tagged finding is a false alarm. "
+    "Same file, finding overlaps [line_start-3, line_end+3] inclusive. "
+    "Choose nearest bug range, then smallest ID on ambiguous ties. "
+    "Each bug counts once. Only unmatched located findings are false alarms. "
     "Location only: description accuracy is not evaluated."
 )
-_LOCATION = re.compile(r"`?([^`:\n]+?):([0-9]+)`?(?=\s|$)")
+_LOCATION = re.compile(r"`?([^`:\n]+?):([0-9]+)(?:-([0-9]+))?`?:?(?=\s|$)")
 
 
 def _findings(markdown):
@@ -40,27 +41,43 @@ def _findings(markdown):
                 yield line
 
 
+def _match(text, bugs):
+    location = _LOCATION.match(text.partition("] ")[2].lstrip())
+    if not location:
+        return None, False
+    path, first, last = location.groups()
+    start, end = int(first), int(last or first)
+    if not 1 <= start <= end:
+        return None, False
+    candidates = []
+    for bug in bugs:
+        if bug["file"].removeprefix("./") != path.removeprefix("./"):
+            continue
+        distance = max(0, bug["line_start"] - end, start - bug["line_end"])
+        if distance <= 3:
+            candidates.append((distance, bug["id"]))
+    if not candidates:
+        return [], False
+    candidates.sort()
+    tied = len(candidates) > 1 and candidates[0][0] == candidates[1][0]
+    return [candidates[0][1]], tied
+
+
 def _score(row, bugs):
     found = set()
     findings = []
     for text in _findings(row["report_markdown"]):
-        location = _LOCATION.match(text.partition("] ")[2].lstrip())
-        matches = []
-        if location:
-            path, number = location.groups()
-            line = int(number)
-            matches = sorted(
-                bug["id"] for bug in bugs
-                if bug["file"] == path and bug["line_start"] - 3 <= line <= bug["line_end"] + 3
-            )
-        findings.append({"text": text, "matches": matches})
-        found.update(matches)
+        matches, ambiguous = _match(text, bugs)
+        findings.append({"text": text, "matches": matches or [],
+                         "unlocated": matches is None, "ambiguous": ambiguous})
+        found.update(matches or [])
     return {
         "attempt": row["attempt_num"],
         "duration_ms": row["duration_ms"],
         "found": sorted(found),
         "missed": sorted({bug["id"] for bug in bugs} - found),
-        "false_alarms": sum(not item["matches"] for item in findings),
+        "false_alarms": sum(not f["matches"] and not f["unlocated"] for f in findings),
+        "unlocated": sum(f["unlocated"] for f in findings),
         "findings": findings,
     }
 
@@ -88,10 +105,11 @@ def _agent(conn, task, assignment, bugs):
                 "attempt": row["attempt_num"], "reason": reason,
                 "duration_ms": row["duration_ms"], "disposition": row["disposition"],
             })
+    missing = accepted is None and not late
     return {
         "agent": agent, "mandatory": bool(mandatory), "state": state,
-        "missing": accepted is None,
-        "unassessed": sorted(b["id"] for b in bugs) if accepted is None else [],
+        "missing": missing, "late_only": accepted is None and bool(late),
+        "unassessed": sorted(b["id"] for b in bugs) if missing else [],
         "accepted": accepted, "late": late, "rejected": rejected,
         "last_error": last_error if accepted is None else None,
     }
@@ -103,6 +121,8 @@ def _task(conn, task, number, bugs):
         WHERE task_id = ? AND round_num = 1 ORDER BY is_mandatory DESC, agent_id
     """, (task,))
     agents = [_agent(conn, task, row, bugs) for row in assignments]
+    if not agents:
+        raise ValueError(f"{task} has no round 1 assignments.")
     found = {b for a in agents if a["accepted"] for b in a["accepted"]["found"]}
     late = {b for a in agents for report in a["late"] for b in report["found"]}
     return {
@@ -136,11 +156,24 @@ def measure(database: Path, key: Path, tasks: dict[str, int]) -> dict:
         raise ValueError("Task mapping required.")
     with closing(db.connect_ro(database)) as conn:
         conn.execute("BEGIN")
+        pending = conn.execute(
+            "SELECT task_id FROM tasks WHERE status != 'CLOSED' ORDER BY task_id LIMIT 1"
+        ).fetchone()
+        if pending:
+            raise ValueError(f"{pending[0]} is not CLOSED. Answer key was not opened.")
         for task in sorted(tasks):
-            row = conn.execute("SELECT status FROM tasks WHERE task_id = ?", (task,)).fetchone()
-            if not row or row["status"] != "CLOSED":
+            row = conn.execute("""
+                SELECT r.state FROM tasks t LEFT JOIN rounds r
+                ON r.task_id = t.task_id AND r.round_num = 1 WHERE t.task_id = ?
+            """, (task,)).fetchone()
+            if not row:
                 raise ValueError(f"{task} is missing or not CLOSED. Answer key was not opened.")
+            if row["state"] not in ("REVIEWED", "INCOMPLETE"):
+                raise ValueError(f"{task} round 1 must be REVIEWED or INCOMPLETE. Answer key was not opened.")
         bugs = _read_key(key)
+        unmapped = {b["task"] for b in bugs} - set(tasks.values())
+        if unmapped:
+            raise ValueError(f"Unmapped answer key tasks: {sorted(unmapped)}")
         results = [
             _task(conn, task, number, [b for b in bugs if b["task"] == number])
             for task, number in sorted(tasks.items())
@@ -160,6 +193,8 @@ def _render(result):
         for agent in task["agents"]:
             role = "mandatory" if agent["mandatory"] else "optional"
             yield f"  {agent['agent']} | {role} | {agent['state']}"
+            if agent["late_only"]:
+                yield "    late only"
             if agent["missing"]:
                 yield f"    missing | duration_ms=unknown | unassessed={_ids(agent['unassessed'])}"
                 if agent["last_error"]:
@@ -173,9 +208,12 @@ def _render(result):
                 label = "accepted" if report is agent["accepted"] else "late"
                 yield (f"    {label} #{report['attempt']} | duration_ms={report['duration_ms']}"
                        f" | found={_ids(report['found'])} | missed={_ids(report['missed'])}"
-                       f" | false_alarms={report['false_alarms']}")
+                       f" | false_alarms={report['false_alarms']} | unlocated={report['unlocated']}")
                 for item in report["findings"]:
-                    yield f"      {item['text']} -> {', '.join(item['matches']) or 'false alarm'}"
+                    label = "unlocated" if item["unlocated"] else ", ".join(item["matches"]) or "false alarm"
+                    if item["ambiguous"]:
+                        label += " (ambiguous)"
+                    yield f"      {item['text']} -> {label}"
 
 
 def main(argv=None):
