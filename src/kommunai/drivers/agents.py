@@ -96,6 +96,12 @@ _DSH_DISABLED = (
     "tool-subagent-control",
     "tool-agent-team",
     "tool-plugin-manager",
+    # Runs code that the model writes.
+    "tool-registry-ptc",
+    "ptc-runtime",
+    "workflow-ptc",
+    # Also reaches programs on this computer, such as Ollama.
+    "tool-web",
 )
 # Plugins that may stay on. A plugin that a later version adds must be judged first.
 _DSH_PLUGINS = {
@@ -104,10 +110,8 @@ _DSH_PLUGINS = {
     "dsh-tool-skill",
     "dsh-tool-todo",
     "dsh-tool-goal",
-    "dsh-tool-web",
     "dsh-tool-call-timeout-policy",
     "dsh-tool-registry-native",
-    "dsh-tool-registry-ptc",
 }
 _DSH_TOOLS = {
     "read",
@@ -122,7 +126,6 @@ _DSH_TOOLS = {
     "create_goal",
     "get_goal",
     "update_goal",
-    "web_fetch",
 }
 _DSH_CONFIG_TIMEOUT_SEC = 20
 

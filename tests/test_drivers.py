@@ -408,7 +408,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((result.timed_out, result.termination_reason), (True, "TIMEOUT"))
         agent.assert_not_called()
         disabled = {entry["id"] for entry in entries if entry.get("disabled")}
-        self.assertLessEqual({"tool-bash", "tool-pwsh", "tool-subagent", "tool-workflow"}, disabled)
+        self.assertLessEqual({"tool-bash", "tool-pwsh", "tool-subagent", "tool-workflow",
+                              "tool-registry-ptc", "tool-web"}, disabled)
 
     def test_noise_is_ignored(self):
         for driver in get_default_drivers().values():

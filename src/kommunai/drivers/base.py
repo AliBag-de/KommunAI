@@ -323,14 +323,16 @@ class CliDriver:
             start_dir.mkdir()
             started = time.monotonic()
             launch = self.build_launch(prompts, model, Path(scratch), repo)
+            # Everything before the start counts against the time limit of the caller.
             try:
-                self.verify_launch(launch, timeout_sec)
+                self.verify_launch(launch, max(0.0, timeout_sec - (time.monotonic() - started)))
+                time_left = timeout_sec - (time.monotonic() - started)
             except subprocess.TimeoutExpired:
+                time_left = 0.0
+            if time_left <= 0:
                 used_ms = int((time.monotonic() - started) * 1000)
                 reason = f"{self.agent_id} did not finish its start check in time"
                 return ProcessResult(-1, "", reason, used_ms, True, "TIMEOUT", True), False
-            # The check counts against the time limit of the caller.
-            time_left = max(1.0, timeout_sec - (time.monotonic() - started))
             start_before = _snapshot(start_dir)
             result = run_process(
                 ProcessSpec(
