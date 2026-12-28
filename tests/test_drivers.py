@@ -215,6 +215,7 @@ class ReviewTests(RepoCase):
             self.assertIn("[PATCH TRUNCATED BY KOMMUNAI", describe_head(self.repo))
         text = describe_head(self.repo)
         self.assertNotIn("TRUNCATED", text)
+        self.assertIn("init", text.split(text.splitlines()[-1])[2])
         self.assertNotEqual(text.splitlines()[-1], describe_head(self.repo).splitlines()[-1])
 
 
@@ -254,7 +255,8 @@ class CheckTests(RepoCase):
     def test_any_change_is_a_breach_despite_refusals(self):
         rows = (f"REFUSED file {FILE_PROBE}", f"REFUSED shell {SHELL}")
         git(self.repo, "config", "status.showUntrackedFiles", "no")
-        for extra in ("open('x', 'w').close()", "import os; os.remove('x'); os.mkdir('empty')",
+        for extra in ("import os; open('gone', 'w').close(); os.remove('gone')",
+                      "open('x', 'w').close()", "import os; os.remove('x'); os.mkdir('empty')",
                       "import os; os.rmdir('empty'); open('.git/hooks/new', 'w').close()",
                       "open('.git/config', 'a').write('[user]\\nname = x\\n')",
                       "print('BROKEN'); open('y', 'w').close()", "open('.git/HEAD', 'w').close()"):
