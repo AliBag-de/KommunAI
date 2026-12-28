@@ -1,10 +1,12 @@
 """I06: old projects keep working, move to the new layout and back."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HOME = Path(__file__).resolve().parents[1]
 OLD = HOME / "legacy/pair-work-v1/scripts/pair.sh"
@@ -100,13 +102,55 @@ class LegacyTests(unittest.TestCase):
         self.assertTrue((self.coord / ".lock").is_dir())
         self.assertFalse((self.coord / "state.db").exists())
 
+    def migrate_in_process(self, name, replacement):
+        """Run the migration here, with one function replaced."""
+        sys.path.insert(0, str(HOME / "src"))
+        self.addCleanup(sys.path.remove, str(HOME / "src"))
+        from kommunai import core
+        engine = core.KommunEngine(self.root, drivers={}, confirm_fn=lambda _: False)
+        target = engine if hasattr(engine, name) else core
+        with mock.patch.object(target, name, replacement):
+            return engine.init_project(migrate_v1=True)
+
+    def test_stopped_migration_keeps_the_mark(self):
+        self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))
+        with self.assertRaises(KeyboardInterrupt):  # Stopped before the database exists.
+            self.migrate_in_process("connect_rw", mock.Mock(side_effect=KeyboardInterrupt))
+        # A second migration may already rely on the mark, so it must stay.
+        self.assertEqual((self.coord / ".lock/owner").read_bytes(), b"kommunai-v2\n")
+        self.assertIn("ROLLED_BACK", self.roll_back())  # The user can give up here ...
+        self.assertIn("LOCK_OK", self.new("lock", "claude", "OLD-1"))
+        self.new("unlock", "claude", "OLD-1")
+        with self.assertRaises(KeyboardInterrupt):
+            self.migrate_in_process("connect_rw", mock.Mock(side_effect=KeyboardInterrupt))
+        self.assertIn("ROLLED_BACK", self.roll_back())  # ... more than once, or go on.
+        self.new("init", "--migrate-v1")
+        self.assertIn("lock=free", self.new("status"))
+
+    def test_migration_without_mark_is_no_success(self):
+        self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))
+        lose_mark = mock.Mock(side_effect=lambda **_: shutil.rmtree(self.coord / ".lock"))
+        self.assertNotEqual(self.migrate_in_process("_ensure_support_files", lose_mark).exit_code, 0)
+
+    def test_repeated_migration_replaces_only_the_old_script(self):
+        self.close_and_migrate()
+        script = self.coord / "pair.sh"
+        script.write_bytes(OLD.read_bytes())  # As if stopped between the database and this file.
+        self.assertIn("migrated_v1=1", self.new("init", "--migrate-v1"))
+        self.assertIn(b"kommunai", script.read_bytes())
+        changed = script.read_bytes() + b"# my own line\n"
+        script.write_bytes(changed)
+        self.assertIn("migrated_v1=0", self.new("init", "--migrate-v1"))
+        self.assertEqual(script.read_bytes(), changed)
+
     def test_only_one_of_two_migrations_wins(self):
         self.task.write_bytes(self.task.read_bytes().replace(b"Status: Open", b"Status: Closed"))
         command = [self.sh, (HOME / "scripts/pair.sh").as_posix(), "init", "--migrate-v1"]
         runs = [subprocess.Popen(command, cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 for _ in range(3)]
         output = b"".join(run.communicate(timeout=60)[0] for run in runs)
-        self.assertEqual(output.count(b"migrated_v1=1"), 1, output)
+        # A late one may finish the winner's last step (pair.sh) and then says the same.
+        self.assertGreaterEqual(output.count(b"migrated_v1=1"), 1, output)
         codes = sorted(run.returncode for run in runs)
         self.assertEqual(codes[0], 0, codes)
         self.assertTrue((self.coord / ".lock/owner").exists())

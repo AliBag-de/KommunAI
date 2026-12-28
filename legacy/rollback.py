@@ -23,8 +23,12 @@ def roll_back(project: Path) -> Path:
     database = coordination / "state.db"
     if not database.is_file():
         backups = sorted(coordination.glob("v2-backup-*"))
-        if backups and is_marked(coordination):
-            return finish(coordination, backups[-1])  # An earlier run was interrupted.
+        if is_marked(coordination):
+            if backups and not (backups[-1] / ".lock").exists():
+                return finish(coordination, backups[-1])  # An earlier run was interrupted.
+            backup = new_backup(coordination)  # The move to v2 stopped before its database existed.
+            (coordination / ".lock").rename(backup / ".lock")
+            return backup
         raise SystemExit("ERROR: no coordination/state.db here; nothing changed")
     if not (coordination / "TEMPLATE.md").is_file():
         raise SystemExit("ERROR: this project never used the old pair.sh; nothing changed")
@@ -39,8 +43,7 @@ def roll_back(project: Path) -> Path:
     finally:
         db.close()
 
-    backup = coordination / f"v2-backup-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
-    backup.mkdir()
+    backup = new_backup(coordination)
     # The database goes first: Windows refuses to move it while a program uses it.
     try:
         database.rename(backup / "state.db")
@@ -52,6 +55,12 @@ def roll_back(project: Path) -> Path:
         if rest.exists():
             rest.rename(backup / rest.name)
     return finish(coordination, backup)
+
+
+def new_backup(coordination: Path) -> Path:
+    backup = coordination / f"v2-backup-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}"
+    backup.mkdir()
+    return backup
 
 
 def is_marked(coordination: Path) -> bool:
