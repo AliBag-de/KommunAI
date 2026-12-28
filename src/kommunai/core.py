@@ -443,6 +443,7 @@ class KommunEngine:
         drivers: dict[str, AgentDriver] | None = None,
         clock: Callable[[], str] | None = None,
         confirm_fn: Callable[[str], bool] | None = None,
+        still_approved: Callable[[sqlite3.Connection], bool] | None = None,
     ) -> None:
         self.project_root = Path(project_root)
         self._drivers_injected = drivers is not None
@@ -450,6 +451,8 @@ class KommunEngine:
             dict(drivers) if drivers is not None else _load_default_drivers()
         )
         self._clock: Callable[[], str] = clock if clock is not None else _default_clock
+        # Asked inside the write transaction of a user decision: is this still what was approved?
+        self._still_approved = still_approved or (lambda _conn: True)
         self._confirm_fn: Callable[[str], bool] = (
             confirm_fn if confirm_fn is not None else interactive_console_confirm
         )
@@ -1079,6 +1082,10 @@ class KommunEngine:
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
+                    if not self._still_approved(conn):
+                        return self._err(
+                            EXIT_CONFLICT, "agents", "The state changed after the confirmation; nothing was written."
+                        )
                     fresh_rows = conn.execute(
                         "SELECT agent_id, write_block_status FROM agents"
                     ).fetchall()
@@ -1271,6 +1278,10 @@ class KommunEngine:
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
+                    if not self._still_approved(conn):
+                        return self._err(
+                            EXIT_CONFLICT, "agents", "The state changed after the confirmation; nothing was written."
+                        )
                     row = conn.execute(
                         "SELECT locality, write_block_status FROM agents WHERE agent_id = ?",
                         (agent_id,),
@@ -4935,6 +4946,10 @@ class KommunEngine:
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
+                    if not self._still_approved(conn):
+                        return self._err(
+                            EXIT_CONFLICT, "close", "The state changed after the confirmation; nothing was written."
+                        )
                     trow = conn.execute(
                         "SELECT status, current_round FROM tasks WHERE task_id = ?",
                         (task_id,),
@@ -5074,6 +5089,10 @@ class KommunEngine:
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
+                    if not self._still_approved(conn):
+                        return self._err(
+                            EXIT_CONFLICT, "reopen", "The state changed after the confirmation; nothing was written."
+                        )
                     trow = conn.execute(
                         "SELECT status, current_round, writer_id FROM tasks WHERE task_id = ?",
                         (task_id,),

@@ -1,13 +1,16 @@
 """Start `kommunai` commands in their own process and see later whether they still run."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
+import msvcrt
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from typing import Iterator
 
 from ._win32 import get_process_start_time_iso, is_process_alive_and_matching
 
@@ -31,6 +34,20 @@ def job_alive(log: Path) -> bool:
         return is_process_alive_and_matching(record["pid"], record["started_at"])
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+@contextmanager
+def starting(log: Path) -> Iterator[None]:
+    """Only one program at a time may look whether a job runs and then start it."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.with_suffix(".lock").open("a+b") as handle:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def job_error(log: Path, fallback: bool = True) -> tuple[int | None, str | None]:

@@ -7,16 +7,26 @@
   <style nonce="__CSP_NONCE__">
     :root {
       color-scheme: light dark;
-      --bg: #f6f7f9;
+      --bg: #e9f6fb;
       --surface: #ffffff;
-      --surface-subtle: #eff1f5;
-      --surface-active: #e7eefc;
-      --text: #151922;
-      --text-muted: #4b5563;
-      --border: #cbd2dc;
-      --border-strong: #9aa5b4;
-      --accent: #1d4ed8;
-      --focus: #1d4ed8;
+      --surface-subtle: #f1f0fb;
+      --surface-active: #fff3c4;
+      --text: #2a1b3d;
+      --text-muted: #5d4f73;
+      --border: #d9d3ea;
+      --border-strong: #7a6c94;
+      --accent: #5a2bd8;
+      --focus: #5a2bd8;
+
+      --ink: #2a1b3d;
+      --wall: #ffd23f;
+      --wall-text: #2a1b3d;
+      --window: #8fd8f5;
+      --orb: #fff6d6;
+      --desk: #7b3f98;
+      --desk-edge: #94539f;
+      --bubble: #ffffff;
+      --on-accent: #ffffff;
 
       --danger-text: #991b1b;
       --danger-bg: #fef2f2;
@@ -38,22 +48,32 @@
       --muted-bg: #f3f4f6;
       --muted-border: #6b7280;
 
-      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-sans: "Segoe UI Variable Text", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
     }
 
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #111418;
-        --surface: #181c22;
-        --surface-subtle: #20262f;
-        --surface-active: #1a2942;
-        --text: #edf0f5;
-        --text-muted: #a3aebf;
-        --border: #333c4a;
-        --border-strong: #526074;
-        --accent: #60a5fa;
-        --focus: #93c5fd;
+        --bg: #17112b;
+        --surface: #221a3d;
+        --surface-subtle: #2c2350;
+        --surface-active: #443274;
+        --text: #f6f1ff;
+        --text-muted: #bfb3da;
+        --border: #43376b;
+        --border-strong: #8d7fb5;
+        --accent: #c3a6ff;
+        --focus: #ffd23f;
+
+        --ink: #120b22;
+        --wall: #3a2a7d;
+        --wall-text: #fff1c2;
+        --window: #17114a;
+        --orb: #fff1c2;
+        --desk: #7a3a63;
+        --desk-edge: #96507c;
+        --bubble: #f6f1ff;
+        --on-accent: #1c1236;
 
         --danger-text: #fca5a5;
         --danger-bg: #35181b;
@@ -176,7 +196,6 @@
       background: var(--danger-bg);
       color: var(--danger-text);
       border: 1px solid var(--danger-border);
-      border-left-width: 4px;
       font-weight: 600;
     }
 
@@ -210,8 +229,6 @@
       margin: 0;
       font-size: 14px;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
     }
 
     .section-subtitle {
@@ -304,7 +321,7 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      min-height: 32px;
+      min-height: 38px;
       padding: 5px 12px;
       font: inherit;
       font-size: 13px;
@@ -320,7 +337,7 @@
     .btn-primary {
       background: var(--accent);
       border-color: var(--accent);
-      color: var(--bg);
+      color: var(--on-accent);
     }
 
     .btn-primary:hover:not(:disabled) {
@@ -398,7 +415,7 @@
 
     .field-input,
     .field-select {
-      min-height: 32px;
+      min-height: 38px;
       padding: 5px 8px;
       font: inherit;
       font-size: 13px;
@@ -431,7 +448,6 @@
     .action-status {
       padding: 6px 10px;
       border: 1px solid var(--info-border);
-      border-left-width: 4px;
       background: var(--info-bg);
       color: var(--info-text);
       font-size: 13px;
@@ -447,7 +463,6 @@
     .action-alert {
       padding: 8px 10px;
       border: 1px solid var(--danger-border);
-      border-left-width: 4px;
       background: var(--danger-bg);
       color: var(--danger-text);
       font-size: 13px;
@@ -471,7 +486,7 @@
       color: var(--text-muted);
       user-select: none;
       padding: 6px 2px;
-      min-height: 32px;
+      min-height: 38px;
       line-height: 20px;
     }
 
@@ -510,7 +525,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      min-height: 32px;
+      min-height: 38px;
       padding: 4px 10px;
       border: 1px solid var(--border-strong);
       background: var(--surface);
@@ -528,7 +543,6 @@
     .perm-diff {
       padding: 8px 10px;
       border: 1px solid var(--warn-border);
-      border-left-width: 4px;
       background: var(--warn-bg);
       color: var(--warn-text);
       font-size: 13px;
@@ -567,7 +581,6 @@
       margin-top: 4px;
       padding: 4px 8px;
       border: 1px solid var(--danger-border);
-      border-left-width: 3px;
       background: var(--danger-bg);
       color: var(--danger-text);
       font-size: 12px;
@@ -635,7 +648,7 @@
       font: inherit;
       font-size: 12px;
       font-weight: 600;
-      min-height: 32px;
+      min-height: 38px;
       padding: 4px 10px;
       cursor: pointer;
     }
@@ -669,7 +682,6 @@
       color: var(--text);
       border: none;
       border-bottom: 1px solid var(--border);
-      border-left: 3px solid transparent;
       padding: 10px 12px;
       cursor: pointer;
       font: inherit;
@@ -823,7 +835,6 @@
     .notice-bar {
       padding: 8px 10px;
       border: 1px solid var(--info-border);
-      border-left-width: 4px;
       background: var(--info-bg);
       color: var(--info-text);
       font-size: 13px;
@@ -877,8 +888,6 @@
       margin: 10px 0 4px;
       font-size: 12px;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
       color: var(--text-muted);
     }
 
@@ -900,24 +909,25 @@
 
     .finding-item {
       padding: 6px 8px;
-      border-left: 3px solid var(--muted-border);
+      border: 1px solid var(--muted-border);
+      border-radius: 10px;
       background: var(--surface-subtle);
       font-size: 13px;
       overflow-wrap: anywhere;
     }
 
     .finding-high {
-      border-left-color: var(--danger-border);
+      border-color: var(--danger-border);
       background: var(--danger-bg);
     }
 
     .finding-medium {
-      border-left-color: var(--warn-border);
+      border-color: var(--warn-border);
       background: var(--warn-bg);
     }
 
     .finding-low {
-      border-left-color: var(--info-border);
+      border-color: var(--info-border);
       background: var(--info-bg);
     }
 
@@ -967,8 +977,6 @@
       cursor: pointer;
       font-size: 12px;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
       color: var(--text-muted);
       user-select: none;
       margin-bottom: 4px;
@@ -1100,6 +1108,119 @@
         white-space: normal;
       }
     }
+    /* Workshop: one table, one drawn character per agent */
+    html, body { font-size: 15px; }
+    ::selection { background: var(--wall); color: #2a1b3d; }
+
+    .app-header { background: var(--wall); color: var(--wall-text); border-bottom: 0; padding: 18px 20px 0; }
+    .brand h1 { font: 800 26px/1.1 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.03em; }
+    .project-name { color: #2a1b3d; background: #fff; border: 2px solid #2a1b3d; border-radius: 10px; padding: 2px 10px; }
+    .header-meta { color: var(--wall-text); }
+
+    .scene { position: relative; overflow: hidden; background: var(--wall); color: var(--wall-text); border-bottom: 10px solid var(--desk-edge); }
+    .scene-inner { position: relative; max-width: 1440px; margin: 0 auto; padding: 12px 20px 0; }
+    .scene-line { position: relative; z-index: 1; margin: 0; max-width: 24ch; text-wrap: balance; font: 800 34px/1.12 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.025em; }
+    .scene-decor { position: absolute; right: 20px; top: 0; width: 500px; height: 153px; }
+    .seats { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 64px -20px 0; }
+    .seat { display: grid; grid-row: span 2; grid-template-rows: subgrid; min-width: 0; }
+    .seat-top { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+    .bubble { position: relative; max-width: 92%; padding: 6px 12px; border-radius: 14px; background: var(--bubble); color: #2a1b3d; font-size: 13px; font-weight: 600; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+    .bubble::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 14px; height: 14px; margin-left: -7px; border-radius: 0 0 4px 0; background: inherit; transform: rotate(45deg); }
+    .bubble-quiet { background: transparent; color: var(--wall-text); font-weight: 500; }
+    .bubble-quiet::after { display: none; }
+    .bubble-alert { background: #b91c1c; color: #fff; }
+    .figure { display: block; width: 158px; height: 158px; margin-bottom: -20px; overflow: visible; }
+    .seat-desk { position: relative; z-index: 1; width: 100%; min-height: 118px; padding: 12px 8px 14px; background: var(--desk); border-top: 10px solid var(--desk-edge); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .nameplate { padding: 2px 12px; border-radius: 8px; background: #fff6d6; color: #2a1b3d; font-weight: 700; font-size: 14px; }
+    .parcels { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+    .parcel { display: inline-flex; align-items: center; gap: 4px; min-height: 38px; max-width: 150px; padding: 3px 10px 3px 5px; border: 2px solid #2a1b3d; border-radius: 10px; background: #f2b872; color: #2a1b3d; font: 700 13px/1.2 var(--font-sans); cursor: pointer; transition: transform 160ms cubic-bezier(.2,.8,.2,1); }
+    .parcel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .parcel:hover { transform: translateY(-4px) rotate(-2deg); }
+    .parcel:focus-visible { outline: 3px solid #fff; }
+    .parcel svg { width: 26px; height: 26px; flex: none; }
+    .mood-away .figure { filter: grayscale(1); opacity: 0.55; }
+
+    .avatar { flex: none; width: 34px; height: 34px; overflow: visible; }
+    .avatar-big { width: 92px; height: 92px; }
+    .avatar-row { width: 52px; height: 52px; }
+    .agent-cell { display: flex; align-items: center; gap: 10px; }
+
+    .panel-section { border: 2px solid var(--border); border-radius: 20px; overflow: hidden; }
+    .section-head { align-items: center; background: none; border-bottom: 0; padding: 16px 20px 4px; }
+    .section-head h2 { display: flex; align-items: center; gap: 10px; font: 800 21px/1.2 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.02em; }
+    .section-icon { width: 38px; height: 38px; }
+    .section-subtitle, .task-row-meta, .report-meta, .reviewer-strip, .field-label, .disabled-reason { font-size: 13px; }
+    .section-body { padding: 12px 20px 20px; }
+    .badge { border-radius: 999px; padding: 1px 10px; }
+    .btn, .link-btn { border-radius: 12px; border-width: 2px; padding: 7px 16px; font-size: 14px; transition: transform 160ms cubic-bezier(.2,.8,.2,1); }
+    .btn:hover:not(:disabled), .link-btn:hover { transform: translateY(-2px); }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .field-input, .field-select, .check-label { border-radius: 10px; font-size: 14px; }
+    .cmd-line, .notice-bar, .action-status, .action-alert, .perm-form, .perm-diff, .check-error-note, .connection-banner, .reviewer-item { border-radius: 10px; }
+    .check-label .avatar, .reviewer-item .avatar { width: 26px; height: 26px; }
+    .check-input { accent-color: var(--accent); }
+
+    .decision-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 16px; }
+    .decision-item, .decision-item:first-child, .decision-item:last-child { padding: 16px; border: 0; border-radius: 16px; background: var(--surface-active); }
+    .with-face { display: grid; grid-template-columns: 92px minmax(0, 1fr); column-gap: 16px; align-content: start; }
+    .with-face > * { grid-column: 2; }
+    .with-face > .avatar { grid-column: 1; grid-row: 1 / span 8; }
+    .decision-title { font-size: 17px; font-weight: 700; flex-basis: 100%; }
+    .decision-note { color: var(--text); }
+    .decision-item .badge { background: var(--surface); }
+    .empty-state.with-art { display: flex; align-items: center; gap: 18px; }
+    .empty-state .art { width: 110px; height: 110px; flex: none; }
+
+    .task-list { padding: 8px 12px 14px; gap: 6px; }
+    .task-row { border: 2px solid transparent; border-radius: 14px; }
+    .task-row.is-selected { border-color: var(--accent); }
+    .closed-tasks-body { padding: 0 12px 12px; }
+    .detail-title-row h3 { font-size: 20px; font-weight: 800; letter-spacing: -0.015em; }
+    .report-agent { font-family: var(--font-sans); font-size: 16px; }
+
+    .route { display: grid; grid-template-columns: repeat(4, 1fr); list-style: none; margin: 4px 0 16px; padding: 0; }
+    .route li { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--text-muted); font-size: 13px; text-align: center; }
+    .route li + li::before { content: ""; position: absolute; right: calc(50% + 34px); left: calc(-50% + 34px); top: 27px; border-top: 4px dotted var(--border-strong); }
+    .route svg { width: 56px; height: 56px; opacity: 0.45; filter: grayscale(1); }
+    .route .is-done svg, .route .is-now svg { opacity: 1; filter: none; }
+    .route .is-done::before, .route .is-now::before { border-top-color: var(--accent); }
+    .route .is-now { color: var(--text); font-weight: 700; }
+    .route .is-now svg { transform: scale(1.18); }
+
+    .confetti { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 50; }
+    .confetti i { position: absolute; top: -20px; left: var(--x); width: 10px; height: 16px; border-radius: 3px; background: var(--c); animation: confetti-fall 1.7s cubic-bezier(.3,.2,.6,1) var(--d) both; }
+
+    @media (max-width: 760px) {
+      .scene-line { font-size: 26px; }
+      .scene-decor { display: none; }
+      .seats { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 16px; }
+      .figure { width: 104px; height: 104px; margin-bottom: -13px; }
+      .bubble { font-size: 12px; padding: 5px 8px; }
+      .seat-desk { min-height: 96px; padding: 8px 4px 10px; }
+      .with-face { grid-template-columns: 56px minmax(0, 1fr); column-gap: 10px; }
+      .avatar-big { width: 56px; height: 56px; }
+      .route li + li::before { right: calc(50% + 24px); left: calc(-50% + 24px); top: 20px; }
+      .route svg { width: 40px; height: 40px; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .figure .char { transform-origin: 60px 120px; animation: breathe 3.6s ease-in-out infinite; }
+      .figure .eyes { transform-origin: 60px 62px; animation: blink 5s infinite; }
+      .seat:nth-child(2n) .char, .seat:nth-child(2n) .eyes { animation-delay: -1.7s; }
+      .mood-writing .tool { transform-origin: 90px 100px; animation: scribble 0.7s ease-in-out infinite alternate; }
+      .mood-reviewing .tool { animation: search 2.4s ease-in-out infinite alternate; }
+      .mood-checking .tool { transform-origin: 94px 88px; animation: turn 3s linear infinite; }
+      .mood-idle .tool, .mood-away .tool { animation: drift 3.2s ease-in-out infinite; }
+      .mood-alert .tool, .mood-mail .tool { transform-origin: 94px 60px; animation: wave 0.9s ease-in-out infinite alternate; }
+    }
+    @keyframes breathe { 50% { transform: scale(1.02, 0.975); } }
+    @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(0.08); } }
+    @keyframes scribble { from { transform: rotate(-7deg); } to { transform: rotate(6deg) translateX(3px); } }
+    @keyframes search { from { transform: translate(-14px, 3px); } to { transform: translate(5px, -3px); } }
+    @keyframes turn { to { transform: rotate(360deg); } }
+    @keyframes drift { 0% { transform: translateY(6px); opacity: 0; } 40% { opacity: 1; } 100% { transform: translateY(-10px); opacity: 0; } }
+    @keyframes wave { from { transform: rotate(-9deg); } to { transform: rotate(7deg); } }
+    @keyframes confetti-fall { to { transform: translate(var(--w), 105vh) rotate(var(--r)); } }
   </style>
 </head>
 <body>
@@ -1119,12 +1240,54 @@
     </div>
   </header>
 
+  <svg class="hidden" aria-hidden="true">
+    <symbol id="char-claude" viewBox="0 0 120 130"><path d="M34 130q-2-38 26-38t26 38z" fill="#e2603c" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><polygon points="60.0,12.0 70.7,27.5 88.1,20.3 88.7,39.1 107.3,42.4 97.6,58.6 111.5,71.4 94.6,79.8 99.3,98.1 80.5,96.0 74.7,113.9 60.0,102.0 45.3,113.9 39.5,96.0 20.7,98.1 25.4,79.8 8.5,71.4 22.4,58.6 12.7,42.4 31.3,39.1 31.9,20.3 49.3,27.5" fill="#f47c51" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="60" cy="64" r="34" fill="#ffa27c"/><g fill="#f06d5a"><circle cx="35" cy="75" r="5"/><circle cx="85" cy="75" r="5"/></g><path d="M52 78q8 8 16 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="char-codex" viewBox="0 0 120 130"><path d="M32 130v-22q0-12 12-12h32q12 0 12 12v22z" fill="#128a5f" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 32V16" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="60" cy="13" r="7" fill="#ff5d73" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><rect x="10" y="52" width="14" height="26" rx="6" fill="#128a5f" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><rect x="96" y="52" width="14" height="26" rx="6" fill="#128a5f" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><rect x="20" y="30" width="80" height="68" rx="20" fill="#25c78b" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><rect x="29" y="42" width="62" height="46" rx="14" fill="#c9f7e3"/><path d="M52 78q8 8 16 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M50 112h20" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="char-gemini" viewBox="0 0 120 130"><path d="M36 130q0-34 24-34t24 34z" fill="#2364d2" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 6q9 34 52 56q-43 20-52 52q-9-32-52-52q43-22 52-56z" fill="#4b93ff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 26q8 22 32 36q-24 14-32 32q-8-18-32-32q24-14 32-36z" fill="#9cc6ff"/><path d="M52 78q8 8 16 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M100 14q3 10 13 13q-10 3-13 13q-3-10-13-13q10-3 13-13z" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="char-agy" viewBox="0 0 120 130"><path d="M40 92q-6 18 2 30M60 96v30M80 92q6 18-2 30" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M20 74Q-6 92 14 96" fill="none" stroke="#ff8fc7" stroke-width="9" stroke-linecap="round"/><circle cx="60" cy="58" r="43" fill="#a06bff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M30 34q12-14 30-14" fill="none" stroke="#d9c2ff" stroke-width="7" stroke-linecap="round"/><path d="M18 82Q4 98 26 97Q74 93 106 62Q116 46 99 46" fill="none" stroke="#2a1b3d" stroke-width="13" stroke-linecap="round"/><path d="M18 82Q4 98 26 97Q74 93 106 62Q116 46 99 46" fill="none" stroke="#ff8fc7" stroke-width="7" stroke-linecap="round"/><path d="M53 73q7 7 14 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="char-dsh" viewBox="0 0 120 130"><path d="M36 130q0-30 24-30t24 30z" fill="#0d7488" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M58 24Q54 2 82 6" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="90" cy="11" r="15" fill="#fff3a6" opacity=".5"/><circle cx="90" cy="11" r="8" fill="#ffe14d" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M18 60L2 44v36zM102 60l16-16v36z" fill="#ff9f43" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="60" cy="64" rx="46" ry="40" fill="#19a7bd" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M32 78q28 20 56 0q-4 22-28 22t-28-22z" fill="#0b3b4c" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M42 82l5 9 5-6 5 8 5-8 5 8 5-8 5 5" fill="#fff"/></symbol>
+    <symbol id="char-other" viewBox="0 0 120 130"><path d="M36 130q0-34 24-34t24 34z" fill="#8a7fa3" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M24 52L22 18l24 14h28l24-14-2 34q6 46-36 46T24 52z" fill="#b8aecd" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><g fill="#e59ab8"><circle cx="35" cy="75" r="5"/><circle cx="85" cy="75" r="5"/></g><path d="M52 78q8 8 16 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="char-mailbox" viewBox="0 0 120 130"><path d="M52 92h18v40H52z" fill="#8a5a3b" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M14 92V56q0-26 26-26h44q26 0 26 26v36z" fill="#ff5d73" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M14 92V56q0-26 26-26t26 26v36z" fill="#ff8b99" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M28 66h24" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="eyes-open" viewBox="0 0 120 130"><circle cx="45" cy="62" r="9.5" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="46" cy="63" r="4.6" fill="#2a1b3d"/><circle cx="48" cy="60.5" r="1.7" fill="#fff"/><circle cx="75" cy="62" r="9.5" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="76" cy="63" r="4.6" fill="#2a1b3d"/><circle cx="78" cy="60.5" r="1.7" fill="#fff"/></symbol>
+    <symbol id="eyes-down" viewBox="0 0 120 130"><circle cx="45" cy="62" r="9.5" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="48" cy="66" r="4.6" fill="#2a1b3d"/><circle cx="75" cy="62" r="9.5" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="78" cy="66" r="4.6" fill="#2a1b3d"/></symbol>
+    <symbol id="eyes-shut" viewBox="0 0 120 130"><path d="M36 62q9 8 18 0M66 62q9 8 18 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="tool-pencil" viewBox="0 0 120 130"><path d="M62 116l-3-14 36-40 13 11-35 40z" fill="#ffd23f" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M95 62l7-8q7-5 13 1t0 12l-7 6z" fill="#ff8fc7" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M59 102l3 14 11-3z" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="tool-lens" viewBox="0 0 120 130"><path d="M96 100l16 18" stroke="#2a1b3d" stroke-width="13" stroke-linecap="round"/><path d="M97 101l14 16" stroke="#ff9f43" stroke-width="6" stroke-linecap="round"/><circle cx="82" cy="84" r="20" fill="#d6f3ff" fill-opacity=".75" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M71 80q3-8 11-8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/></symbol>
+    <symbol id="tool-gear" viewBox="0 0 120 130"><polygon points="94.0,63.0 100.9,71.4 111.7,70.3 110.6,81.1 119.0,88.0 110.6,94.9 111.7,105.7 100.9,104.6 94.0,113.0 87.1,104.6 76.3,105.7 77.4,94.9 69.0,88.0 77.4,81.1 76.3,70.3 87.1,71.4" fill="#c9c3da" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="94" cy="88" r="7" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="tool-zzz" viewBox="0 0 120 130"><g fill="none" stroke="#fff" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"><path d="M92 30h15L93 47h16M80 8h9L81 18h10"/></g><g fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path d="M92 30h15L93 47h16M80 8h9L81 18h10"/></g></symbol>
+    <symbol id="tool-clock" viewBox="0 0 120 130"><circle cx="95" cy="92" r="20" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M95 80v12l8 6" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="tool-alarm" viewBox="0 0 120 130"><path d="M94 4l22 40H72z" fill="#ffd23f" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M94 17v13M94 37v.5" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="tool-flag" viewBox="0 0 120 130"><path d="M94 60V14" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M94 14h20v18H94z" fill="#ffe14d" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="parcel" viewBox="0 0 120 130"><path d="M12 40L60 18l48 22v52L60 114 12 92z" fill="#d98a3d" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M12 40l48 22 48-22M60 62v52" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M34 29l48 22v18" fill="none" stroke="#fff" stroke-width="7"/></symbol>
+    <symbol id="ic-pencil" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#ffb199"/><path d="M28 92l5-22 42-42 17 17-42 42z" fill="#ffd23f" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M64 39l17 17M33 70l17 17" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="ic-lens" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#a8e6cf"/><path d="M70 70l24 24" stroke="#2a1b3d" stroke-width="13" stroke-linecap="round"/><circle cx="52" cy="52" r="25" fill="#e9fbff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="ic-mail" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#ffc2dd"/><rect x="24" y="36" width="72" height="50" rx="8" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M26 41l34 26 34-26" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="ic-flag" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#ffe58a"/><path d="M38 98V24" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M38 26q16-9 28 0t26 0v34q-14 9-26 0t-28 0z" fill="#a06bff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="ic-box" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#cfe4ff"/><path d="M26 46l34-15 34 15v36L60 97 26 82z" fill="#f2b872" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M26 46l34 15 34-15M60 61v36" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+    <symbol id="ic-map" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#ffd9b0"/><path d="M26 38l22-8 24 8 22-8v52l-22 8-24-8-22 8z" fill="#fff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M48 30v52M72 38v52" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M34 70q14-22 26-6t26-14" fill="none" stroke="#ff5d73" stroke-width="5" stroke-dasharray="3 8" stroke-linecap="round"/></symbol>
+    <symbol id="ic-team" viewBox="0 0 120 130"><circle cx="60" cy="60" r="56" fill="#d9c8ff"/><circle cx="40" cy="58" r="18" fill="#f47c51" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="80" cy="58" r="18" fill="#25c78b" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="60" cy="76" r="20" fill="#4b93ff" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/><path d="M53 74v2M67 74v2M54 84q6 5 12 0" fill="none" stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  </svg>
+  <section class="scene" id="scene" aria-labelledby="scene-line">
+    <div class="scene-inner">
+      <svg class="scene-decor" viewBox="0 0 620 190" aria-hidden="true">
+        <path d="M0 2q180 40 380 0" fill="none" stroke="#2a1b3d" stroke-width="2.5"/><path d="M10 6l34 3-15 30z" fill="#ff5d73"/><path d="M62 14l34 3-15 30z" fill="#4b93ff"/><path d="M114 19l34 3-15 30z" fill="#25c78b"/><path d="M166 21l34 3-15 30z" fill="#fff"/><path d="M218 20l34 3-15 30z" fill="#a06bff"/><path d="M270 16l34 3-15 30z" fill="#ff9f43"/><path d="M322 9l34 3-15 30z" fill="#4b93ff"/>
+        <g stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><rect x="440" y="18" width="150" height="128" rx="14" fill="var(--window)"/></g>
+        <circle cx="548" cy="58" r="20" fill="var(--orb)"/><path d="M456 118q10-22 30-14q14-22 34-4q20-4 22 18z" fill="#fff" opacity=".85"/>
+        <path d="M515 18v128M440 82h150" stroke="#2a1b3d" stroke-width="3.5"/><path d="M428 148h174" stroke="#2a1b3d" stroke-width="9" stroke-linecap="round"/>
+        <g transform="translate(0 -30)"><path d="M150 150h210" stroke="#2a1b3d" stroke-width="8" stroke-linecap="round"/>
+        <g stroke="#2a1b3d" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><rect x="168" y="100" width="16" height="46" fill="#ff5d73"/><rect x="186" y="92" width="20" height="54" fill="#4b93ff"/><rect x="208" y="104" width="14" height="42" fill="#fff"/><path d="M224 146l12-46 16 4-12 42z" fill="#25c78b"/><path d="M296 120h44l-6 26h-32z" fill="#ff9f43"/><path d="M318 120q-26-10-20-34q20 6 20 34q0-34 22-40q6 28-22 40z" fill="#25c78b"/></g></g>
+      </svg>
+      <p class="scene-line" id="scene-line" role="status"></p>
+      <div class="seats" id="scene-seats"></div>
+    </div>
+  </section>
+
   <div id="connection-banner" class="connection-banner hidden" role="alert"></div>
 
   <main id="main-content" class="page-main">
     <section class="panel-section" aria-labelledby="decisions-heading">
       <div class="section-head">
-        <h2 id="decisions-heading">Pending Decisions</h2>
+        <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-mail"/></svg><span id="decisions-heading">Pending Decisions</span></h2>
         <span class="section-subtitle" id="decisions-count"></span>
       </div>
       <div class="section-body" id="decisions-body"></div>
@@ -1133,7 +1296,7 @@
     <div class="workspace-grid">
       <section class="panel-section" aria-labelledby="tasks-heading">
         <div class="section-head">
-          <h2 id="tasks-heading">Tasks</h2>
+          <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-box"/></svg><span id="tasks-heading">Tasks</span></h2>
           <span class="section-subtitle" id="tasks-count"></span>
         </div>
         <div id="open-tasks-body" class="task-list"></div>
@@ -1145,7 +1308,7 @@
 
       <section class="panel-section" aria-labelledby="detail-heading">
         <div class="section-head">
-          <h2 id="detail-heading">Task Detail</h2>
+          <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-map"/></svg><span id="detail-heading">Task Detail</span></h2>
           <span class="section-subtitle" id="detail-subtitle"></span>
         </div>
         <div class="section-body" id="detail-body"></div>
@@ -1154,7 +1317,7 @@
 
     <section class="panel-section" aria-labelledby="agents-heading">
       <div class="section-head">
-        <h2 id="agents-heading">Agents</h2>
+        <h2><svg class="section-icon" viewBox="0 0 120 120" aria-hidden="true"><use href="#ic-team"/></svg><span id="agents-heading">Agents</span></h2>
         <span class="section-subtitle" id="agents-policy-note"></span>
       </div>
       <div class="section-body" id="agents-body"></div>
@@ -1174,7 +1337,7 @@
       document.documentElement.lang = LANG;
 
       const I18N = {
-        app_title: { tr: "KommunAI Yerel Panel", en: "KommunAI Local Panel" },
+        app_title: { tr: "KommunAI", en: "KommunAI" },
         skip_to_main: { tr: "Ana içeriğe geç", en: "Skip to main content" },
         lock_free: { tr: "Yazma kilidi: Boş", en: "Writer lock: Free" },
         lock_held: { tr: "Yazma kilidi: {agent} ({task})", en: "Writer lock: {agent} ({task})" },
@@ -1207,10 +1370,32 @@
           en: "An error occurred while rendering the loaded state."
         },
 
-        sec_decisions: { tr: "Karar bekleyenler", en: "Pending Decisions" },
+        scene_waiting_one: { tr: "Bir iş senin kararını bekliyor.", en: "One job is waiting for your decision." },
+        scene_waiting: { tr: "{n} iş senin kararını bekliyor.", en: "{n} jobs are waiting for your decision." },
+        scene_alert: { tr: "Bir ajan yazma yasağını çiğnedi.", en: "An agent broke the write block." },
+        scene_stopped: { tr: "Bir inceleme durdu, sürdürebilirsin.", en: "A review has stopped. You can resume it." },
+        scene_busy: { tr: "Ekip çalışıyor, arkana yaslan.", en: "The team is at work. Sit back." },
+        scene_quiet: { tr: "Masa boş, ekip dinleniyor.", en: "The table is clear, the team is resting." },
+        mood_writing: { tr: "Yazıyorum: {task}", en: "Writing {task}" },
+        mood_reviewing: { tr: "İnceliyorum: {task}", en: "Reviewing {task}" },
+        mood_checking: { tr: "Denetimdeyim", en: "Being checked" },
+        mood_turn: { tr: "Sıra bende: {task}", en: "My turn: {task}" },
+        mood_waiting: { tr: "İnceleme bekliyor: {task}", en: "Waiting to review {task}" },
+        mood_idle: { tr: "Dinleniyor", en: "Resting" },
+        mood_away: { tr: "İzinli değil", en: "Not allowed" },
+        mood_alert: { tr: "Yazma yasağını çiğnedi", en: "Broke the write block" },
+        seat_you: { tr: "Sen", en: "You" },
+        mail_some: { tr: "Karar ver", en: "Decide" },
+        mail_none: { tr: "Posta yok", en: "No mail" },
+        parcel_label: { tr: "{task} işini aç", en: "Open {task}" },
+        route_write: { tr: "Yazılıyor", en: "Writing" },
+        route_review: { tr: "İnceleniyor", en: "In review" },
+        route_you: { tr: "Sende", en: "With you" },
+        route_done: { tr: "Bitti", en: "Done" },
+        sec_decisions: { tr: "Sana gelenler", en: "For you" },
         sec_tasks: { tr: "Görevler", en: "Tasks" },
-        sec_detail: { tr: "Görev Ayrıntısı", en: "Task Detail" },
-        sec_agents: { tr: "Ajanlar", en: "Agents" },
+        sec_detail: { tr: "İşin yolculuğu", en: "The job's journey" },
+        sec_agents: { tr: "Ekip", en: "The team" },
 
         count_items: { tr: "{n} kayıt", en: "{n} items" },
         count_open_tasks: { tr: "{open} açık · {closed} kapalı", en: "{open} active · {closed} closed" },
@@ -1339,6 +1524,11 @@
         check_error_prefix: { tr: "Son denetim hatası: ", en: "Last check error: " },
 
         review_stopped_title: { tr: "İnceleme süreci durdu.", en: "Review process stopped." },
+        review_stopped_EXIT_PERMISSION_DENIED: {
+          tr: "Bir inceleyenin izni yok ya da yazma yasağı doğrulanmamış. Ekip bölümünden izin verip denetleyin.",
+          en: "A reviewer is not allowed or its write block is unverified. Allow and check it in the team section."
+        },
+        review_stopped_EXIT_TIMEOUT: { tr: "İnceleyen süresini aştı.", en: "A reviewer ran out of time." },
         review_stopped_unknown: {
           tr: "İnceleme yürütücüsü çalışmıyor.",
           en: "Review runner is not running."
@@ -1847,6 +2037,7 @@
         detailNoticeByTask: Object.create(null),
         sectionKeys: {
           header: null,
+          scene: null,
           decisions: null,
           tasks: null,
           detail: null,
@@ -1870,6 +2061,8 @@
         headerPolicy: document.getElementById("header-policy"),
         headerConn: document.getElementById("header-conn"),
         connBanner: document.getElementById("connection-banner"),
+        sceneLine: document.getElementById("scene-line"),
+        sceneSeats: document.getElementById("scene-seats"),
         decisionsHeading: document.getElementById("decisions-heading"),
         decisionsCount: document.getElementById("decisions-count"),
         decisionsBody: document.getElementById("decisions-body"),
@@ -2115,6 +2308,173 @@
           });
       }
 
+      const CHARACTERS = ["claude", "codex", "gemini", "agy", "dsh"];
+      const MOOD_PARTS = {
+        writing: ["eyes-down", "tool-pencil"],
+        reviewing: ["eyes-down", "tool-lens"],
+        checking: ["eyes-open", "tool-gear"],
+        turn: ["eyes-open", "tool-pencil"],
+        waiting: ["eyes-open", "tool-clock"],
+        idle: ["eyes-shut", "tool-zzz"],
+        away: ["eyes-shut", "tool-zzz"],
+        alert: ["eyes-open", "tool-alarm"]
+      };
+
+      function drawing(className, parts) {
+        const ns = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(ns, "svg");
+        svg.setAttribute("class", className);
+        svg.setAttribute("viewBox", "0 0 120 " + (/^ic-/.test(parts[0]) ? "120" : "130"));
+        svg.setAttribute("aria-hidden", "true");
+        parts.forEach(function (part) {
+          const use = document.createElementNS(ns, "use");
+          use.setAttribute("href", "#" + part);
+          use.setAttribute("class", part.split("-")[0]);
+          svg.appendChild(use);
+        });
+        return svg;
+      }
+
+      function character(agentId) {
+        return "char-" + (CHARACTERS.indexOf(agentId) === -1 ? "other" : agentId);
+      }
+
+      function avatar(agentId, className) {
+        return drawing("avatar " + (className || ""), [character(agentId), "eyes-open"]);
+      }
+
+      function buildScene(data) {
+        const tasks = (data.tasks || []).filter(function (task) { return task.status !== "CLOSED"; });
+        const decisions = (data.pending_decisions || []).filter(function (item) { return item.task_id; });
+        const mail = decisions.map(function (item) { return item.task_id; });
+        const seats = (data.agents || []).map(function (ag) {
+          const seat = { id: ag.agent_id, mood: ag.allowed ? "idle" : "away", task: "", parcels: [] };
+          const set = function (mood, task) {
+            seat.parcels.push(task.task_id);
+            if (seat.mood === "idle" || seat.mood === "away" || mood === "reviewing" || mood === "writing") {
+              seat.mood = mood;
+              seat.task = task.task_id;
+            }
+          };
+          tasks.forEach(function (task) {
+            if (mail.indexOf(task.task_id) !== -1) {
+              return;
+            }
+            if (task.current_round_state === "REVIEWING") {
+              const mine = (task.current_reviewers || []).find(function (rev) { return rev.agent_id === ag.agent_id; });
+              if (mine && (mine.state === "RUNNING" || mine.state === "PENDING")) {
+                set(mine.state === "RUNNING" && task.review_process === "running" ? "reviewing" : "waiting", task);
+              }
+            } else if (task.writer_id === ag.agent_id) {
+              const locked = data.lock && data.lock.held && data.lock.task_id === task.task_id;
+              set(locked ? "writing" : "turn", task);
+            }
+          });
+          if (ag.write_block_status === "BREACHED") {
+            seat.mood = "alert";
+          } else if (ag.check_running) {
+            seat.mood = "checking";
+          }
+          return seat;
+        });
+        const has = function (moods) {
+          return seats.some(function (seat) { return moods.indexOf(seat.mood) !== -1; });
+        };
+        let line = "scene_quiet";
+        if (mail.length > 0) line = mail.length === 1 ? "scene_waiting_one" : "scene_waiting";
+        else if (has(["alert"])) line = "scene_alert";
+        else if (tasks.some(function (task) { return task.review_process === "stopped"; })) line = "scene_stopped";
+        else if (has(["writing", "reviewing", "checking", "turn", "waiting"])) line = "scene_busy";
+        return { line: line, mail: mail, seats: seats };
+      }
+
+      function buildSeat(name, mood, text, parts, parcels) {
+        const seat = el("div", "seat mood-" + mood);
+        const quiet = mood === "idle" || mood === "away";
+        const top = el("div", "seat-top");
+        top.appendChild(el("div", "bubble" + (quiet ? " bubble-quiet" : mood === "alert" ? " bubble-alert" : ""), text));
+        top.appendChild(drawing("figure", parts));
+        seat.appendChild(top);
+        const desk = el("div", "seat-desk");
+        desk.appendChild(el("div", "nameplate", name));
+        const wrap = el("div", "parcels");
+        parcels.forEach(function (taskId) {
+          const btn = el("button", "parcel");
+          btn.type = "button";
+          btn.dataset.focusKey = "parcel-" + name + "-" + taskId;
+          btn.setAttribute("aria-label", t("parcel_label", { task: taskId }));
+          btn.title = taskId;
+          btn.appendChild(drawing("", ["parcel"]));
+          btn.appendChild(el("span", "", taskId));
+          btn.addEventListener("click", function () {
+            selectTask(taskId);
+            const target = mood === "mail" ? dom.decisionsBody : dom.detailBody;
+            target.closest("section").scrollIntoView({ block: "start" });
+          });
+          wrap.appendChild(btn);
+        });
+        desk.appendChild(wrap);
+        seat.appendChild(desk);
+        return seat;
+      }
+
+      function renderScene(scene) {
+        const line = t(scene.line, { n: scene.mail.length });
+        if (dom.sceneLine.textContent !== line) {
+          dom.sceneLine.textContent = line;
+        }
+        const frag = document.createDocumentFragment();
+        scene.seats.forEach(function (seat) {
+          frag.appendChild(buildSeat(
+            seat.id, seat.mood, t("mood_" + seat.mood, { task: seat.task }),
+            [character(seat.id)].concat(MOOD_PARTS[seat.mood]), seat.parcels
+          ));
+        });
+        const some = scene.mail.length > 0;
+        frag.appendChild(buildSeat(
+          t("seat_you"), some ? "mail" : "idle", t(some ? "mail_some" : "mail_none"),
+          some ? ["char-mailbox", "tool-flag"] : ["char-mailbox"], scene.mail
+        ));
+        dom.sceneSeats.replaceChildren(frag);
+      }
+
+      function buildRoute(task) {
+        const mine = task.status === "AWAITING_USER" || task.current_round_state === "INCOMPLETE";
+        const now = task.status === "CLOSED" ? 3 : mine ? 2 : task.current_round_state === "WRITING" ? 0 : 1;
+        const list = el("ol", "route");
+        [["route_write", "ic-pencil"], ["route_review", "ic-lens"], ["route_you", "ic-mail"], ["route_done", "ic-flag"]]
+          .forEach(function (stop, index) {
+            const li = el("li", index < now ? "is-done" : index === now ? "is-now" : "");
+            if (index === now) {
+              li.setAttribute("aria-current", "step");
+            }
+            li.appendChild(drawing("", [stop[1]]));
+            li.appendChild(el("span", "", t(stop[0])));
+            list.appendChild(li);
+          });
+        return list;
+      }
+
+      function celebrate() {
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          return;
+        }
+        const box = el("div", "confetti");
+        box.setAttribute("aria-hidden", "true");
+        const colors = ["#ff5d73", "#ffd23f", "#25c78b", "#4b93ff", "#a06bff", "#ff9f43"];
+        for (let i = 0; i < 70; i += 1) {
+          const bit = el("i");
+          bit.style.setProperty("--x", Math.random() * 100 + "%");
+          bit.style.setProperty("--w", Math.random() * 160 - 80 + "px");
+          bit.style.setProperty("--r", Math.random() * 900 - 450 + "deg");
+          bit.style.setProperty("--d", Math.random() * 0.4 + "s");
+          bit.style.setProperty("--c", colors[i % colors.length]);
+          box.appendChild(bit);
+        }
+        document.body.appendChild(box);
+        window.setTimeout(function () { box.remove(); }, 2400);
+      }
+
       function renderConnectionState() {
         if (!state.errorKind) {
           dom.connBanner.classList.add("hidden");
@@ -2226,9 +2586,12 @@
         }
 
         if (items.length === 0) {
-          const empty = el("div", "empty-state");
-          empty.appendChild(el("p", "", t("empty_decisions")));
-          empty.appendChild(el("p", "", t("empty_decisions_hint")));
+          const empty = el("div", "empty-state with-art");
+          empty.appendChild(drawing("art", ["char-mailbox"]));
+          const words = el("div");
+          words.appendChild(el("p", "", t("empty_decisions")));
+          words.appendChild(el("p", "", t("empty_decisions_hint")));
+          empty.appendChild(words);
           frag.appendChild(empty);
           dom.decisionsBody.replaceChildren(frag);
           return;
@@ -2246,6 +2609,9 @@
 
           if (item.kind === "incomplete_round" || item.kind === "awaiting_user") {
             const isIncomplete = item.kind === "incomplete_round";
+            const owner = (data.tasks || []).find(function (tk) { return tk.task_id === item.task_id; });
+            li.classList.add("with-face");
+            li.appendChild(avatar(owner ? owner.writer_id : "", "avatar-big"));
             head.appendChild(badge(
               t(isIncomplete ? "decision_incomplete" : "decision_awaiting"),
               isIncomplete ? "danger" : "warn"
@@ -2282,7 +2648,7 @@
             const reasonInput = el("input", "field-input");
             reasonInput.type = "text";
             reasonInput.id = inputId;
-            reasonInput.maxLength = 500;
+            reasonInput.maxLength = 300;
             reasonInput.placeholder = t("decision_reason_placeholder");
             reasonInput.value = state.decisionDrafts[item.task_id] || "";
             reasonInput.disabled = isBusy || (!canClose && !canReopen);
@@ -2320,6 +2686,7 @@
                     delete state.decisionDrafts[item.task_id];
                     delete state.actionFeedback[cardKey];
                     state.sectionNotice.decisions = item.task_id + ": " + t("ok_close");
+                    celebrate();
                   }
                 }
               );
@@ -2501,6 +2868,7 @@
         const isReviewing = task.current_round_state === "REVIEWING";
         (task.current_reviewers || []).forEach(function (rev) {
           const item = el("span", "reviewer-item");
+          item.appendChild(avatar(rev.agent_id));
           item.appendChild(el("span", "mono", rev.agent_id));
           if (!rev.is_mandatory) {
             item.appendChild(el("span", "", "(" + t("optional_tag") + ")"));
@@ -2602,6 +2970,7 @@
         const col = el("article", "report-col");
 
         const head = el("div", "report-head");
+        head.appendChild(avatar(report.agent_id, "avatar-row"));
         head.appendChild(el("span", "report-agent", report.agent_id));
         head.appendChild(
           badge(report.is_mandatory ? t("mandatory_tag") : t("optional_tag"), "neutral")
@@ -2681,6 +3050,7 @@
       function renderRejectedReport(report) {
         const col = el("article", "report-col");
         const head = el("div", "report-head");
+        head.appendChild(avatar(report.agent_id, "avatar-row"));
         head.appendChild(el("span", "report-agent", report.agent_id));
         head.appendChild(badge(t("attempt_label", { n: report.attempt_num }), "neutral"));
         head.appendChild(badge(labelRejectionReason(report.rejection_reason), "danger"));
@@ -2768,6 +3138,7 @@
         const frag = document.createDocumentFragment();
         const header = el("div", "detail-header");
 
+        header.appendChild(buildRoute(task));
         const titleRow = el("div", "detail-title-row");
         titleRow.appendChild(el("span", "task-id", task.task_id));
         titleRow.appendChild(el("h3", "", task.title));
@@ -2823,7 +3194,8 @@
 
           const stoppedBox = el("div", "notice-bar notice-bar-warn stopped-review-box");
           stoppedBox.appendChild(el("div", "stopped-review-title", t("review_stopped_title")));
-          const stopReason = task.review_error ? String(task.review_error) : t("review_stopped_unknown");
+          const stopKey = "review_stopped_" + String(task.review_error || "unknown");
+          const stopReason = t(I18N[stopKey] ? stopKey : "review_stopped_unknown");
           stoppedBox.appendChild(el("div", "stopped-review-reason", t("reason_label", { reason: stopReason })));
 
           const actRow = el("div", "action-row");
@@ -3060,7 +3432,8 @@
             updateAllowDiffUI(diffWrap, savePermBtn, state.data || data, isAllowBusy);
           });
           lbl.appendChild(cb);
-          lbl.appendChild(el("span", "mono", ag.agent_id));
+          lbl.appendChild(avatar(ag.agent_id));
+          lbl.appendChild(el("span", "", ag.agent_id));
           checkGrid.appendChild(lbl);
         });
         permForm.appendChild(checkGrid);
@@ -3163,8 +3536,13 @@
 
           const tdAgent = el("td");
           tdAgent.dataset.label = colLabels[0];
-          tdAgent.appendChild(el("strong", "mono", ag.agent_id));
-          tdAgent.appendChild(el("div", "section-subtitle", ag.provider));
+          const cell = el("div", "agent-cell");
+          cell.appendChild(avatar(ag.agent_id, "avatar-row"));
+          const names = el("div");
+          names.appendChild(el("strong", "", ag.agent_id));
+          names.appendChild(el("div", "section-subtitle", ag.provider));
+          cell.appendChild(names);
+          tdAgent.appendChild(cell);
           tr.appendChild(tdAgent);
 
           const tdModel = el("td");
@@ -3354,7 +3732,7 @@
             const reasonInp = el("input", "field-input");
             reasonInp.type = "text";
             reasonInp.id = reasonId;
-            reasonInp.maxLength = 500;
+            reasonInp.maxLength = 300;
             reasonInp.placeholder = t("configure_reason_placeholder");
             reasonInp.value = draft.reason;
             reasonInp.disabled = cfgBusy;
@@ -3521,11 +3899,13 @@
         const opts = options || {};
         ensureSelectedTask(data);
 
+        const scene = buildScene(data);
         const nextKeys = {
           header: JSON.stringify({
             project: data.project || null,
             lock: data.lock || null
           }),
+          scene: JSON.stringify(scene),
           decisions: JSON.stringify({
             pending_decisions: data.pending_decisions || [],
             uncertain: (data.notifications && data.notifications.uncertain) || 0,
@@ -3548,6 +3928,7 @@
         };
 
         const headerChanged = nextKeys.header !== state.sectionKeys.header;
+        const sceneChanged = nextKeys.scene !== state.sectionKeys.scene;
         const decisionsChanged = opts.forceSection === "decisions" || nextKeys.decisions !== state.sectionKeys.decisions;
         const tasksChanged = opts.forceSection === "tasks" || nextKeys.tasks !== state.sectionKeys.tasks;
         const detailChanged = opts.forceSection === "detail" || nextKeys.detail !== state.sectionKeys.detail;
@@ -3561,7 +3942,7 @@
         const runDetail = detailChanged && !deferDetail;
         const runAgents = agentsChanged && !deferAgents;
         const anySectionChanged = (
-          headerChanged || runDecisions || tasksChanged || runDetail || runAgents
+          headerChanged || sceneChanged || runDecisions || tasksChanged || runDetail || runAgents
         );
 
         let prevX = 0;
@@ -3589,6 +3970,10 @@
         if (headerChanged) {
           renderHeader(data);
           state.sectionKeys.header = nextKeys.header;
+        }
+        if (sceneChanged) {
+          renderScene(scene);
+          state.sectionKeys.scene = nextKeys.scene;
         }
         if (runDecisions) {
           renderDecisions(data);

@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import socket
 import threading
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ class PanelActionTest(CoreContract):
         self.answer = lambda: True
         self.actions = PanelActions(
             self.root, self.ask,
-            lambda root, confirm_fn: KommunEngine(root, drivers=self.drivers, confirm_fn=confirm_fn),
+            lambda root, **options: KommunEngine(root, drivers=self.drivers, **options),
             lambda *job: self.jobs.append(job),
         )
         self.server = panel.PanelHTTPServer(("127.0.0.1", 0), self.db, panel.load_html_template(), self.actions)
@@ -51,7 +52,7 @@ class PanelActionTest(CoreContract):
             conn.close()
 
     def act(self, action, code="EXIT_OK", **fields):
-        reply = self.post({"action": action, **fields})
+        reply = self.post({"action": action, "lang": "tr", **fields})
         self.assertEqual((reply["code"], reply["ok"]), (code, code == "EXIT_OK"), reply)
         return reply
 
@@ -102,6 +103,29 @@ class PanelActionTest(CoreContract):
         self.act("close", "CHANGED", task_id="T", round=1, reason="ok")
         self.assertEqual(self.one("SELECT status, current_round FROM tasks"), ("OPEN", 2))
 
+    def test_change_between_the_answer_and_the_write(self):
+        self.awaiting_user()
+        real = KommunEngine._reconcile_internal
+
+        def reopened_meanwhile(engine, *args, **kwargs):
+            with patch.object(KommunEngine, "_reconcile_internal", real):
+                self.check(self.engine().reopen_task("T", "elsewhere"))
+
+        with patch.object(KommunEngine, "_reconcile_internal", reopened_meanwhile):
+            self.act("close", "CHANGED", task_id="T", round=1, reason="ok")
+        self.assertEqual(self.one("SELECT status, current_round FROM tasks"), ("OPEN", 2))
+
+    def test_the_dialog_shows_everything_that_is_stored(self):
+        for model in ("x" * 301, "x\u202ey", "a" + " " * 9 + "b"):
+            self.post({"action": "configure", "agent_id": "claude", "model": model, "locality": "cloud",
+                       "reason": "r", "lang": "tr"}, 400)
+        self.act("allow", "EXIT_NOT_FOUND", agents=["claude", "nobody"], require_local=False)
+        self.assertEqual(self.dialogs, [])
+        self.act("allow", agents=[" " * n + "agy" for n in range(40)] + ["gemini"], require_local=False)
+        self.assertIn("İzinli olacaklar: agy, gemini", self.dialogs[-1])
+        self.act("configure", agent_id="claude", model="m" * 300, locality="cloud", reason="r")
+        self.assertIn("m" * 300, self.dialogs[-1])
+
     def test_only_one_dialog_at_a_time(self):
         opened, release = threading.Event(), threading.Event()
 
@@ -138,15 +162,29 @@ class PanelActionTest(CoreContract):
         lines = self.dialogs[-1].split("\n")
         self.assertEqual([line for line in lines if line.startswith("Gerekçe")], ["Gerekçe: gerçek"])
         self.assertNotIn("\u202e", self.dialogs[-1])
-        self.assertLess(max(map(len, lines)), 250)
+        self.assertLess(max(map(len, lines)), 350)
 
     def test_resume_stopped_review(self):
         self.new()
         self.check(self.handoff())
         log = review_log(self.root, "T", 1)
-        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (log, log.with_suffix(".pid"))])
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (log, log.with_suffix(".pid"), log.with_suffix(".lock"))])
         task, = self.state()["tasks"]
         self.assertEqual(task["review_process"], "stopped")
+        log.parent.mkdir(exist_ok=True)
+        log.write_text(json.dumps({"ok": True, "data": {"mandatory_accepted": 1}}))
+        self.assertIsNone(self.state()["tasks"][0]["review_error"])
+        log.write_text(json.dumps({"ok": False, "exit_code": 6, "error": "claude accepted"}))
+        self.assertEqual(self.state()["tasks"][0]["review_error"], "EXIT_PERMISSION_DENIED")
+
+        def answer():
+            self.sql("UPDATE review_assignments SET attempt_count = attempt_count + 1")
+            return True
+
+        self.answer = answer
+        self.act("resume_review", "CHANGED", task_id="T", round=1)
+        self.answer = lambda: True
+        self.dialogs.clear()
         self.act("resume_review", task_id="T", round=1)
         self.assertEqual(self.jobs, [(self.root, log, "review", "--round", "1", "--", "T")])
         background.record_job(log, os.getpid())
@@ -157,7 +195,7 @@ class PanelActionTest(CoreContract):
 
     def test_check_progress_and_error(self):
         log = check_log(self.root, "claude")
-        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (log, log.with_suffix(".pid"))])
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in (log, log.with_suffix(".pid"), log.with_suffix(".lock"))])
         self.act("check", agent_id="claude")
         self.assertEqual(self.jobs[0][2:], ("check", "--", "claude"))
 
@@ -174,18 +212,27 @@ class PanelActionTest(CoreContract):
         self.act("check", "EXIT_CONFLICT", agent_id="claude")
 
     def test_foreign_and_malformed_requests(self):
-        good = {"action": "check", "agent_id": "claude"}
+        good = {"action": "check", "agent_id": "claude", "lang": "tr"}
         for change in ({"Origin": None}, {"Origin": "http://evil.example"}, {"Origin": f"http://localhost:{self.port}"},
                        {"X_KommunAI": None}, {"Content_Type": "text/plain"}, {"Host": "evil.example"}):
             with self.subTest(change=change):
-                self.post(good, 403, **change)
+                self.assertEqual(self.post(good, 403, **change)["code"], "BAD_REQUEST")
         for bad in (b"", b"{", b"[]", {}, {"action": "init"}, {"action": "check"}, {**good, "extra": 1},
-                    {**good, "agent_id": 1}, {**good, "lang": "de"}, {"action": "allow", "agents": [1], "require_local": True},
-                    {"action": "close", "task_id": "T", "round": True, "reason": "r"}, {**good, "agent_id": "x" * 20000}):
+                    {**good, "agent_id": 1}, {**good, "lang": "de"}, {**good, "lang": []}, {"action": "check", "agent_id": "claude"}, {"action": "allow", "agents": [1], "require_local": True, "lang": "tr"},
+                    {"action": "close", "task_id": "T", "round": True, "reason": "r", "lang": "tr"}, {**good, "agent_id": "x" * 20000}):
             with self.subTest(bad=str(bad)[:60]):
                 self.assertEqual(self.post(bad, 400)["code"], "BAD_REQUEST")
         self.post(good, 405, path="/api/state")
         self.assertEqual(self.dialogs, [])
+
+    def test_unfinished_request_is_dropped(self):
+        with patch.object(panel.PanelRequestHandler, "timeout", 0.3), \
+                socket.create_connection(("127.0.0.1", self.port), 5) as client:
+            head = (f"POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                    f"Origin: http://127.0.0.1:{self.port}\r\nX-KommunAI: 1\r\n"
+                    "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+            client.sendall(head.encode())
+            self.assertIn(b" 400 ", client.recv(200))
 
     def test_spawned_agent_cannot_open_the_panel(self):
         with patch.dict(os.environ, KOMMUNAI_SPAWNED="1"), patch.object(panel, "create_server") as create:

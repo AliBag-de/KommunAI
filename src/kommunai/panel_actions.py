@@ -36,6 +36,7 @@ TEXT = {
         "local_only": "Yalnız yerel model", "yes": "evet", "no": "hayır", "none": "yok",
         "cloud": "bulut", "local": "yerel",
         "override": "Yazma engeli istisnası kaldırılacak",
+        "WRITING": "yazılıyor", "REVIEWING": "inceleniyor", "REVIEWED": "incelendi", "INCOMPLETE": "inceleme eksik",
         "footer": "Bunu siz istemediyseniz Hayır'a basın. 120 saniye içinde yanıt yoksa işlem yapılmaz.",
     },
     "en": {
@@ -52,15 +53,19 @@ TEXT = {
         "local_only": "Local models only", "yes": "yes", "no": "no", "none": "none",
         "cloud": "in the cloud", "local": "locally",
         "override": "Write-block exception will be removed",
+        "WRITING": "writing", "REVIEWING": "in review", "REVIEWED": "reviewed", "INCOMPLETE": "review incomplete",
         "footer": "If you did not ask for this, choose No. Without an answer in 120 seconds nothing is done.",
     },
 }
 
 
+MAX_VALUE = 300
+
+
 def _plain(value: Any) -> str:
     """One short printable line, so that a title or a reason cannot imitate other lines of the dialog."""
     text = " ".join("".join(char if char.isprintable() else " " for char in str(value)).split())
-    return text if len(text) <= 200 else text[:200] + "…"
+    return text if len(text) <= MAX_VALUE else text[:MAX_VALUE] + "…"
 
 
 def argument_error(request: Any) -> str | None:
@@ -69,15 +74,19 @@ def argument_error(request: Any) -> str | None:
     fields = FIELDS.get(request["action"])
     if fields is None:
         return "Unknown action."
-    if set(request) - {"action", "lang"} != set(fields):
-        return f"Expected fields: {', '.join(fields)}."
-    if request.get("lang", "tr") not in TEXT:
+    if set(request) - {"action"} != {*fields, "lang"}:
+        return f"Expected fields: {', '.join([*fields, 'lang'])}."
+    if not isinstance(request["lang"], str) or request["lang"] not in TEXT:
         return "lang must be tr or en."
     for name, kind in fields.items():
         if type(request[name]) is not kind:
             return f"Wrong type: {name}."
     if not all(isinstance(item, str) for item in request.get("agents", [])):
         return "Wrong type: agents."
+    for name in {"model", "reason", "agent_id", "task_id"} & set(request):
+        # The dialog must be able to show exactly what will be stored.
+        if request[name].strip() != _plain(request[name]) or len(request[name].strip()) > MAX_VALUE:
+            return f"{name} must be one plain line of at most {MAX_VALUE} characters."
     return None
 
 
@@ -127,16 +136,20 @@ class PanelActions:
     def _reply(code: str, error: str | None = None) -> dict[str, Any]:
         return {"ok": error is None, "code": code, "error": error}
 
-    def _rows(self, query: str, *args: Any) -> list[tuple[Any, ...]]:
+    def _snapshot(self, queries: list[tuple[str, tuple[Any, ...]]]) -> list[list[tuple[Any, ...]]]:
         conn = connect_ro(self._root / "coordination" / "state.db")
         try:
-            return [tuple(row) for row in conn.execute(query, args)]
+            return self._read(conn, queries)
         finally:
             conn.close()
 
+    @staticmethod
+    def _read(conn: sqlite3.Connection, queries: list[tuple[str, tuple[Any, ...]]]) -> list[list[tuple[Any, ...]]]:
+        return [[tuple(row) for row in conn.execute(query, args)] for query, args in queries]
+
     def _run(self, request: dict[str, Any]) -> dict[str, Any]:
         action = request["action"]
-        words = TEXT[request.get("lang", "tr")]
+        words = TEXT[request["lang"]]
         if "task_id" in request:
             query = (
                 "SELECT t.title, t.status, t.current_round, r.state, r.commit_sha, t.writer_id FROM tasks t "
@@ -153,8 +166,17 @@ class PanelActions:
             query = "SELECT configured_model, locality, config_generation, allowed FROM agents WHERE agent_id = ?"
             key = (request["agent_id"],)
 
-        before = self._rows(query, *key)
-        if not before:
+        queries = [(query, key)]
+        if action == "resume_review":
+            queries.append((
+                "SELECT agent_id, state, attempt_count FROM review_assignments "
+                "WHERE task_id = ? AND round_num = ? ORDER BY agent_id", (request["task_id"], request["round"]),
+            ))
+        approved = self._snapshot(queries)
+        before = approved[0]
+        if action == "allow":
+            request["agents"] = sorted({agent.strip() for agent in request["agents"]})
+        if not before or not set(request.get("agents", [])) <= {row[0] for row in before}:
             return self._reply(CODE_NAMES[EXIT_NOT_FOUND], "Not found.")
         if "task_id" in request and before[0][2] != request["round"]:
             return self._reply("CHANGED", "The task is in another round now.")
@@ -162,7 +184,7 @@ class PanelActions:
         text = "\n".join([
             words[action], "",
             f"{words['project']}: {_plain(self._root.name)}",
-            *(f"{label}: {_plain(value)}" for label, value in lines),
+            *(f"{label}: {value if label == words['model'] else _plain(value)}" for label, value in lines),
             "", words["footer"],
         ])
         outcome = {"code": ""}
@@ -170,11 +192,17 @@ class PanelActions:
         def confirm(_: str = "") -> bool:
             if not self._ask(words["title"], text):
                 outcome["code"] = "DECLINED"
-            elif self._rows(query, *key) != before:
+            elif self._snapshot(queries) != approved:
                 outcome["code"] = "CHANGED"
             return not outcome["code"]
 
-        result = getattr(self, f"_do_{action}")(request, confirm)
+        def still_approved(conn: sqlite3.Connection) -> bool:
+            if self._read(conn, queries) != approved:
+                outcome["code"] = "CHANGED"
+            return not outcome["code"]
+
+        engine = self._engine_factory(self._root, confirm_fn=confirm, still_approved=still_approved)
+        result = getattr(self, f"_do_{action}")(request, engine, confirm)
         if outcome["code"]:
             declined = outcome["code"] == "DECLINED"
             return self._reply(
@@ -190,14 +218,14 @@ class PanelActions:
         lines = [
             (words["task"], f"{request['task_id']} ({title})"),
             (words["round"], round_num),
-            (words["state"], state),
+            (words["state"], words[state]),
             (words["commit"], (commit or "-")[:10]),
         ]
         return lines + ([(words["reason"], request["reason"])] if "reason" in request else [])
 
     @staticmethod
     def _describe_check(request: dict[str, Any], rows: list[tuple[Any, ...]], words: dict[str, str]) -> list[tuple[str, Any]]:
-        return [(words["agent"], request["agent_id"]), (words["model"], rows[0][0])]
+        return [(words["agent"], request["agent_id"]), (words["model"], _plain(rows[0][0]))]
 
     @staticmethod
     def _describe_configure(request: dict[str, Any], rows: list[tuple[Any, ...]], words: dict[str, str]) -> list[tuple[str, Any]]:
@@ -205,7 +233,7 @@ class PanelActions:
         new_locality = words.get(request["locality"], request["locality"])
         return [
             (words["agent"], request["agent_id"]),
-            (words["model"], f"{_plain(model)[:90]} → {_plain(request['model'])[:100]}"),
+            (words["model"], f"{_plain(model)[:60]} → {request['model'].strip()}"),
             (words["locality"], f"{words[locality]} → {new_locality}"),
             (words["reason"], request["reason"]),
         ]
@@ -228,22 +256,19 @@ class PanelActions:
 
     # What the actions do ----------------------------------------------
 
-    def _engine(self, confirm: Callable[[str], bool]) -> KommunEngine:
-        return self._engine_factory(self._root, confirm_fn=confirm)
+    def _do_close(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
+        return engine.close_task(request["task_id"], request["reason"])
 
-    def _do_close(self, request: dict[str, Any], confirm: Callable[[str], bool]) -> CommandResult:
-        return self._engine(confirm).close_task(request["task_id"], request["reason"])
+    def _do_reopen(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
+        return engine.reopen_task(request["task_id"], request["reason"])
 
-    def _do_reopen(self, request: dict[str, Any], confirm: Callable[[str], bool]) -> CommandResult:
-        return self._engine(confirm).reopen_task(request["task_id"], request["reason"])
-
-    def _do_configure(self, request: dict[str, Any], confirm: Callable[[str], bool]) -> CommandResult:
-        return self._engine(confirm).agents_configure(
+    def _do_configure(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
+        return engine.agents_configure(
             request["agent_id"], request["model"], request["locality"], request["reason"]
         )
 
-    def _do_allow(self, request: dict[str, Any], confirm: Callable[[str], bool]) -> CommandResult:
-        return self._engine(confirm).agents_allow(request["agents"], require_local=request["require_local"])
+    def _do_allow(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
+        return engine.agents_allow(request["agents"], require_local=request["require_local"])
 
     def _start_after(
         self, confirm: Callable[..., bool], blocked: Callable[[], bool], log: Path, *command: str
@@ -253,19 +278,20 @@ class PanelActions:
         if blocked():
             exit_code = EXIT_CONFLICT
         elif confirm():
-            if blocked():
-                exit_code = EXIT_CONFLICT
-            else:
-                self._start_job(self._root, log, *command)
+            with background.starting(log):
+                if blocked():
+                    exit_code = EXIT_CONFLICT
+                else:
+                    self._start_job(self._root, log, *command)
         if exit_code:
             error = "This is already running or can no longer be started."
         return CommandResult(exit_code == 0, exit_code, CODE_NAMES[exit_code], command[0], "", error, {})
 
-    def _do_check(self, request: dict[str, Any], confirm: Callable[..., bool]) -> CommandResult:
+    def _do_check(self, request: dict[str, Any], _: Any, confirm: Callable[..., bool]) -> CommandResult:
         log = check_log(self._root, request["agent_id"])
         return self._start_after(confirm, lambda: background.job_alive(log), log, "check", "--", request["agent_id"])
 
-    def _do_resume_review(self, request: dict[str, Any], confirm: Callable[..., bool]) -> CommandResult:
+    def _do_resume_review(self, request: dict[str, Any], _: Any, confirm: Callable[..., bool]) -> CommandResult:
         task_id, round_num = request["task_id"], request["round"]
         log = review_log(self._root, task_id, round_num)
 

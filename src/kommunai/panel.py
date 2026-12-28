@@ -18,6 +18,7 @@ from typing import Any
 import webbrowser
 
 from kommunai import background, db, reports
+from kommunai.core import CODE_NAMES
 from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
 
 HOST = "127.0.0.1"
@@ -683,7 +684,8 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 ),
                 "review_process": review_process,
                 "review_error": (
-                    _mask_user_paths(background.job_error(review_log(root, tid, current_round))[1])
+                    # Only a code: the text could tell something about a round that is still blind.
+                    CODE_NAMES.get(background.job_error(review_log(root, tid, current_round))[0])
                     if review_process == "stopped"
                     else None
                 ),
@@ -779,6 +781,7 @@ class PanelHTTPServer(ThreadingHTTPServer):
 
 class PanelRequestHandler(BaseHTTPRequestHandler):
     server: PanelHTTPServer
+    timeout = 15  # seconds without data from the client; an open dialog does not count
 
     def version_string(self) -> str:
         return "KommunAI-Panel"
@@ -937,11 +940,6 @@ class PanelRequestHandler(BaseHTTPRequestHandler):
             return
         length = self.headers.get("Content-Length", "")
         size = int(length) if length.isascii() and length.isdecimal() and len(length) < 9 else 0
-        if size <= _MAX_ACTION_BODY_BYTES:
-            raw = self.rfile.read(size)
-        else:
-            raw = b""
-            self._discard_small_request_body()
         host = self.headers.get("Host")
         # Keeps other web pages out. A local program can pass this; the dialog is what stops it.
         if (
@@ -950,18 +948,25 @@ class PanelRequestHandler(BaseHTTPRequestHandler):
             or self.headers.get("X-KommunAI") != "1"
             or self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json"
         ):
-            self._send_json_error(HTTPStatus.FORBIDDEN, "Forbidden request")
+            self._discard_small_request_body()
+            self._send_action_reply(HTTPStatus.FORBIDDEN, "BAD_REQUEST", "Forbidden request")
             return
         try:
-            request = json.loads(raw.decode("utf-8"))
-        except (ValueError, RecursionError):
+            if size > _MAX_ACTION_BODY_BYTES:
+                self._discard_small_request_body()
+                raise ValueError
+            request = json.loads(self.rfile.read(size).decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
             request = None
         problem = argument_error(request)
         if problem is not None:
-            status, reply = HTTPStatus.BAD_REQUEST, {"ok": False, "code": "BAD_REQUEST", "error": problem}
-        else:
-            status, reply = HTTPStatus.OK, self.server.actions.run(request)
-            reply["error"] = _mask_user_paths(reply["error"])
+            self._send_action_reply(HTTPStatus.BAD_REQUEST, "BAD_REQUEST", problem)
+            return
+        reply = self.server.actions.run(request)
+        self._send_action_reply(HTTPStatus.OK, reply["code"], reply["error"])
+
+    def _send_action_reply(self, status: int, code: str, error: str | None) -> None:
+        reply = {"ok": error is None, "code": code, "error": _mask_user_paths(error)}
         body = json.dumps(reply, ensure_ascii=False).encode("utf-8", "replace")
         self._send_bytes(status, "application/json; charset=utf-8", body, csp=_API_CSP)
 

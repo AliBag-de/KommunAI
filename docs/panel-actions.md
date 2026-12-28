@@ -30,14 +30,14 @@ Panel düğmesi yalnız istektir. Yerel kabuğu olan bir ajan da istek göndereb
 | `check` | `agent_id` |
 | `resume_review` | `task_id`, `round` |
 
-Her istekte `lang`: `tr` veya `en` (pencerenin dili).
+Her istekte `lang`: `tr` veya `en` (pencerenin dili). Metin alanları tek satır ve en çok 300 karakterdir; pencerede tam gösterilemeyen değer reddedilir. Onaylanan durum yazma işleminin içinde yeniden karşılaştırılır.
 
 Yanıt: `{"ok": bool, "code": "...", "error": "..."|null}`. Kodlar: çekirdeğin `EXIT_*` kodları ve `DECLINED` (Hayır, süre doldu), `BUSY` (başka pencere açık), `CHANGED` (pencere açıkken durum değişti), `BAD_REQUEST`. `check` ve `resume_review` işi başlatınca döner; sonuç `/api/state` içinde görünür.
 
 ## `/api/state` ekleri
 
 - `pending_decisions[]` (görev kararları): `can_close`, `can_reopen` (bool). `commands` kalır.
-- `tasks[].review_process`: tur `REVIEWING` ise `running` veya `stopped`, değilse `null`. `tasks[].review_error`: durma nedeni veya `null`.
+- `tasks[].review_process`: tur `REVIEWING` ise `running` veya `stopped`, değilse `null`. `tasks[].review_error`: durma nedeninin `EXIT_*` kodu veya `null`; tur kapanmadan günlük metni gösterilmez.
 - `agents[].check_running` (bool), `agents[].check_error` (son başarısız denetimin açıklaması veya `null`).
 
 ## Ekran kuralları
@@ -46,5 +46,6 @@ Yanıt: `{"ok": bool, "code": "...", "error": "..."|null}`. Kodlar: çekirdeğin
 - Her düğme eylemini söyler. Basınca düğme kilitlenir ve "Windows penceresinde onay bekleniyor" yazar; sonuç aynı yerde `role="status"`, hata alanın yanında `role="alert"` olarak görünür.
 - Hata sade dille ne olduğunu ve ne yapılacağını söyler; çekirdeğin İngilizce metni "Teknik ayrıntı" altında kalır.
 - Klavye ile tam kullanım, görünür odak, en az 32 piksel yükseklik, etiketli alanlar, renk olmadan da anlaşılan durum. 390 piksel genişlikte yatay kaydırma yok.
-- Var olan renkler ve görünüm korunur; süs, gölge, animasyon eklenmez.
+- Görünüm eğlenceli ve bol çizimlidir (kullanıcı kararı, 28.12.2026): üstte atölye masası, her ajanın kendi karakteri, önünde duran iş paketleri, kullanıcının posta kutusu. Çizim her zaman gerçek durumu gösterir ve aynı bilgi yazıyla da vardır.
+- Hareket azdır, Windows'ta animasyon kapalıysa hiç yoktur. Çizimler sayfanın içindedir, dışarıdan resim veya yazı tipi yüklenmez.
 - Çalışan incelemenin süresi "incelemeye verileli 5 dk" diye yazılır, "inceliyor, 5 dk" diye değil.
