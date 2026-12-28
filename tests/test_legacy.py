@@ -161,7 +161,10 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(codes[0], 0, codes)
         self.assertTrue((self.coord / ".lock/owner").exists())
         self.assertIn("kommunai", (self.coord / "pair.sh").read_text("utf-8"))
-        self.assertLessEqual(set(codes), {0, 5})
+        # 10: Windows refused a file that another one was writing. It says so and changes nothing more.
+        self.assertLessEqual(set(codes), {0, 5, 10}, output)
+        self.assertNotIn(b"LOCK_OK", (self.coord / "pair.sh").read_bytes())
+        self.assertIn(OLD.read_bytes(), [copy.read_bytes() for copy in self.coord.glob("pair.sh.before-v2-*")])
 
     def test_rollback_refuses_unfinished_work(self):
         import sqlite3
