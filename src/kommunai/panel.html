@@ -192,6 +192,7 @@
     .panel-section {
       background: var(--surface);
       border: 1px solid var(--border);
+      min-width: 0;
     }
 
     .section-head {
@@ -292,8 +293,301 @@
       color: var(--text);
       border: 1px solid var(--border);
       padding: 4px 8px;
+      max-width: 100%;
       overflow-x: auto;
       white-space: pre;
+    }
+
+    /* Buttons and forms */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 5px 12px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.3;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      max-width: 100%;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--bg);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      border-color: var(--text);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-subtle);
+    }
+
+    .btn:focus-visible,
+    .field-input:focus-visible,
+    .field-select:focus-visible,
+    .check-input:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .btn:disabled {
+      background: var(--muted-bg);
+      border-color: var(--border);
+      color: var(--text-muted);
+      cursor: not-allowed;
+      opacity: 0.75;
+    }
+
+    .btn.is-busy,
+    .btn[aria-busy="true"]:disabled {
+      background: var(--info-bg);
+      border-color: var(--info-border);
+      color: var(--info-text);
+      cursor: wait;
+      opacity: 1;
+    }
+
+    .action-box {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .field-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .field-input,
+    .field-select {
+      min-height: 32px;
+      padding: 5px 8px;
+      font: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      width: 100%;
+      max-width: 100%;
+    }
+
+    .field-input:disabled,
+    .field-select:disabled {
+      background: var(--muted-bg);
+      color: var(--text-muted);
+      cursor: not-allowed;
+    }
+
+    .disabled-reasons {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .disabled-reason {
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .action-status {
+      padding: 6px 10px;
+      border: 1px solid var(--info-border);
+      border-left-width: 4px;
+      background: var(--info-bg);
+      color: var(--info-text);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .action-status-ok {
+      border-color: var(--ok-border);
+      background: var(--ok-bg);
+      color: var(--ok-text);
+    }
+
+    .action-alert {
+      padding: 8px 10px;
+      border: 1px solid var(--danger-border);
+      border-left-width: 4px;
+      background: var(--danger-bg);
+      color: var(--danger-text);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .section-notice {
+      margin-bottom: 10px;
+    }
+
+    .cmd-details,
+    .tech-details {
+      margin-top: 6px;
+    }
+
+    .cmd-toggle,
+    .tech-toggle {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      user-select: none;
+      padding: 6px 2px;
+      min-height: 32px;
+      line-height: 20px;
+    }
+
+    .cmd-toggle:hover,
+    .tech-toggle:hover {
+      color: var(--text);
+    }
+
+    .action-alert .tech-toggle {
+      color: var(--danger-text);
+    }
+
+    .perm-form {
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .perm-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .check-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 4px 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      cursor: pointer;
+      font-size: 13px;
+    }
+
+    .check-input {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .perm-diff {
+      padding: 8px 10px;
+      border: 1px solid var(--warn-border);
+      border-left-width: 4px;
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .perm-diff-list {
+      margin: 4px 0 0;
+      padding-left: 18px;
+    }
+
+    .inline-form-row td {
+      background: var(--surface-subtle);
+      padding: 10px 12px;
+    }
+
+    .inline-config-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .inline-config-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .config-fields {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 1.5fr);
+      gap: 10px;
+    }
+
+    .check-error-note {
+      margin-top: 4px;
+      padding: 4px 8px;
+      border: 1px solid var(--danger-border);
+      border-left-width: 3px;
+      background: var(--danger-bg);
+      color: var(--danger-text);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .stopped-review-box {
+      margin-top: 10px;
+      margin-bottom: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .stopped-review-title {
+      font-weight: 700;
+    }
+
+    .stopped-review-reason {
+      overflow-wrap: anywhere;
     }
 
     /* Section 1: Pending decisions */
@@ -341,7 +635,8 @@
       font: inherit;
       font-size: 12px;
       font-weight: 600;
-      padding: 2px 8px;
+      min-height: 32px;
+      padding: 4px 10px;
       cursor: pointer;
     }
 
@@ -355,6 +650,10 @@
       grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
       gap: 18px;
       align-items: start;
+    }
+
+    .workspace-grid > * {
+      min-width: 0;
     }
 
     .task-list {
@@ -695,6 +994,7 @@
     /* Tables */
     .table-wrap {
       overflow-x: auto;
+      max-width: 100%;
     }
 
     table {
@@ -731,12 +1031,73 @@
         grid-template-columns: 1fr;
       }
 
+      .config-fields {
+        grid-template-columns: 1fr;
+      }
+
       .app-header {
         padding: 10px 14px;
       }
 
       .page-main {
         padding: 12px 14px 24px;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .agents-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+
+      .agents-table,
+      .agents-table tbody,
+      .agents-table tr,
+      .agents-table td {
+        display: block;
+        width: 100%;
+      }
+
+      .agents-table tr {
+        border: 1px solid var(--border);
+        margin-bottom: 10px;
+        padding: 8px 10px;
+        background: var(--surface);
+      }
+
+      .agents-table tr.inline-form-row {
+        margin-top: -11px;
+        padding: 0;
+      }
+
+      .agents-table td {
+        border-bottom: none;
+        padding: 4px 0;
+      }
+
+      .agents-table td[data-label]::before {
+        content: attr(data-label) ": ";
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--text-muted);
+        display: inline-block;
+        margin-right: 6px;
+      }
+
+      .agents-table tr.inline-form-row td {
+        padding: 10px;
+      }
+
+      th, td {
+        padding: 6px 6px;
+      }
+
+      th {
+        white-space: normal;
       }
     }
   </style>
@@ -749,7 +1110,6 @@
       <div class="brand">
         <h1 id="app-title">KommunAI Panel</h1>
         <span class="project-name mono hidden" id="header-project"></span>
-        <span class="badge badge-neutral" id="readonly-badge">Read-only</span>
       </div>
       <div class="header-meta">
         <span id="header-lock"></span>
@@ -816,7 +1176,6 @@
       const I18N = {
         app_title: { tr: "KommunAI Yerel Panel", en: "KommunAI Local Panel" },
         skip_to_main: { tr: "Ana içeriğe geç", en: "Skip to main content" },
-        readonly_badge: { tr: "Yalnız gösterir", en: "Read-only" },
         lock_free: { tr: "Yazma kilidi: Boş", en: "Writer lock: Free" },
         lock_held: { tr: "Yazma kilidi: {agent} ({task})", en: "Writer lock: {agent} ({task})" },
         policy_local_only: { tr: "Politika: Yalnız yerel modeller", en: "Policy: Local models only" },
@@ -848,7 +1207,7 @@
           en: "An error occurred while rendering the loaded state."
         },
 
-        sec_decisions: { tr: "Bekleyen Kararlar", en: "Pending Decisions" },
+        sec_decisions: { tr: "Karar bekleyenler", en: "Pending Decisions" },
         sec_tasks: { tr: "Görevler", en: "Tasks" },
         sec_detail: { tr: "Görev Ayrıntısı", en: "Task Detail" },
         sec_agents: { tr: "Ajanlar", en: "Agents" },
@@ -862,8 +1221,8 @@
           en: "There are no tasks awaiting user decision or breached agents right now."
         },
         empty_decisions_hint: {
-          tr: "Yeni bir görev açmak veya ajanları denetlemek için terminalde komut satırı aracını kullanabilirsiniz:",
-          en: "Use the CLI in your terminal to open a new task or check agents:"
+          tr: "Aşağıdan ajan ayarlarını düzenleyip denetleyebilir, yeni görev için terminal veya MCP kullanabilirsiniz.",
+          en: "You can configure or check agents below, or open a new task via the CLI or MCP."
         },
         empty_tasks: {
           tr: "Henüz açık görev yok.",
@@ -886,22 +1245,182 @@
         decision_awaiting: { tr: "Kullanıcı onayı bekliyor", en: "Awaiting user approval" },
         decision_breached: { tr: "Yazma yasağı ihlali", en: "Write-block breach" },
         decision_incomplete_note: {
-          tr: "Tur {round} zorunlu inceleyen eksikliğiyle kapandı. Yeni tur açabilir veya görevi kapatabilirsiniz:",
-          en: "Round {round} closed with a missing mandatory review. Reopen for a new round or close the task:"
+          tr: "Tur {round} zorunlu inceleyen eksikliğiyle kapandı. Düzeltmeye geri gönderebilir veya görevi kapatabilirsiniz.",
+          en: "Round {round} closed with a missing mandatory review. Send it back for fixes or close the task."
         },
         decision_awaiting_note: {
-          tr: "Tur {round} incelemesi sonrası görev kararınızı bekliyor. Kapatabilir veya yeniden açabilirsiniz:",
-          en: "Task is awaiting your decision after round {round}. Close or reopen from your terminal:"
+          tr: "Tur {round} incelemesi sonrası görev kararınızı bekliyor. Görevi kapatabilir veya düzeltmeye geri gönderebilirsiniz.",
+          en: "Task is awaiting your decision after round {round}. Close the task or send it back for fixes."
         },
         decision_breached_note: {
-          tr: "Ajan ({model}) yazma denetimini ihlal etti. Yalnız yeni ve temiz bir doğrulama bu durumu kaldırır:",
-          en: "Agent ({model}) breached the read-only check. Only a new verified check clears this state:"
+          tr: "Ajan ({model}) yazma denetimini ihlal etti. Yalnız yeni ve temiz bir doğrulama bu durumu kaldırır.",
+          en: "Agent ({model}) breached the read-only check. Only a new verified check clears this state."
         },
         decision_uncertain_notif: {
           tr: "Belirsiz bildirim: {n}. Durumu eşitlemek için: python -m kommunai reconcile",
           en: "Uncertain notifications: {n}. To reconcile state, run: python -m kommunai reconcile"
         },
         inspect_task: { tr: "Görevi aç", en: "Inspect task" },
+
+        terminal_command_toggle: { tr: "Terminal komutu", en: "Terminal command" },
+        technical_detail_toggle: { tr: "Teknik ayrıntı", en: "Technical details" },
+        waiting_windows_confirm: {
+          tr: "Windows penceresinde onay bekleniyor",
+          en: "Waiting for confirmation in Windows dialog"
+        },
+
+        field_reason: { tr: "Gerekçe", en: "Reason" },
+        field_model: { tr: "Model", en: "Model" },
+        field_locality: { tr: "Yerel / Bulut", en: "Local / Cloud" },
+        decision_reason_placeholder: {
+          tr: "Geri gönderirken yazın (kapatırken boşsa: Sonucu onayladım)",
+          en: "Write a reason to reopen (closing defaults to: Approved the result)"
+        },
+        default_close_reason: { tr: "Sonucu onayladım", en: "Approved the result" },
+        btn_close_task: { tr: "Görevi kapat", en: "Close task" },
+        btn_reopen_task: { tr: "Düzeltmeye geri gönder", en: "Send back for fixes" },
+        err_reopen_reason_required: {
+          tr: "Düzeltmeye geri göndermek için gerekçe yazın.",
+          en: "Enter a reason before sending the task back for fixes."
+        },
+        close_disabled_lock: {
+          tr: "Yazma kilidi açıkken görev kapatılamaz; önce kilit bırakılmalıdır.",
+          en: "Task cannot be closed while the writer lock is held."
+        },
+        close_disabled_running: {
+          tr: "Aktif inceleme sürerken görev kapatılamaz.",
+          en: "Task cannot be closed while a review is actively running."
+        },
+        close_disabled_state: {
+          tr: "Görev mevcut durumunda kapatılamıyor.",
+          en: "Task cannot be closed in its current state."
+        },
+        reopen_disabled_not_awaiting: {
+          tr: "Görev kullanıcı onayı durumunda olmadığı için düzeltmeye geri gönderilemez.",
+          en: "Task cannot be reopened because it is not awaiting user approval."
+        },
+        reopen_disabled_state: {
+          tr: "Görev mevcut durumunda düzeltmeye geri gönderilemez.",
+          en: "Task cannot be sent back for fixes in its current state."
+        },
+
+        perm_form_title: { tr: "İzinler", en: "Permissions" },
+        perm_require_local: {
+          tr: "Yalnız yerel modellere izin ver",
+          en: "Allow local models only"
+        },
+        btn_save_permissions: { tr: "İzinleri kaydet", en: "Save permissions" },
+        perm_diff_heading: { tr: "Kaydedilecek değişiklikler:", en: "Changes to save:" },
+        perm_diff_allow: { tr: "İzin verilecek ajanlar: {list}", en: "Will allow agents: {list}" },
+        perm_diff_disallow: { tr: "İzni kaldırılacak ajanlar: {list}", en: "Will disallow agents: {list}" },
+        perm_diff_local_on: {
+          tr: "Yalnız yerel modellere izin ver: Açık",
+          en: "Allow local models only: On"
+        },
+        perm_diff_local_off: {
+          tr: "Yalnız yerel modellere izin ver: Kapalı",
+          en: "Allow local models only: Off"
+        },
+        perm_no_changes: { tr: "İzinlerde değişiklik yok.", en: "No permission changes." },
+
+        col_actions: { tr: "İşlemler", en: "Actions" },
+        btn_configure_agent: { tr: "Ayarla", en: "Configure" },
+        btn_check_agent: { tr: "Denetle", en: "Check" },
+        btn_save_config: { tr: "Ayarı kaydet", en: "Save settings" },
+        btn_cancel: { tr: "Vazgeç", en: "Cancel" },
+        configure_form_title: { tr: "{agent} ayarı", en: "Configure {agent}" },
+        configure_model_placeholder: { tr: "Örn. claude-sonnet-4-6", en: "e.g. claude-sonnet-4-6" },
+        configure_reason_placeholder: { tr: "Değişiklik gerekçesi", en: "Reason for change" },
+        err_model_required: { tr: "Model adını yazın.", en: "Enter a model name." },
+        err_reason_required: { tr: "Gerekçe alanını doldurun.", en: "Enter a reason." },
+        configure_model_first: { tr: "Önce modelini ayarla", en: "Configure model first" },
+        check_running_badge: { tr: "Denetleniyor", en: "Checking" },
+        check_running_btn: { tr: "Denetleniyor...", en: "Checking..." },
+        check_error_prefix: { tr: "Son denetim hatası: ", en: "Last check error: " },
+
+        review_stopped_title: { tr: "İnceleme süreci durdu.", en: "Review process stopped." },
+        review_stopped_unknown: {
+          tr: "İnceleme yürütücüsü çalışmıyor.",
+          en: "Review runner is not running."
+        },
+        btn_resume_review: { tr: "İncelemeyi sürdür", en: "Resume review" },
+
+        ok_close: { tr: "Görev kapatıldı.", en: "Task closed." },
+        ok_reopen: {
+          tr: "Görev düzeltme için yeni tura geri gönderildi.",
+          en: "Task sent back for fixes in a new round."
+        },
+        ok_configure: { tr: "Ajan ayarı kaydedildi.", en: "Agent configuration saved." },
+        ok_allow: { tr: "Ajan izinleri kaydedildi.", en: "Agent permissions saved." },
+        ok_check: {
+          tr: "Denetim başlatıldı. Sonuç birazdan bu satırda görünecek.",
+          en: "Check started. The result will appear in this row shortly."
+        },
+        ok_resume_review: {
+          tr: "İnceleme yeniden başlatıldı. Durum birkaç saniye içinde güncellenecek.",
+          en: "Review resumed. Status will update in a few seconds."
+        },
+
+        err_code_DECLINED: {
+          tr: "Onay verilmedi veya 120 saniyelik süre doldu. İşlem yapılmadı; isterseniz yeniden deneyin.",
+          en: "Confirmation was declined or the 120-second timeout expired. No changes were made; try again if needed."
+        },
+        err_code_BUSY: {
+          tr: "Başka bir Windows onay penceresi zaten açık. Önce o pencereyi yanıtlayıp yeniden deneyin.",
+          en: "Another Windows confirmation dialog is already open. Respond to that dialog first and try again."
+        },
+        err_code_CHANGED: {
+          tr: "Onay penceresi açıkken durum değiştiği için işlem iptal edildi. Güncel durumu kontrol edip yeniden deneyin.",
+          en: "State changed while the confirmation dialog was open, so the action was cancelled. Check the refreshed state and try again."
+        },
+        err_code_BAD_REQUEST: {
+          tr: "Gönderilen bilgiler geçersiz. Alanları kontrol edip yeniden deneyin.",
+          en: "Submitted values are invalid. Check the form fields and try again."
+        },
+        err_code_EXIT_USAGE: {
+          tr: "Girdi biçimi kabul edilmedi. Alanları kontrol edip yeniden deneyin.",
+          en: "The input format was rejected. Check the fields and try again."
+        },
+        err_code_EXIT_NOT_INITIALIZED: {
+          tr: "Proje veritabanı bulunamadı. Önce projede 'python -m kommunai init' çalıştırın.",
+          en: "Project database was not found. Run 'python -m kommunai init' in this project first."
+        },
+        err_code_EXIT_NOT_FOUND: {
+          tr: "İstenen görev, tur veya ajan bulunamadı. Güncel durumu kontrol edin.",
+          en: "The requested task, round, or agent was not found. Check the current state."
+        },
+        err_code_EXIT_CONFLICT: {
+          tr: "Mevcut durum bu işleme izin vermiyor (yazma kilidi açık, inceleme sürüyor veya tur değişmiş olabilir). Durumu kontrol edip yeniden deneyin.",
+          en: "Current state does not allow this action (a writer lock, running review, or round change may apply). Check the state and try again."
+        },
+        err_code_EXIT_PERMISSION_DENIED: {
+          tr: "İzin, model veya yazma engeli kuralları bu işlemi engelledi. İzinleri, model ayarını ve yazma engeli durumunu kontrol edin.",
+          en: "Permission, model, or write-block rules blocked this action. Check permissions, model settings, and write-block status."
+        },
+        err_code_EXIT_VALIDATION_FAILED: {
+          tr: "Doğrulama başarısız oldu. Ajan bağlantısını veya ayarlarını kontrol edip yeniden deneyin.",
+          en: "Validation failed. Check agent connectivity or settings and try again."
+        },
+        err_code_EXIT_INCOMPLETE: {
+          tr: "Zorunlu inceleme tamamlanamadı. Eksik tur için görev kartından karar verin.",
+          en: "A mandatory review did not complete. Make a decision on the incomplete round card."
+        },
+        err_code_EXIT_TIMEOUT: {
+          tr: "İşlem zaman aşımına uğradı. Ajan yanıt vermiyor olabilir; biraz sonra yeniden deneyin.",
+          en: "The operation timed out. The agent may be unresponsive; try again shortly."
+        },
+        err_code_EXIT_INTERNAL: {
+          tr: "Beklenmeyen bir iç hata oluştu. Teknik ayrıntıya bakın ve gerekirse paneli yeniden başlatın.",
+          en: "An unexpected internal error occurred. Inspect technical details and restart the panel if needed."
+        },
+        err_code_NETWORK_ERROR: {
+          tr: "Yerel panel sunucusuna ulaşılamadı. Panelin çalıştığını doğrulayıp yeniden deneyin.",
+          en: "Could not reach the local panel server. Verify the panel is running and try again."
+        },
+        err_code_UNKNOWN: {
+          tr: "İşlem tamamlanamadı. Teknik ayrıntıyı kontrol edip yeniden deneyin.",
+          en: "The action could not be completed. Check technical details and try again."
+        },
 
         core_badge: { tr: "Çekirdek", en: "Core" },
         optional_tag: { tr: "isteğe bağlı", en: "optional" },
@@ -976,6 +1495,10 @@
 
         asg_reviewing_PENDING: { tr: "Bekliyor", en: "Waiting" },
         asg_reviewing_RUNNING: { tr: "İnceliyor", en: "Reviewing" },
+        asg_reviewing_RUNNING_elapsed: {
+          tr: "incelemeye verileli {elapsed}",
+          en: "sent to review {elapsed} ago"
+        },
         asg_reviewing_DONE: { tr: "Bitti", en: "Done" },
         asg_reviewing_ACCEPTED: { tr: "Teslim etti", en: "Submitted" },
         asg_reviewing_FAILED: { tr: "Başarısız", en: "Failed" },
@@ -1200,6 +1723,9 @@
           const refIso = referenceIso || (state.data && state.data.generated_at);
           const elapsed = formatElapsed(startedAt, refIso);
           if (elapsed) {
+            if (isReviewing) {
+              return t("asg_reviewing_RUNNING_elapsed", { elapsed: elapsed });
+            }
             return base + ", " + elapsed;
           }
         }
@@ -1303,7 +1829,22 @@
         data: null,
         selectedTaskId: null,
         closedOpen: false,
-        summaryOpenMap: Object.create(null),
+        detailsOpenMap: Object.create(null),
+        decisionDrafts: Object.create(null),
+        openConfigure: Object.create(null),
+        configureDrafts: Object.create(null),
+        allowDraft: {
+          dirty: false,
+          clearOnNextPoll: false,
+          agents: Object.create(null),
+          requireLocal: false
+        },
+        actionFeedback: Object.create(null),
+        sectionNotice: {
+          decisions: "",
+          agents: ""
+        },
+        detailNoticeByTask: Object.create(null),
         sectionKeys: {
           header: null,
           decisions: null,
@@ -1315,14 +1856,16 @@
         errorStatus: null,
         lastSuccessAt: null,
         renderDeferred: false,
-        inFlight: false
+        inFlight: false,
+        pollQueued: false,
+        pointerDown: false,
+        flushTimer: null
       };
 
       const dom = {
         skipLink: document.getElementById("skip-link"),
         appTitle: document.getElementById("app-title"),
         headerProject: document.getElementById("header-project"),
-        readonlyBadge: document.getElementById("readonly-badge"),
         headerLock: document.getElementById("header-lock"),
         headerPolicy: document.getElementById("header-policy"),
         headerConn: document.getElementById("header-conn"),
@@ -1348,7 +1891,6 @@
         document.title = t("app_title");
         dom.skipLink.textContent = t("skip_to_main");
         dom.appTitle.textContent = t("app_title");
-        dom.readonlyBadge.textContent = t("readonly_badge");
         dom.decisionsHeading.textContent = t("sec_decisions");
         dom.tasksHeading.textContent = t("sec_tasks");
         dom.detailHeading.textContent = t("sec_detail");
@@ -1359,6 +1901,219 @@
       dom.closedDetails.addEventListener("toggle", function () {
         state.closedOpen = dom.closedDetails.open;
       });
+
+      function isFormFieldFocusedIn(container) {
+        const active = document.activeElement;
+        if (!active || !container || !container.contains(active)) {
+          return false;
+        }
+        const tag = active.tagName;
+        return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      }
+
+      function scheduleDeferredFlush() {
+        if (state.flushTimer !== null) {
+          window.clearTimeout(state.flushTimer);
+        }
+        state.flushTimer = window.setTimeout(function () {
+          state.flushTimer = null;
+          if (!state.renderDeferred || !state.data || state.pointerDown || hasActiveTextSelection()) {
+            return;
+          }
+          try {
+            renderAll(state.data);
+          } catch (_renderErr) {
+            state.errorKind = "render_error";
+            state.errorStatus = null;
+            renderConnectionState();
+          }
+        }, 150);
+      }
+
+      document.addEventListener("pointerdown", function () {
+        state.pointerDown = true;
+      }, true);
+      document.addEventListener("pointerup", function () {
+        state.pointerDown = false;
+        if (state.renderDeferred) {
+          scheduleDeferredFlush();
+        }
+      }, true);
+      document.addEventListener("pointercancel", function () {
+        state.pointerDown = false;
+      }, true);
+      document.addEventListener("focusout", function () {
+        if (state.renderDeferred) {
+          scheduleDeferredFlush();
+        }
+      }, true);
+
+      function describeActionError(code) {
+        const key = "err_code_" + String(code || "");
+        return I18N[key] ? t(key) : t("err_code_UNKNOWN");
+      }
+
+      function renderActionFeedback(fb, key) {
+        if (!fb) {
+          return null;
+        }
+        if (fb.busy) {
+          const busyBox = el("div", "action-status", t("waiting_windows_confirm"));
+          busyBox.setAttribute("role", "status");
+          busyBox.setAttribute("aria-live", "polite");
+          return busyBox;
+        }
+        if (fb.errorSummary) {
+          const box = el("div", "action-alert");
+          box.setAttribute("role", "alert");
+          box.appendChild(el("div", "", fb.errorSummary));
+          if (fb.errorDetail) {
+            const detKey = "tech-" + key;
+            const det = el("details", "tech-details");
+            det.open = Boolean(state.detailsOpenMap[detKey]);
+            det.addEventListener("toggle", function () {
+              state.detailsOpenMap[detKey] = det.open;
+            });
+            const sum = el("summary", "tech-toggle", t("technical_detail_toggle"));
+            sum.dataset.focusKey = "tech-" + key;
+            det.appendChild(sum);
+            det.appendChild(el("code", "cmd-line", fb.errorDetail));
+            box.appendChild(det);
+          }
+          return box;
+        }
+        if (fb.statusText) {
+          const okBox = el("div", "action-status action-status-ok", fb.statusText);
+          okBox.setAttribute("role", "status");
+          okBox.setAttribute("aria-live", "polite");
+          return okBox;
+        }
+        return null;
+      }
+
+      function renderCommandsDetails(commands, detailsKey) {
+        const details = el("details", "cmd-details");
+        details.open = Boolean(state.detailsOpenMap[detailsKey]);
+        details.addEventListener("toggle", function () {
+          state.detailsOpenMap[detailsKey] = details.open;
+        });
+        const sum = el("summary", "cmd-toggle", t("terminal_command_toggle"));
+        sum.dataset.focusKey = "cmd-" + detailsKey;
+        details.appendChild(sum);
+        details.appendChild(renderCommands(commands));
+        return details;
+      }
+
+      function sendAction(actionKey, sectionName, payload, options) {
+        const existing = state.actionFeedback[actionKey];
+        if (existing && existing.busy) {
+          return Promise.resolve(false);
+        }
+        const opts = options || {};
+        if (sectionName === "decisions") {
+          state.sectionNotice.decisions = "";
+        } else if (sectionName === "agents") {
+          state.sectionNotice.agents = "";
+        } else if (sectionName === "detail" && payload.task_id) {
+          delete state.detailNoticeByTask[payload.task_id];
+        }
+
+        state.actionFeedback[actionKey] = {
+          busy: true,
+          busyAction: opts.busyAction || payload.action,
+          statusText: "",
+          errorSummary: "",
+          errorDetail: ""
+        };
+        if (state.data) {
+          renderAll(state.data, { forceSection: sectionName });
+        }
+
+        const reqBody = Object.assign({}, payload, { lang: LANG });
+
+        return fetch("/api/action", {
+          method: "POST",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            "X-KommunAI": "1"
+          },
+          body: JSON.stringify(reqBody)
+        })
+          .then(
+            function (resp) {
+              return resp.json().then(
+                function (parsed) {
+                  return { status: resp.status, parsed: parsed };
+                },
+                function () {
+                  return { status: resp.status, parsed: null };
+                }
+              );
+            },
+            function (err) {
+              return {
+                networkError: true,
+                detail: (err && err.message) ? String(err.message) : "Network error"
+              };
+            }
+          )
+          .then(function (res) {
+            if (res.networkError) {
+              state.actionFeedback[actionKey] = {
+                busy: false,
+                busyAction: "",
+                statusText: "",
+                errorSummary: describeActionError("NETWORK_ERROR"),
+                errorDetail: res.detail ? ("NETWORK_ERROR: " + res.detail) : "NETWORK_ERROR"
+              };
+              if (state.data) {
+                renderAll(state.data, { forceSection: sectionName });
+              }
+              return false;
+            }
+
+            const body = res.parsed;
+            if (body && body.ok === true) {
+              const okKey = "ok_" + payload.action;
+              const okMsg = I18N[okKey] ? t(okKey) : "OK";
+              state.actionFeedback[actionKey] = {
+                busy: false,
+                busyAction: "",
+                statusText: okMsg,
+                errorSummary: "",
+                errorDetail: ""
+              };
+              if (typeof opts.onSuccess === "function") {
+                opts.onSuccess(body);
+              }
+              if (state.data) {
+                renderAll(state.data, { forceSection: sectionName });
+              }
+              pollState(true);
+              return true;
+            }
+
+            const errCode = (body && body.code)
+              ? String(body.code)
+              : (res.status === 400 ? "BAD_REQUEST" : "EXIT_INTERNAL");
+            const rawErr = (body && body.error) ? String(body.error) : ("HTTP " + res.status);
+            state.actionFeedback[actionKey] = {
+              busy: false,
+              busyAction: "",
+              statusText: "",
+              errorSummary: describeActionError(errCode),
+              errorDetail: errCode + (rawErr ? (": " + rawErr) : "")
+            };
+            if (state.data) {
+              renderAll(state.data, { forceSection: sectionName });
+            }
+            if (errCode === "CHANGED" || errCode === "EXIT_CONFLICT" || errCode === "EXIT_NOT_FOUND") {
+              pollState(true);
+            }
+            return false;
+          });
+      }
 
       function renderConnectionState() {
         if (!state.errorKind) {
@@ -1430,12 +2185,39 @@
         return wrap;
       }
 
+      function getCloseDisabledReason(item, data) {
+        if (data.lock && data.lock.held) {
+          return t("close_disabled_lock");
+        }
+        const task = (data.tasks || []).find(function (tk) {
+          return tk.task_id === item.task_id;
+        });
+        if (task && (task.current_reviewers || []).some(function (r) { return r.state === "RUNNING"; })) {
+          return t("close_disabled_running");
+        }
+        return t("close_disabled_state");
+      }
+
+      function getReopenDisabledReason(item) {
+        if (item.status && item.status !== "AWAITING_USER") {
+          return t("reopen_disabled_not_awaiting");
+        }
+        return t("reopen_disabled_state");
+      }
+
       function renderDecisions(data) {
         const items = data.pending_decisions || [];
         const uncertain = (data.notifications && data.notifications.uncertain) || 0;
         dom.decisionsCount.textContent = t("count_items", { n: items.length });
 
         const frag = document.createDocumentFragment();
+
+        if (state.sectionNotice.decisions) {
+          const notice = el("div", "action-status action-status-ok section-notice", state.sectionNotice.decisions);
+          notice.setAttribute("role", "status");
+          notice.setAttribute("aria-live", "polite");
+          frag.appendChild(notice);
+        }
 
         if (uncertain > 0) {
           frag.appendChild(
@@ -1447,22 +2229,27 @@
           const empty = el("div", "empty-state");
           empty.appendChild(el("p", "", t("empty_decisions")));
           empty.appendChild(el("p", "", t("empty_decisions_hint")));
-          empty.appendChild(renderCommands([
-            "python -m kommunai status",
-            "python -m kommunai check --all"
-          ]));
           frag.appendChild(empty);
           dom.decisionsBody.replaceChildren(frag);
           return;
         }
+
+        const agentsById = Object.create(null);
+        (data.agents || []).forEach(function (ag) {
+          agentsById[ag.agent_id] = ag;
+        });
 
         const list = el("ul", "decision-list");
         items.forEach(function (item) {
           const li = el("li", "decision-item");
           const head = el("div", "decision-head");
 
-          if (item.kind === "incomplete_round") {
-            head.appendChild(badge(t("decision_incomplete"), "danger"));
+          if (item.kind === "incomplete_round" || item.kind === "awaiting_user") {
+            const isIncomplete = item.kind === "incomplete_round";
+            head.appendChild(badge(
+              t(isIncomplete ? "decision_incomplete" : "decision_awaiting"),
+              isIncomplete ? "danger" : "warn"
+            ));
             head.appendChild(el("span", "mono", item.task_id));
             head.appendChild(el("span", "decision-title", item.title));
             const openBtn = el("button", "link-btn", t("inspect_task"));
@@ -1473,30 +2260,202 @@
             });
             head.appendChild(openBtn);
             li.appendChild(head);
-            li.appendChild(el("p", "decision-note", t("decision_incomplete_note", { round: item.round_num })));
-          } else if (item.kind === "awaiting_user") {
-            head.appendChild(badge(t("decision_awaiting"), "warn"));
-            head.appendChild(el("span", "mono", item.task_id));
-            head.appendChild(el("span", "decision-title", item.title));
-            const openBtn = el("button", "link-btn", t("inspect_task"));
-            openBtn.type = "button";
-            openBtn.dataset.focusKey = "decision-task-" + item.task_id;
-            openBtn.addEventListener("click", function () {
-              selectTask(item.task_id);
+            li.appendChild(el(
+              "p",
+              "decision-note",
+              t(isIncomplete ? "decision_incomplete_note" : "decision_awaiting_note", { round: item.round_num })
+            ));
+
+            const cardKey = "decision:" + item.task_id;
+            const fb = state.actionFeedback[cardKey] || null;
+            const isBusy = Boolean(fb && fb.busy);
+            const canClose = item.can_close !== false;
+            const canReopen = item.can_reopen !== false;
+
+            const actionBox = el("div", "action-box");
+            const fieldGroup = el("div", "field-group");
+            const inputId = "decision-reason-" + item.task_id;
+            const label = el("label", "field-label", t("field_reason"));
+            label.setAttribute("for", inputId);
+            fieldGroup.appendChild(label);
+
+            const reasonInput = el("input", "field-input");
+            reasonInput.type = "text";
+            reasonInput.id = inputId;
+            reasonInput.maxLength = 500;
+            reasonInput.placeholder = t("decision_reason_placeholder");
+            reasonInput.value = state.decisionDrafts[item.task_id] || "";
+            reasonInput.disabled = isBusy || (!canClose && !canReopen);
+            reasonInput.dataset.focusKey = "decision-reason-" + item.task_id;
+            reasonInput.addEventListener("input", function () {
+              state.decisionDrafts[item.task_id] = reasonInput.value;
             });
-            head.appendChild(openBtn);
-            li.appendChild(head);
-            li.appendChild(el("p", "decision-note", t("decision_awaiting_note", { round: item.round_num })));
+            fieldGroup.appendChild(reasonInput);
+            actionBox.appendChild(fieldGroup);
+
+            const btnRow = el("div", "action-row");
+            const closeBusy = isBusy && fb.busyAction === "close";
+            const closeBtn = el(
+              "button",
+              "btn btn-primary" + (closeBusy ? " is-busy" : ""),
+              closeBusy ? t("waiting_windows_confirm") : t("btn_close_task")
+            );
+            closeBtn.type = "button";
+            closeBtn.disabled = isBusy || !canClose;
+            closeBtn.setAttribute("aria-busy", closeBusy ? "true" : "false");
+            closeBtn.dataset.focusKey = "decision-close-" + item.task_id;
+            if (!canClose) {
+              closeBtn.setAttribute("aria-describedby", "close-disabled-" + item.task_id);
+            }
+            closeBtn.addEventListener("click", function () {
+              const typed = (state.decisionDrafts[item.task_id] || "").trim();
+              const reason = typed || t("default_close_reason");
+              sendAction(
+                cardKey,
+                "decisions",
+                { action: "close", task_id: item.task_id, round: item.round_num, reason: reason },
+                {
+                  busyAction: "close",
+                  onSuccess: function () {
+                    delete state.decisionDrafts[item.task_id];
+                    delete state.actionFeedback[cardKey];
+                    state.sectionNotice.decisions = item.task_id + ": " + t("ok_close");
+                  }
+                }
+              );
+            });
+            btnRow.appendChild(closeBtn);
+
+            const reopenBusy = isBusy && fb.busyAction === "reopen";
+            const reopenBtn = el(
+              "button",
+              "btn btn-secondary" + (reopenBusy ? " is-busy" : ""),
+              reopenBusy ? t("waiting_windows_confirm") : t("btn_reopen_task")
+            );
+            reopenBtn.type = "button";
+            reopenBtn.disabled = isBusy || !canReopen;
+            reopenBtn.setAttribute("aria-busy", reopenBusy ? "true" : "false");
+            reopenBtn.dataset.focusKey = "decision-reopen-" + item.task_id;
+            if (!canReopen) {
+              reopenBtn.setAttribute("aria-describedby", "reopen-disabled-" + item.task_id);
+            }
+            reopenBtn.addEventListener("click", function () {
+              const reason = (state.decisionDrafts[item.task_id] || "").trim();
+              if (!reason) {
+                state.actionFeedback[cardKey] = {
+                  busy: false,
+                  busyAction: "",
+                  statusText: "",
+                  errorSummary: t("err_reopen_reason_required"),
+                  errorDetail: ""
+                };
+                if (state.data) {
+                  renderAll(state.data, {
+                    forceSection: "decisions",
+                    focusKey: "decision-reason-" + item.task_id
+                  });
+                }
+                return;
+              }
+              sendAction(
+                cardKey,
+                "decisions",
+                { action: "reopen", task_id: item.task_id, round: item.round_num, reason: reason },
+                {
+                  busyAction: "reopen",
+                  onSuccess: function () {
+                    delete state.decisionDrafts[item.task_id];
+                    delete state.actionFeedback[cardKey];
+                    state.sectionNotice.decisions = item.task_id + ": " + t("ok_reopen");
+                  }
+                }
+              );
+            });
+            btnRow.appendChild(reopenBtn);
+            actionBox.appendChild(btnRow);
+
+            if (!canClose || !canReopen) {
+              const reasonsWrap = el("div", "disabled-reasons");
+              if (!canClose) {
+                const rClose = el(
+                  "div",
+                  "disabled-reason",
+                  t("btn_close_task") + ": " + getCloseDisabledReason(item, data)
+                );
+                rClose.id = "close-disabled-" + item.task_id;
+                reasonsWrap.appendChild(rClose);
+              }
+              if (!canReopen) {
+                const rReopen = el(
+                  "div",
+                  "disabled-reason",
+                  t("btn_reopen_task") + ": " + getReopenDisabledReason(item)
+                );
+                rReopen.id = "reopen-disabled-" + item.task_id;
+                reasonsWrap.appendChild(rReopen);
+              }
+              actionBox.appendChild(reasonsWrap);
+            }
+
+            const fbNode = renderActionFeedback(fb, cardKey);
+            if (fbNode) {
+              actionBox.appendChild(fbNode);
+            }
+            li.appendChild(actionBox);
+
+            if (item.commands && item.commands.length > 0) {
+              li.appendChild(renderCommandsDetails(item.commands, "dec-" + item.task_id));
+            }
           } else if (item.kind === "breached_agent") {
             head.appendChild(badge(t("decision_breached"), "danger"));
             head.appendChild(el("span", "mono decision-title", item.agent_id));
             li.appendChild(head);
             li.appendChild(el("p", "decision-note", t("decision_breached_note", { model: item.configured_model })));
+
+            const ag = agentsById[item.agent_id];
+            const modelUnknown = (!item.configured_model || item.configured_model === "unknown");
+            const checkRunning = Boolean(ag && ag.check_running);
+            const checkKey = "check:" + item.agent_id;
+            const checkFb = state.actionFeedback[checkKey] || null;
+            const checkBusy = Boolean(checkFb && checkFb.busy);
+
+            const breachBox = el("div", "action-box");
+            const actRow = el("div", "action-row");
+            const chkBtn = el(
+              "button",
+              "btn btn-secondary" + (checkBusy ? " is-busy" : ""),
+              checkBusy
+                ? t("waiting_windows_confirm")
+                : (checkRunning ? t("check_running_btn") : t("btn_check_agent"))
+            );
+            chkBtn.type = "button";
+            chkBtn.disabled = modelUnknown || checkRunning || checkBusy;
+            chkBtn.setAttribute("aria-busy", (checkBusy || checkRunning) ? "true" : "false");
+            chkBtn.dataset.focusKey = "decision-check-" + item.agent_id;
+            if (modelUnknown) {
+              chkBtn.setAttribute("aria-describedby", "dec-model-first-" + item.agent_id);
+            }
+            chkBtn.addEventListener("click", function () {
+              sendAction(checkKey, "decisions", { action: "check", agent_id: item.agent_id });
+            });
+            actRow.appendChild(chkBtn);
+            if (modelUnknown) {
+              const decModelNote = el("span", "disabled-reason", t("configure_model_first"));
+              decModelNote.id = "dec-model-first-" + item.agent_id;
+              actRow.appendChild(decModelNote);
+            }
+            breachBox.appendChild(actRow);
+            const chkFbNode = renderActionFeedback(checkFb, checkKey);
+            if (chkFbNode) {
+              breachBox.appendChild(chkFbNode);
+            }
+            li.appendChild(breachBox);
+
+            if (item.commands && item.commands.length > 0) {
+              li.appendChild(renderCommandsDetails(item.commands, "dec-agent-" + item.agent_id));
+            }
           }
 
-          if (item.commands && item.commands.length > 0) {
-            li.appendChild(renderCommands(item.commands));
-          }
           list.appendChild(li);
         });
 
@@ -1694,9 +2653,9 @@
         if (summaryLines.length > 6 || summaryText.length > 400) {
           const details = el("details", "summary-details");
           const summaryKey = "sub-" + String(report.submission_id);
-          details.open = Boolean(state.summaryOpenMap[summaryKey]);
+          details.open = Boolean(state.detailsOpenMap[summaryKey]);
           details.addEventListener("toggle", function () {
-            state.summaryOpenMap[summaryKey] = details.open;
+            state.detailsOpenMap[summaryKey] = details.open;
           });
           const toggle = el("summary", "summary-toggle", t("summary_expand_label"));
           toggle.dataset.focusKey = "summary-" + summaryKey;
@@ -1849,6 +2808,55 @@
           const lockBar = el("div", "notice-bar notice-bar-warn", t("lock_on_task", { agent: data.lock.agent_id }));
           header.appendChild(lockBar);
         }
+
+        if (task.review_process !== "stopped" && state.detailNoticeByTask[task.task_id]) {
+          const detNotice = el("div", "action-status action-status-ok", state.detailNoticeByTask[task.task_id]);
+          detNotice.setAttribute("role", "status");
+          detNotice.setAttribute("aria-live", "polite");
+          header.appendChild(detNotice);
+        }
+
+        if (task.review_process === "stopped") {
+          const resumeKey = "resume:" + task.task_id + ":" + task.current_round;
+          const resumeFb = state.actionFeedback[resumeKey] || null;
+          const resumeBusy = Boolean(resumeFb && resumeFb.busy);
+
+          const stoppedBox = el("div", "notice-bar notice-bar-warn stopped-review-box");
+          stoppedBox.appendChild(el("div", "stopped-review-title", t("review_stopped_title")));
+          const stopReason = task.review_error ? String(task.review_error) : t("review_stopped_unknown");
+          stoppedBox.appendChild(el("div", "stopped-review-reason", t("reason_label", { reason: stopReason })));
+
+          const actRow = el("div", "action-row");
+          const resumeBtn = el(
+            "button",
+            "btn btn-primary" + (resumeBusy ? " is-busy" : ""),
+            resumeBusy ? t("waiting_windows_confirm") : t("btn_resume_review")
+          );
+          resumeBtn.type = "button";
+          resumeBtn.disabled = resumeBusy;
+          resumeBtn.setAttribute("aria-busy", resumeBusy ? "true" : "false");
+          resumeBtn.dataset.focusKey = "resume-review-" + task.task_id;
+          resumeBtn.addEventListener("click", function () {
+            sendAction(
+              resumeKey,
+              "detail",
+              { action: "resume_review", task_id: task.task_id, round: task.current_round },
+              {
+                onSuccess: function () {
+                  state.detailNoticeByTask[task.task_id] = t("ok_resume_review");
+                }
+              }
+            );
+          });
+          actRow.appendChild(resumeBtn);
+          stoppedBox.appendChild(actRow);
+
+          const resumeFbNode = renderActionFeedback(resumeFb, resumeKey);
+          if (resumeFbNode) {
+            stoppedBox.appendChild(resumeFbNode);
+          }
+          header.appendChild(stoppedBox);
+        }
         frag.appendChild(header);
 
         const rounds = (task.rounds || []).slice().reverse();
@@ -1930,6 +2938,71 @@
         dom.detailBody.replaceChildren(frag);
       }
 
+      function syncAllowDraft(data) {
+        if (state.allowDraft.dirty) {
+          return;
+        }
+        state.allowDraft.requireLocal = Boolean(data.project && data.project.require_local);
+        state.allowDraft.agents = Object.create(null);
+        (data.agents || []).forEach(function (ag) {
+          state.allowDraft.agents[ag.agent_id] = Boolean(ag.allowed);
+        });
+      }
+
+      function computeAllowDiff(data) {
+        const added = [];
+        const removed = [];
+        (data.agents || []).forEach(function (ag) {
+          const serverVal = Boolean(ag.allowed);
+          const draftVal = (ag.agent_id in state.allowDraft.agents)
+            ? Boolean(state.allowDraft.agents[ag.agent_id])
+            : serverVal;
+          if (draftVal && !serverVal) {
+            added.push(ag.agent_id);
+          } else if (!draftVal && serverVal) {
+            removed.push(ag.agent_id);
+          }
+        });
+        const serverLocal = Boolean(data.project && data.project.require_local);
+        const localChanged = Boolean(state.allowDraft.requireLocal) !== serverLocal;
+        return {
+          added: added,
+          removed: removed,
+          localChanged: localChanged,
+          hasChanges: added.length > 0 || removed.length > 0 || localChanged
+        };
+      }
+
+      function updateAllowDiffUI(diffWrap, saveBtn, data, isAllowBusy) {
+        const diff = computeAllowDiff(data);
+        state.allowDraft.dirty = diff.hasChanges;
+        saveBtn.disabled = isAllowBusy || !diff.hasChanges;
+
+        diffWrap.replaceChildren();
+        if (!diff.hasChanges) {
+          diffWrap.className = "disabled-reason";
+          diffWrap.textContent = t("perm_no_changes");
+          return;
+        }
+        diffWrap.className = "perm-diff";
+        diffWrap.appendChild(el("strong", "", t("perm_diff_heading")));
+        const ul = el("ul", "perm-diff-list");
+        if (diff.added.length > 0) {
+          ul.appendChild(el("li", "", t("perm_diff_allow", { list: diff.added.join(", ") })));
+        }
+        if (diff.removed.length > 0) {
+          ul.appendChild(el("li", "", t("perm_diff_disallow", { list: diff.removed.join(", ") })));
+        }
+        if (diff.localChanged) {
+          ul.appendChild(el(
+            "li",
+            "",
+            state.allowDraft.requireLocal ? t("perm_diff_local_on") : t("perm_diff_local_off")
+          ));
+        }
+        diffWrap.appendChild(ul);
+      }
+
       function renderAgents(data) {
         const agents = data.agents || [];
         if (agents.length === 0) {
@@ -1939,18 +3012,137 @@
           return;
         }
 
+        syncAllowDraft(data);
+        const frag = document.createDocumentFragment();
+
+        if (state.sectionNotice.agents) {
+          const agNotice = el("div", "action-status action-status-ok section-notice", state.sectionNotice.agents);
+          agNotice.setAttribute("role", "status");
+          agNotice.setAttribute("aria-live", "polite");
+          frag.appendChild(agNotice);
+        }
+
+        const allowFb = state.actionFeedback.allow || null;
+        const isAllowBusy = Boolean(allowFb && allowFb.busy);
+
+        const permForm = el("form", "perm-form");
+        permForm.noValidate = true;
+        permForm.appendChild(el("h3", "perm-title", t("perm_form_title")));
+
+        const diffWrap = el("div", "disabled-reason");
+        diffWrap.setAttribute("aria-live", "polite");
+
+        const savePermBtn = el(
+          "button",
+          "btn btn-primary" + (isAllowBusy ? " is-busy" : ""),
+          isAllowBusy ? t("waiting_windows_confirm") : t("btn_save_permissions")
+        );
+        savePermBtn.type = "submit";
+        savePermBtn.setAttribute("aria-busy", isAllowBusy ? "true" : "false");
+        savePermBtn.dataset.focusKey = "perm-save";
+
+        const checkGrid = el("div", "check-grid");
+        agents.forEach(function (ag) {
+          const cid = "perm-agent-" + ag.agent_id;
+          const lbl = el("label", "check-label");
+          lbl.setAttribute("for", cid);
+          const cb = el("input", "check-input");
+          cb.type = "checkbox";
+          cb.id = cid;
+          cb.checked = (ag.agent_id in state.allowDraft.agents)
+            ? Boolean(state.allowDraft.agents[ag.agent_id])
+            : Boolean(ag.allowed);
+          cb.disabled = isAllowBusy;
+          cb.dataset.focusKey = cid;
+          cb.addEventListener("change", function () {
+            state.allowDraft.clearOnNextPoll = false;
+            state.allowDraft.agents[ag.agent_id] = cb.checked;
+            updateAllowDiffUI(diffWrap, savePermBtn, state.data || data, isAllowBusy);
+          });
+          lbl.appendChild(cb);
+          lbl.appendChild(el("span", "mono", ag.agent_id));
+          checkGrid.appendChild(lbl);
+        });
+        permForm.appendChild(checkGrid);
+
+        const localWrap = el("div", "action-row");
+        const localLbl = el("label", "check-label");
+        localLbl.setAttribute("for", "perm-require-local");
+        const localCb = el("input", "check-input");
+        localCb.type = "checkbox";
+        localCb.id = "perm-require-local";
+        localCb.checked = Boolean(state.allowDraft.requireLocal);
+        localCb.disabled = isAllowBusy;
+        localCb.dataset.focusKey = "perm-require-local";
+        localCb.addEventListener("change", function () {
+          state.allowDraft.clearOnNextPoll = false;
+          state.allowDraft.requireLocal = localCb.checked;
+          updateAllowDiffUI(diffWrap, savePermBtn, state.data || data, isAllowBusy);
+        });
+        localLbl.appendChild(localCb);
+        localLbl.appendChild(el("span", "", t("perm_require_local")));
+        localWrap.appendChild(localLbl);
+        permForm.appendChild(localWrap);
+
+        updateAllowDiffUI(diffWrap, savePermBtn, data, isAllowBusy);
+        permForm.appendChild(diffWrap);
+
+        const permBtnRow = el("div", "action-row");
+        permBtnRow.appendChild(savePermBtn);
+        permForm.appendChild(permBtnRow);
+
+        const allowFbNode = renderActionFeedback(allowFb, "allow");
+        if (allowFbNode) {
+          permForm.appendChild(allowFbNode);
+        }
+
+        permForm.addEventListener("submit", function (evt) {
+          evt.preventDefault();
+          const currentData = state.data || data;
+          const diff = computeAllowDiff(currentData);
+          if (!diff.hasChanges) {
+            return;
+          }
+          const allowedList = (currentData.agents || [])
+            .filter(function (ag) {
+              return (ag.agent_id in state.allowDraft.agents)
+                ? Boolean(state.allowDraft.agents[ag.agent_id])
+                : Boolean(ag.allowed);
+            })
+            .map(function (ag) {
+              return ag.agent_id;
+            });
+          sendAction(
+            "allow",
+            "agents",
+            {
+              action: "allow",
+              agents: allowedList,
+              require_local: Boolean(state.allowDraft.requireLocal)
+            },
+            {
+              onSuccess: function () {
+                state.allowDraft.clearOnNextPoll = true;
+              }
+            }
+          );
+        });
+        frag.appendChild(permForm);
+
         const wrap = el("div", "table-wrap");
-        const table = el("table");
+        const table = el("table", "agents-table");
         const thead = el("thead");
         const headRow = el("tr");
-        [
+        const colLabels = [
           t("col_agent"),
           t("col_model"),
           t("col_locality"),
           t("col_permission"),
           t("col_write_block"),
-          t("col_last_check")
-        ].forEach(function (label) {
+          t("col_last_check"),
+          t("col_actions")
+        ];
+        colLabels.forEach(function (label) {
           const th = el("th", "", label);
           th.scope = "col";
           headRow.appendChild(th);
@@ -1960,30 +3152,40 @@
 
         const tbody = el("tbody");
         agents.forEach(function (ag) {
+          const modelUnknown = (!ag.configured_model || ag.configured_model === "unknown");
+          const checkRunning = Boolean(ag.check_running);
+          const checkKey = "check:" + ag.agent_id;
+          const checkFb = state.actionFeedback[checkKey] || null;
+          const checkBusy = Boolean(checkFb && checkFb.busy);
+          const isConfigOpen = Boolean(state.openConfigure[ag.agent_id]);
+
           const tr = el("tr");
 
           const tdAgent = el("td");
+          tdAgent.dataset.label = colLabels[0];
           tdAgent.appendChild(el("strong", "mono", ag.agent_id));
           tdAgent.appendChild(el("div", "section-subtitle", ag.provider));
           tr.appendChild(tdAgent);
 
           const tdModel = el("td");
-          const modelLabel = (!ag.configured_model || ag.configured_model === "unknown")
-            ? t("model_not_set")
-            : ag.configured_model;
+          tdModel.dataset.label = colLabels[1];
+          const modelLabel = modelUnknown ? t("model_not_set") : ag.configured_model;
           tdModel.appendChild(el("div", "mono", modelLabel));
           tdModel.appendChild(el("div", "section-subtitle", ag.effective_family));
           tr.appendChild(tdModel);
 
           const tdLoc = el("td");
+          tdLoc.dataset.label = colLabels[2];
           tdLoc.appendChild(badge(labelLocality(ag.locality), ag.locality === "local" ? "ok" : "neutral"));
           tr.appendChild(tdLoc);
 
           const tdPerm = el("td");
+          tdPerm.dataset.label = colLabels[3];
           tdPerm.appendChild(badge(ag.allowed ? t("allowed_yes") : t("allowed_no"), ag.allowed ? "ok" : "neutral"));
           tr.appendChild(tdPerm);
 
           const tdWb = el("td");
+          tdWb.dataset.label = colLabels[4];
           tdWb.appendChild(badge(labelWriteBlock(ag.write_block_status), toneWriteBlock(ag.write_block_status)));
           if (ag.write_block_override) {
             tdWb.appendChild(document.createTextNode(" "));
@@ -1992,6 +3194,10 @@
           tr.appendChild(tdWb);
 
           const tdChk = el("td");
+          tdChk.dataset.label = colLabels[5];
+          if (checkRunning) {
+            tdChk.appendChild(badge(t("check_running_badge"), "info"));
+          }
           if (ag.last_check_status || ag.last_check_at) {
             const parts = [];
             if (ag.last_check_status) {
@@ -2000,18 +3206,277 @@
             if (ag.last_check_at) {
               parts.push(formatTimestamp(ag.last_check_at));
             }
-            tdChk.textContent = parts.join(" · ");
-          } else {
-            tdChk.textContent = t("never_checked");
+            tdChk.appendChild(el("div", "", parts.join(" · ")));
+          } else if (!checkRunning) {
+            tdChk.appendChild(el("div", "", t("never_checked")));
+          }
+          if (ag.check_error) {
+            const errNote = el("div", "check-error-note");
+            errNote.appendChild(el("strong", "", t("check_error_prefix")));
+            errNote.appendChild(document.createTextNode(String(ag.check_error)));
+            tdChk.appendChild(errNote);
           }
           tr.appendChild(tdChk);
 
+          const tdActions = el("td");
+          tdActions.dataset.label = colLabels[6];
+          const actWrap = el("div", "row-actions");
+
+          const cfgBtn = el("button", "btn btn-secondary", t("btn_configure_agent"));
+          cfgBtn.type = "button";
+          cfgBtn.setAttribute("aria-expanded", isConfigOpen ? "true" : "false");
+          cfgBtn.dataset.focusKey = "cfg-toggle-" + ag.agent_id;
+          cfgBtn.addEventListener("click", function () {
+            if (state.openConfigure[ag.agent_id]) {
+              delete state.openConfigure[ag.agent_id];
+              renderAll(state.data || data, {
+                forceSection: "agents",
+                focusKey: "cfg-toggle-" + ag.agent_id
+              });
+            } else {
+              state.openConfigure[ag.agent_id] = true;
+              if (!state.configureDrafts[ag.agent_id]) {
+                state.configureDrafts[ag.agent_id] = {
+                  model: modelUnknown ? "" : ag.configured_model,
+                  locality: ag.locality === "local" ? "local" : "cloud",
+                  reason: ""
+                };
+              }
+              renderAll(state.data || data, {
+                forceSection: "agents",
+                focusKey: "cfg-model-" + ag.agent_id
+              });
+            }
+          });
+          actWrap.appendChild(cfgBtn);
+
+          const chkBtn = el(
+            "button",
+            "btn btn-secondary" + (checkBusy ? " is-busy" : ""),
+            checkBusy
+              ? t("waiting_windows_confirm")
+              : (checkRunning ? t("check_running_btn") : t("btn_check_agent"))
+          );
+          chkBtn.type = "button";
+          chkBtn.disabled = modelUnknown || checkRunning || checkBusy;
+          chkBtn.setAttribute("aria-busy", (checkBusy || checkRunning) ? "true" : "false");
+          chkBtn.dataset.focusKey = "agent-check-" + ag.agent_id;
+          if (modelUnknown) {
+            chkBtn.setAttribute("aria-describedby", "model-first-" + ag.agent_id);
+          }
+          chkBtn.addEventListener("click", function () {
+            sendAction(checkKey, "agents", { action: "check", agent_id: ag.agent_id });
+          });
+          actWrap.appendChild(chkBtn);
+          tdActions.appendChild(actWrap);
+
+          if (modelUnknown) {
+            const firstNote = el("div", "disabled-reason", t("configure_model_first"));
+            firstNote.id = "model-first-" + ag.agent_id;
+            tdActions.appendChild(firstNote);
+          }
+          const chkFbNode = renderActionFeedback(checkFb, checkKey);
+          if (chkFbNode) {
+            tdActions.appendChild(chkFbNode);
+          }
+          tr.appendChild(tdActions);
           tbody.appendChild(tr);
+
+          if (isConfigOpen) {
+            const cfgKey = "configure:" + ag.agent_id;
+            const cfgFb = state.actionFeedback[cfgKey] || null;
+            const cfgBusy = Boolean(cfgFb && cfgFb.busy);
+            if (!state.configureDrafts[ag.agent_id]) {
+              state.configureDrafts[ag.agent_id] = {
+                model: modelUnknown ? "" : ag.configured_model,
+                locality: ag.locality === "local" ? "local" : "cloud",
+                reason: ""
+              };
+            }
+            const draft = state.configureDrafts[ag.agent_id];
+
+            const formTr = el("tr", "inline-form-row");
+            const formTd = el("td");
+            formTd.colSpan = 7;
+
+            const cfgForm = el("form", "inline-config-form");
+            cfgForm.noValidate = true;
+            cfgForm.appendChild(el("h4", "inline-config-title", t("configure_form_title", { agent: ag.agent_id })));
+
+            const fields = el("div", "config-fields");
+
+            const modelGrp = el("div", "field-group");
+            const modelId = "cfg-model-" + ag.agent_id;
+            const modelLbl = el("label", "field-label", t("field_model"));
+            modelLbl.setAttribute("for", modelId);
+            const modelInp = el("input", "field-input mono");
+            modelInp.type = "text";
+            modelInp.id = modelId;
+            modelInp.maxLength = 200;
+            modelInp.placeholder = t("configure_model_placeholder");
+            modelInp.value = draft.model;
+            modelInp.disabled = cfgBusy;
+            modelInp.dataset.focusKey = modelId;
+            modelInp.addEventListener("input", function () {
+              draft.model = modelInp.value;
+            });
+            modelGrp.appendChild(modelLbl);
+            modelGrp.appendChild(modelInp);
+            fields.appendChild(modelGrp);
+
+            const locGrp = el("div", "field-group");
+            const locId = "cfg-loc-" + ag.agent_id;
+            const locLbl = el("label", "field-label", t("field_locality"));
+            locLbl.setAttribute("for", locId);
+            const locSel = el("select", "field-select");
+            locSel.id = locId;
+            locSel.disabled = cfgBusy;
+            locSel.dataset.focusKey = locId;
+            ["cloud", "local"].forEach(function (val) {
+              const opt = el("option", "", labelLocality(val));
+              opt.value = val;
+              if (draft.locality === val) {
+                opt.selected = true;
+              }
+              locSel.appendChild(opt);
+            });
+            locSel.addEventListener("change", function () {
+              draft.locality = locSel.value;
+            });
+            locGrp.appendChild(locLbl);
+            locGrp.appendChild(locSel);
+            fields.appendChild(locGrp);
+
+            const reasonGrp = el("div", "field-group");
+            const reasonId = "cfg-reason-" + ag.agent_id;
+            const reasonLbl = el("label", "field-label", t("field_reason"));
+            reasonLbl.setAttribute("for", reasonId);
+            const reasonInp = el("input", "field-input");
+            reasonInp.type = "text";
+            reasonInp.id = reasonId;
+            reasonInp.maxLength = 500;
+            reasonInp.placeholder = t("configure_reason_placeholder");
+            reasonInp.value = draft.reason;
+            reasonInp.disabled = cfgBusy;
+            reasonInp.dataset.focusKey = reasonId;
+            reasonInp.addEventListener("input", function () {
+              draft.reason = reasonInp.value;
+            });
+            reasonGrp.appendChild(reasonLbl);
+            reasonGrp.appendChild(reasonInp);
+            fields.appendChild(reasonGrp);
+
+            cfgForm.appendChild(fields);
+
+            const cfgRow = el("div", "action-row");
+            const saveCfgBtn = el(
+              "button",
+              "btn btn-primary" + (cfgBusy ? " is-busy" : ""),
+              cfgBusy ? t("waiting_windows_confirm") : t("btn_save_config")
+            );
+            saveCfgBtn.type = "submit";
+            saveCfgBtn.disabled = cfgBusy;
+            saveCfgBtn.setAttribute("aria-busy", cfgBusy ? "true" : "false");
+            saveCfgBtn.dataset.focusKey = "cfg-save-" + ag.agent_id;
+            cfgRow.appendChild(saveCfgBtn);
+
+            const cancelCfgBtn = el("button", "btn btn-secondary", t("btn_cancel"));
+            cancelCfgBtn.type = "button";
+            cancelCfgBtn.disabled = cfgBusy;
+            cancelCfgBtn.dataset.focusKey = "cfg-cancel-" + ag.agent_id;
+            cancelCfgBtn.addEventListener("click", function () {
+              delete state.openConfigure[ag.agent_id];
+              delete state.configureDrafts[ag.agent_id];
+              delete state.actionFeedback[cfgKey];
+              renderAll(state.data || data, {
+                forceSection: "agents",
+                focusKey: "cfg-toggle-" + ag.agent_id
+              });
+            });
+            cfgRow.appendChild(cancelCfgBtn);
+            cfgForm.appendChild(cfgRow);
+
+            const cfgFbNode = renderActionFeedback(cfgFb, cfgKey);
+            if (cfgFbNode) {
+              cfgForm.appendChild(cfgFbNode);
+            }
+
+            cfgForm.addEventListener("submit", function (evt) {
+              evt.preventDefault();
+              const modelVal = (draft.model || "").trim();
+              if (!modelVal) {
+                state.actionFeedback[cfgKey] = {
+                  busy: false,
+                  busyAction: "",
+                  statusText: "",
+                  errorSummary: t("err_model_required"),
+                  errorDetail: ""
+                };
+                renderAll(state.data || data, {
+                  forceSection: "agents",
+                  focusKey: modelId
+                });
+                return;
+              }
+              const reasonVal = (draft.reason || "").trim();
+              if (!reasonVal) {
+                state.actionFeedback[cfgKey] = {
+                  busy: false,
+                  busyAction: "",
+                  statusText: "",
+                  errorSummary: t("err_reason_required"),
+                  errorDetail: ""
+                };
+                renderAll(state.data || data, {
+                  forceSection: "agents",
+                  focusKey: reasonId
+                });
+                return;
+              }
+              sendAction(
+                cfgKey,
+                "agents",
+                {
+                  action: "configure",
+                  agent_id: ag.agent_id,
+                  model: modelVal,
+                  locality: draft.locality === "local" ? "local" : "cloud",
+                  reason: reasonVal
+                },
+                {
+                  onSuccess: function () {
+                    delete state.openConfigure[ag.agent_id];
+                    delete state.configureDrafts[ag.agent_id];
+                    delete state.actionFeedback[cfgKey];
+                    state.sectionNotice.agents = ag.agent_id + ": " + t("ok_configure");
+                  }
+                }
+              );
+            });
+
+            formTd.appendChild(cfgForm);
+            formTr.appendChild(formTd);
+            tbody.appendChild(formTr);
+          }
         });
 
         table.appendChild(tbody);
         wrap.appendChild(table);
-        dom.agentsBody.replaceChildren(wrap);
+        frag.appendChild(wrap);
+        dom.agentsBody.replaceChildren(frag);
+      }
+
+      function feedbackSubset(prefixes) {
+        const out = Object.create(null);
+        Object.keys(state.actionFeedback).forEach(function (k) {
+          for (let i = 0; i < prefixes.length; i += 1) {
+            if (k === prefixes[i] || k.indexOf(prefixes[i]) === 0) {
+              out[k] = state.actionFeedback[k];
+              break;
+            }
+          }
+        });
+        return out;
       }
 
       function tasksSnapshot(data) {
@@ -2043,13 +3508,17 @@
         const lockAgent = (
           task && data.lock && data.lock.held && data.lock.task_id === task.task_id
         ) ? data.lock.agent_id : null;
+        const taskId = task ? task.task_id : "";
         return JSON.stringify({
           task: task,
-          lockAgent: lockAgent
+          lockAgent: lockAgent,
+          notice: taskId ? (state.detailNoticeByTask[taskId] || "") : "",
+          feedback: taskId ? feedbackSubset(["resume:" + taskId + ":"]) : null
         });
       }
 
-      function renderAll(data) {
+      function renderAll(data, options) {
+        const opts = options || {};
         ensureSelectedTask(data);
 
         const nextKeys = {
@@ -2059,40 +3528,69 @@
           }),
           decisions: JSON.stringify({
             pending_decisions: data.pending_decisions || [],
-            uncertain: (data.notifications && data.notifications.uncertain) || 0
+            uncertain: (data.notifications && data.notifications.uncertain) || 0,
+            lockHeld: Boolean(data.lock && data.lock.held),
+            notice: state.sectionNotice.decisions,
+            feedback: feedbackSubset(["decision:", "check:"]),
+            checkRunning: (data.agents || []).map(function (a) {
+              return [a.agent_id, Boolean(a.check_running), a.configured_model];
+            })
           }),
           tasks: tasksSnapshot(data),
           detail: detailSnapshot(data),
-          agents: JSON.stringify(data.agents || [])
+          agents: JSON.stringify({
+            agents: data.agents || [],
+            require_local: Boolean(data.project && data.project.require_local),
+            openConfigure: state.openConfigure,
+            notice: state.sectionNotice.agents,
+            feedback: feedbackSubset(["allow", "configure:", "check:"])
+          })
         };
 
         const headerChanged = nextKeys.header !== state.sectionKeys.header;
-        const decisionsChanged = nextKeys.decisions !== state.sectionKeys.decisions;
-        const tasksChanged = nextKeys.tasks !== state.sectionKeys.tasks;
-        const detailChanged = nextKeys.detail !== state.sectionKeys.detail;
-        const agentsChanged = nextKeys.agents !== state.sectionKeys.agents;
+        const decisionsChanged = opts.forceSection === "decisions" || nextKeys.decisions !== state.sectionKeys.decisions;
+        const tasksChanged = opts.forceSection === "tasks" || nextKeys.tasks !== state.sectionKeys.tasks;
+        const detailChanged = opts.forceSection === "detail" || nextKeys.detail !== state.sectionKeys.detail;
+        const agentsChanged = opts.forceSection === "agents" || nextKeys.agents !== state.sectionKeys.agents;
+
+        const deferDecisions = decisionsChanged && opts.forceSection !== "decisions" && isFormFieldFocusedIn(dom.decisionsBody);
+        const deferDetail = detailChanged && opts.forceSection !== "detail" && isFormFieldFocusedIn(dom.detailBody);
+        const deferAgents = agentsChanged && opts.forceSection !== "agents" && isFormFieldFocusedIn(dom.agentsBody);
+
+        const runDecisions = decisionsChanged && !deferDecisions;
+        const runDetail = detailChanged && !deferDetail;
+        const runAgents = agentsChanged && !deferAgents;
         const anySectionChanged = (
-          headerChanged || decisionsChanged || tasksChanged || detailChanged || agentsChanged
+          headerChanged || runDecisions || tasksChanged || runDetail || runAgents
         );
 
         let prevX = 0;
         let prevY = 0;
-        let activeFocusKey = null;
+        let activeFocusKey = opts.focusKey || null;
+        let prevSelStart = null;
+        let prevSelEnd = null;
         if (anySectionChanged) {
           prevX = window.scrollX;
           prevY = window.scrollY;
-          activeFocusKey = (
-            document.activeElement &&
-            document.activeElement.dataset &&
-            document.activeElement.dataset.focusKey
-          ) ? document.activeElement.dataset.focusKey : null;
+          const activeEl = document.activeElement;
+          if (!activeFocusKey) {
+            activeFocusKey = (
+              activeEl &&
+              activeEl.dataset &&
+              activeEl.dataset.focusKey
+            ) ? activeEl.dataset.focusKey : null;
+            if (activeFocusKey && activeEl.tagName === "INPUT" && activeEl.type === "text") {
+              prevSelStart = activeEl.selectionStart;
+              prevSelEnd = activeEl.selectionEnd;
+            }
+          }
         }
 
         if (headerChanged) {
           renderHeader(data);
           state.sectionKeys.header = nextKeys.header;
         }
-        if (decisionsChanged) {
+        if (runDecisions) {
           renderDecisions(data);
           state.sectionKeys.decisions = nextKeys.decisions;
         }
@@ -2100,14 +3598,16 @@
           renderTasks(data);
           state.sectionKeys.tasks = nextKeys.tasks;
         }
-        if (detailChanged) {
+        if (runDetail) {
           renderDetail(data);
           state.sectionKeys.detail = nextKeys.detail;
         }
-        if (agentsChanged) {
+        if (runAgents) {
           renderAgents(data);
           state.sectionKeys.agents = nextKeys.agents;
         }
+
+        state.renderDeferred = Boolean(deferDecisions || deferDetail || deferAgents);
 
         updateRunningElapsed(data.generated_at);
         renderConnectionState();
@@ -2118,11 +3618,18 @@
             document.activeElement.dataset &&
             document.activeElement.dataset.focusKey
           ) ? document.activeElement.dataset.focusKey : null;
-          if (activeFocusKey && currentFocusKey !== activeFocusKey) {
+          if (activeFocusKey && (opts.focusKey || currentFocusKey !== activeFocusKey)) {
             const candidates = document.querySelectorAll("[data-focus-key]");
             for (let i = 0; i < candidates.length; i += 1) {
               if (candidates[i].dataset.focusKey === activeFocusKey) {
                 candidates[i].focus({ preventScroll: true });
+                if (prevSelStart !== null && candidates[i].tagName === "INPUT" && candidates[i].type === "text") {
+                  try {
+                    candidates[i].setSelectionRange(prevSelStart, prevSelEnd);
+                  } catch (_selErr) {
+                    // ignore non-selectable inputs
+                  }
+                }
                 break;
               }
             }
@@ -2151,8 +3658,11 @@
         }
       }
 
-      function pollState() {
+      function pollState(force) {
         if (state.inFlight) {
+          if (force) {
+            state.pollQueued = true;
+          }
           return;
         }
         state.inFlight = true;
@@ -2183,11 +3693,14 @@
             state.errorKind = null;
             state.errorStatus = null;
             state.lastSuccessAt = new Date();
+            if (state.allowDraft.clearOnNextPoll) {
+              state.allowDraft.clearOnNextPoll = false;
+              state.allowDraft.dirty = false;
+            }
             if (hasActiveTextSelection()) {
               state.renderDeferred = true;
               return;
             }
-            state.renderDeferred = false;
             try {
               renderAll(data);
             } catch (_renderErr) {
@@ -2203,6 +3716,10 @@
           })
           .finally(function () {
             state.inFlight = false;
+            if (state.pollQueued) {
+              state.pollQueued = false;
+              pollState(false);
+            }
           });
       }
 
