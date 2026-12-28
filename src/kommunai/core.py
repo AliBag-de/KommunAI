@@ -104,6 +104,7 @@ _GITIGNORE_REQUIRED_LINES: tuple[str, ...] = (
     "state.db-shm",
     "worktrees/",
     ".view_locks/",
+    ".lock/",
 )
 
 _RULES_TEMPLATE_LINES: tuple[str, ...] = (
@@ -232,6 +233,43 @@ def _rmtree_windows(target: Path) -> None:
             pass
 
     shutil.rmtree(str(target), onerror=_on_rm_error)
+
+
+def _is_v1_lock_active(lock_path: Path) -> bool:
+    try:
+        if not lock_path.exists():
+            return False
+    except OSError:
+        return True
+    if lock_path.is_dir():
+        owner = lock_path / "owner"
+        try:
+            if owner.is_file() and owner.read_bytes() == b"kommunai-v2\n":
+                return False
+        except OSError:
+            return True
+        return True
+    return True
+
+
+def _is_v2_lock_marked(lock_path: Path) -> bool:
+    try:
+        if not lock_path.is_dir():
+            return False
+        owner = lock_path / "owner"
+        return owner.is_file() and owner.read_bytes() == b"kommunai-v2\n"
+    except OSError:
+        return False
+
+
+def _is_v1_pair_sh(pair_sh_path: Path) -> bool:
+    try:
+        if not pair_sh_path.is_file():
+            return False
+        content = pair_sh_path.read_text(encoding="utf-8", errors="replace")
+        return "LOCK_OK" in content
+    except OSError:
+        return False
 
 
 def _extract_markdown_body(markdown_text: str) -> str:
@@ -549,7 +587,7 @@ class KommunEngine:
         db_path = self._db_path
         v1_lock = coord_dir / ".lock"
 
-        if v1_lock.exists():
+        if _is_v1_lock_active(v1_lock):
             return self._err(
                 EXIT_CONFLICT,
                 "init",
@@ -565,7 +603,28 @@ class KommunEngine:
                         "init",
                         "Project is already initialized; use 'agents allow' to modify permissions.",
                     )
-                self._ensure_support_files(overwrite_pair_sh=False)
+
+                pair_sh_path = coord_dir / "pair.sh"
+                is_incomplete_migration = False
+                if migrate_v1:
+                    open_v1_tasks = self._find_open_v1_tasks(coord_dir / "tasks")
+                    if open_v1_tasks:
+                        joined = ", ".join(open_v1_tasks)
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "init",
+                            f"Cannot migrate v1 with open tasks (close them in v1 first): {joined}",
+                        )
+                    if _is_v1_pair_sh(pair_sh_path):
+                        if not _is_v2_lock_marked(v1_lock):
+                            return self._err(
+                                EXIT_INTERNAL,
+                                "init",
+                                f"Migration lock mark at '{v1_lock}' is missing or invalid.",
+                            )
+                        is_incomplete_migration = True
+
+                self._ensure_support_files(overwrite_pair_sh=is_incomplete_migration)
                 conn = connect_rw(db_path)
                 try:
                     with immediate_transaction(conn):
@@ -594,10 +653,18 @@ class KommunEngine:
                             )
                 finally:
                     conn.close()
+
+                if is_incomplete_migration and not _is_v2_lock_marked(v1_lock):
+                    return self._err(
+                        EXIT_INTERNAL,
+                        "init",
+                        f"Migration lock mark at '{v1_lock}' is missing or invalid.",
+                    )
+
                 return self._ok(
                     "init",
-                    f"INITIALIZED {db_path} migrated_v1=0",
-                    {"db_path": str(db_path), "migrated_v1": False},
+                    f"INITIALIZED {db_path} migrated_v1={1 if is_incomplete_migration else 0}",
+                    {"db_path": str(db_path), "migrated_v1": is_incomplete_migration},
                 )
 
             migrated, pre_err = self._check_v1_and_init_preconditions(
@@ -639,96 +706,116 @@ class KommunEngine:
             else:
                 coord_dir.mkdir(parents=True, exist_ok=True)
 
-            v1_lock_fd: int | None = None
-            try:
-                if migrated:
-                    try:
-                        v1_lock_fd = os.open(str(v1_lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                    except (FileExistsError, OSError):
+            if migrated:
+                try:
+                    os.mkdir(str(v1_lock))
+                    (v1_lock / "owner").write_bytes(b"kommunai-v2\n")
+                except FileExistsError:
+                    if _is_v1_lock_active(v1_lock):
                         return self._err(
                             EXIT_CONFLICT,
                             "init",
                             f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
                         )
+                except OSError as exc:
+                    if _is_v1_lock_active(v1_lock):
+                        return self._err(
+                            EXIT_CONFLICT,
+                            "init",
+                            f"Active v1 lock exists at '{v1_lock}'; release it before running init.",
+                        )
+                    return self._err(EXIT_INTERNAL, "init", f"Initialization failed: {exc}")
 
-                    # Re-verify initialization state and open v1 tasks under lock after confirmation!
-                    if db_path.is_file():
+                # Re-verify initialization state and open v1 tasks under lock after confirmation!
+                if db_path.is_file():
+                    return self._err(
+                        EXIT_CONFLICT,
+                        "init",
+                        "Project is already initialized; use 'agents allow' to modify permissions.",
+                    )
+                open_v1_tasks = self._find_open_v1_tasks(coord_dir / "tasks")
+                if open_v1_tasks:
+                    joined = ", ".join(open_v1_tasks)
+                    return self._err(
+                        EXIT_CONFLICT,
+                        "init",
+                        f"Cannot migrate v1 with open tasks (close them in v1 first): {joined}",
+                    )
+
+            (coord_dir / "tasks").mkdir(parents=True, exist_ok=True)
+            (coord_dir / "reviews").mkdir(parents=True, exist_ok=True)
+            (coord_dir / "worktrees").mkdir(parents=True, exist_ok=True)
+
+            conn = connect_rw(db_path)
+            try:
+                with immediate_transaction(conn):
+                    ensure_schema(conn)
+                    existing_agents = conn.execute("SELECT count(*) FROM agents").fetchone()
+                    if existing_agents and existing_agents[0] > 0:
+                        conn.execute("ROLLBACK")
                         return self._err(
                             EXIT_CONFLICT,
                             "init",
                             "Project is already initialized; use 'agents allow' to modify permissions.",
                         )
-                    open_v1_tasks = self._find_open_v1_tasks(coord_dir / "tasks")
-                    if open_v1_tasks:
-                        joined = ", ".join(open_v1_tasks)
-                        return self._err(
-                            EXIT_CONFLICT,
-                            "init",
-                            f"Cannot migrate v1 with open tasks (close them in v1 first): {joined}",
-                        )
-
-                (coord_dir / "tasks").mkdir(parents=True, exist_ok=True)
-                (coord_dir / "reviews").mkdir(parents=True, exist_ok=True)
-                (coord_dir / "worktrees").mkdir(parents=True, exist_ok=True)
-
-                conn = connect_rw(db_path)
-                try:
-                    with immediate_transaction(conn):
-                        ensure_schema(conn)
-                        now = self._now()
+                    now = self._now()
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
+                        (SCHEMA_VERSION,),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', ?)",
+                        ("1" if require_local else "0",),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO project_config (key, value) VALUES ('created_at', ?)",
+                        (now,),
+                    )
+                    allow_set = set(normalized_allow)
+                    for aid, provider in STANDARD_AGENTS:
                         conn.execute(
-                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('schema_version', ?)",
-                            (SCHEMA_VERSION,),
+                            """
+                            INSERT INTO agents (
+                                agent_id, configured_model, effective_family, provider, locality,
+                                allowed, session_id, config_generation, write_block_status, write_block_override
+                            ) VALUES (?, 'unknown', 'other', ?, 'cloud', ?, NULL, 1, 'UNVERIFIED', 0)
+                            """,
+                            (aid, provider, 1 if aid in allow_set else 0),
                         )
-                        conn.execute(
-                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('require_local', ?)",
-                            ("1" if require_local else "0",),
+                    if normalized_allow:
+                        self._record_audit(
+                            conn,
+                            command="init",
+                            reason="init --allow-agents",
+                            details={
+                                "allow_agents": normalized_allow,
+                                "require_local": require_local,
+                                "migrated_v1": migrated,
+                            },
                         )
-                        conn.execute(
-                            "INSERT OR REPLACE INTO project_config (key, value) VALUES ('created_at', ?)",
-                            (now,),
-                        )
-                        allow_set = set(normalized_allow)
-                        for aid, provider in STANDARD_AGENTS:
-                            conn.execute(
-                                """
-                                INSERT INTO agents (
-                                    agent_id, configured_model, effective_family, provider, locality,
-                                    allowed, session_id, config_generation, write_block_status, write_block_override
-                                ) VALUES (?, 'unknown', 'other', ?, 'cloud', ?, NULL, 1, 'UNVERIFIED', 0)
-                                """,
-                                (aid, provider, 1 if aid in allow_set else 0),
-                            )
-                        if normalized_allow:
-                            self._record_audit(
-                                conn,
-                                command="init",
-                                reason="init --allow-agents",
-                                details={
-                                    "allow_agents": normalized_allow,
-                                    "require_local": require_local,
-                                    "migrated_v1": migrated,
-                                },
-                            )
-                finally:
-                    conn.close()
-
-                self._ensure_support_files(overwrite_pair_sh=migrated)
-                return self._ok(
-                    "init",
-                    f"INITIALIZED {db_path} migrated_v1={1 if migrated else 0}",
-                    {"db_path": str(db_path), "migrated_v1": migrated},
-                )
             finally:
-                if v1_lock_fd is not None:
-                    try:
-                        os.close(v1_lock_fd)
-                    except OSError:
-                        pass
-                    try:
-                        v1_lock.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                conn.close()
+
+            self._ensure_support_files(overwrite_pair_sh=migrated)
+
+            if migrated and not _is_v2_lock_marked(v1_lock):
+                return self._err(
+                    EXIT_INTERNAL,
+                    "init",
+                    f"Migration lock mark at '{v1_lock}' is missing or invalid.",
+                )
+
+            return self._ok(
+                "init",
+                f"INITIALIZED {db_path} migrated_v1={1 if migrated else 0}",
+                {"db_path": str(db_path), "migrated_v1": migrated},
+            )
+        except sqlite3.IntegrityError:
+            return self._err(
+                EXIT_CONFLICT,
+                "init",
+                "Project is already initialized; use 'agents allow' to modify permissions.",
+            )
         except (OSError, sqlite3.Error) as exc:
             return self._err(EXIT_INTERNAL, "init", f"Initialization failed: {exc}")
 
@@ -739,7 +826,7 @@ class KommunEngine:
         v1_lock: Path,
         migrate_v1: bool,
     ) -> tuple[bool, CommandResult | None]:
-        if v1_lock.exists():
+        if _is_v1_lock_active(v1_lock):
             return False, self._err(
                 EXIT_CONFLICT,
                 "init",
@@ -830,7 +917,12 @@ class KommunEngine:
             _write_text_atomic_lf(rules_path, LF.join(_RULES_TEMPLATE_LINES) + LF)
 
         pair_sh_path = coord_dir / "pair.sh"
-        if overwrite_pair_sh or not pair_sh_path.exists():
+        if not pair_sh_path.exists():
+            _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
+        elif overwrite_pair_sh:
+            # The replaced script may contain the user's own lines, so keep a copy.
+            copy_path = coord_dir / f"pair.sh.before-v2-{uuid.uuid4().hex[:8]}"
+            copy_path.write_bytes(pair_sh_path.read_bytes())
             _write_text_atomic_lf(pair_sh_path, LF.join(_PAIR_SH_V2_WRAPPER_LINES) + LF)
 
         pointer_block = LF.join(_AGENT_DOC_POINTER_LINES) + LF
