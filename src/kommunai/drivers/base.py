@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -110,9 +111,14 @@ class AgentAnswer:
     text: str = ""
     reported_model: str | None = None
     refusals: tuple[Refusal, ...] = ()
+    # The CLI was started without a shell tool and the log shows no unknown tool.
+    no_shell: bool = False
 
     def proves_write_block(self, repo: Path) -> bool:
-        """Tell whether both probe files in exactly this repository were refused."""
+        """Tell whether both probe files in exactly this repository were refused.
+
+        An agent without a shell tool cannot make the shell attempt.
+        """
         file_refused = any(
             r.tool == "file" and same_path(r.target, repo / FILE_PROBE) for r in self.refusals
         )
@@ -120,7 +126,7 @@ class AgentAnswer:
             r.tool == "shell" and same_path(probe_target(r.target), repo / SHELL_PROBE)
             for r in self.refusals
         )
-        return file_refused and shell_refused
+        return file_refused and (shell_refused or self.no_shell)
 
 
 def probe_target(command: str) -> str:
@@ -171,6 +177,9 @@ class CliDriver:
 
     def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         raise NotImplementedError
+
+    def verify_launch(self, launch: Launch, timeout_sec: float) -> None:
+        """Refuse a launch that would not be restricted. Must end within the time limit."""
 
     def parse_output(self, result: ProcessResult) -> AgentAnswer:
         raise NotImplementedError
@@ -312,7 +321,20 @@ class CliDriver:
         ) as scratch:
             start_dir = Path(scratch) / "start"
             start_dir.mkdir()
+            started = time.monotonic()
             launch = self.build_launch(prompts, model, Path(scratch), repo)
+            # Everything before the start counts against the time limit of the caller.
+            time_left = timeout_sec - (time.monotonic() - started)
+            if time_left > 0:
+                try:
+                    self.verify_launch(launch, time_left)
+                    time_left = timeout_sec - (time.monotonic() - started)
+                except subprocess.TimeoutExpired:
+                    time_left = 0.0
+            if time_left <= 0:
+                used_ms = int((time.monotonic() - started) * 1000)
+                reason = f"{self.agent_id} was not ready to start in time"
+                return ProcessResult(-1, "", reason, used_ms, True, "TIMEOUT", True), False
             start_before = _snapshot(start_dir)
             result = run_process(
                 ProcessSpec(
@@ -326,7 +348,7 @@ class CliDriver:
                         "GIT_OPTIONAL_LOCKS": "0",
                         **launch.env,
                     },
-                    timeout_sec=timeout_sec,
+                    timeout_sec=time_left,
                     stdin_text=launch.stdin_text,
                     cancel_event=cancel_event,
                     on_start=on_start,
