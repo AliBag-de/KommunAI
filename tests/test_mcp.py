@@ -76,7 +76,7 @@ class Mcp(CoreContract):
         self.assertIn("## Findings", again.split("<previous_report>")[1])
         handed = self.tool("submit_to_user", task_id="T", agent="codex", round=2, commit=second, summary="clean")
         self.assertEqual(handed["task_status"], "AWAITING_USER")
-        self.assertIn(" close T ", handed["commands_for_user"][0])
+        self.assertTrue(handed["commands_for_user"][0].endswith(' close --reason "<why>" T'))
 
     def test_previous_report_is_only_the_reviewers_own(self):
         self.create(("claude", "gemini"))
@@ -139,6 +139,19 @@ class Mcp(CoreContract):
                            writer="codex", reviewers=["gemini"])
         self.assertEqual(denied["code"], "EXIT_PERMISSION_DENIED")
         self.assertTrue(any(" agents allow " in line for line in denied["commands_for_user"]))
+
+    def test_unusual_task_ids(self):
+        record_runner(self.root, "T", 1, os.getpid())
+        self.addCleanup(mcp._review_log(self.root, "T", 1).with_suffix(".pid").unlink)
+        self.assertTrue(mcp._recorded_runner_alive(self.root, "T", 1))
+        self.assertFalse(mcp._recorded_runner_alive(self.root, "t", 1))
+        self.assertTrue(mcp._decision_command(self.root, "close", "-T", "why").endswith(" -- -T"))
+
+    def test_review_that_cannot_be_recorded_still_counts_as_started(self):
+        with patch.object(mcp, "record_runner", side_effect=PermissionError), \
+                patch.object(subprocess, "Popen") as popen:
+            mcp._spawn_review(self.root, "T", 1)
+        popen.assert_called_once()
 
     def test_bad_arguments(self):
         for args in ({}, {"task_id": 1, "round": 1}, {"task_id": "T", "round": True}, {"task_id": "T", "round": 0},

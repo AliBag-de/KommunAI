@@ -149,9 +149,16 @@ def _user_command(root: Path, *args: str) -> str:
     return f'python -m kommunai --root "{root}" ' + " ".join(args)
 
 
+def _decision_command(root: Path, command: str, task_id: str, reason: str) -> str:
+    task = ["--", task_id] if task_id.startswith("-") else [task_id]
+    return _user_command(root, command, "--reason", f'"<{reason}>"', *task)
+
+
 def _review_log(root: Path, task_id: str, round_num: int) -> Path:
-    key = hashlib.sha256(os.path.normcase(str(root)).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / "kommunai-mcp" / f"{key}-{task_id}-r{round_num}.log"
+    # Task ids differ by case, Windows file names do not; so the id is part of the hash.
+    identity = "\n".join((os.path.normcase(str(root)), task_id, str(round_num)))
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+    return Path(tempfile.gettempdir()) / "kommunai-mcp" / f"{key}.log"
 
 
 def _permission_commands(root: Path) -> list[str]:
@@ -203,7 +210,10 @@ def _spawn_review(root: Path, task_id: str, round_num: int) -> None:
             process = start(subprocess.CREATE_BREAKAWAY_FROM_JOB)
         except PermissionError:
             process = start(0)
-    record_runner(root, task_id, round_num, process.pid)
+    try:
+        record_runner(root, task_id, round_num, process.pid)
+    except OSError:
+        pass  # The review runs; it becomes visible when it claims its work in the database.
 
 
 class McpServer:
@@ -343,8 +353,8 @@ class McpServer:
         )
         if result.ok:
             result.data["commands_for_user"] = [
-                _user_command(root, "close", args["task_id"], "--reason", '"<why>"'),
-                _user_command(root, "reopen", args["task_id"], "--reason", '"<what to change>"'),
+                _decision_command(root, "close", args["task_id"], "why"),
+                _decision_command(root, "reopen", args["task_id"], "what to change"),
             ]
         return result
 
@@ -446,8 +456,8 @@ class McpServer:
                 data["reviews"] = [self._review(root, task_id, round_num, item) for item in rows]
                 if state == "INCOMPLETE":
                     data["commands_for_user"] = [
-                        _user_command(root, "reopen", task_id, "--reason", '"<why>"'),
-                        _user_command(root, "close", task_id, "--reason", '"<why>"'),
+                        _decision_command(root, "reopen", task_id, "why"),
+                        _decision_command(root, "close", task_id, "why"),
                     ]
                 return _result(0, "wait_review", None, data)
 
