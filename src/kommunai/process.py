@@ -52,6 +52,19 @@ ERROR_BROKEN_PIPE = 109
 ERROR_PIPE_NOT_CONNECTED = 233
 ERROR_NO_DATA = 232
 
+# Flags shared by every CreateProcessW call.  CREATE_NO_WINDOW keeps the
+# child from sharing the console the user types confirmations into.
+_CREATE_FLAGS = (
+    CREATE_SUSPENDED
+    | CREATE_UNICODE_ENVIRONMENT
+    | EXTENDED_STARTUPINFO_PRESENT
+    | CREATE_NO_WINDOW
+)
+
+# Combined stdout+stderr cap.  A process that crosses it is stopped and its
+# output is discarded so that a truncated report can never be accepted.
+_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+
 # How often a running child is checked for cancellation.
 _CANCEL_POLL_MS = 100
 # How long cleanup waits for a killed process and its readers.
@@ -488,9 +501,7 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
                 None,
                 None,
                 True,
-                CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
+                _CREATE_FLAGS,
                 ctypes.cast(environment, ctypes.c_void_p),
                 str(Path(spec.cwd)),
                 ctypes.byref(startup),
@@ -530,13 +541,25 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
 
         state.stdout_thread = threading.Thread(
             target=_read_all,
-            args=(state.stdout_read, state.stdout_chunks, state.read_errors, "stdout"),
+            args=(
+                state.stdout_read,
+                state.stdout_chunks,
+                state.read_errors,
+                "stdout",
+                state.output_budget,
+            ),
             name="kommunai-stdout",
             daemon=True,
         )
         state.stderr_thread = threading.Thread(
             target=_read_all,
-            args=(state.stderr_read, state.stderr_chunks, state.read_errors, "stderr"),
+            args=(
+                state.stderr_read,
+                state.stderr_chunks,
+                state.read_errors,
+                "stderr",
+                state.output_budget,
+            ),
             name="kommunai-stderr",
             daemon=True,
         )
@@ -579,12 +602,16 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
                 state.process,
                 spec.timeout_sec,
                 spec.cancel_event,
+                state.output_budget,
             )
             state.finished_at = time.monotonic()
+            if state.reason is None and state.output_budget.exceeded:
+                # The reader crossed the cap right after the child exited.
+                state.reason = "OUTPUT_LIMIT"
             if state.reason == "TIMEOUT":
                 state.timed_out = True
                 _kill_tree(state.pid, state.job, state.process)
-            elif state.reason == "CANCELLED":
+            elif state.reason in ("CANCELLED", "OUTPUT_LIMIT"):
                 _kill_tree(state.pid, state.job, state.process)
             else:
                 state.reason = None
@@ -607,6 +634,15 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
             stderr = f"{stderr}\n" + "\n".join(state.read_errors)
         exit_code = -1
         termination_reason = "CRASHED"
+    elif state.output_budget.exceeded:
+        # Never expose a partial answer: a truncated report is not valid.
+        stdout = ""
+        stderr = (
+            f"output limit exceeded ({_MAX_OUTPUT_BYTES} bytes); "
+            "process tree stopped"
+        )
+        exit_code = state.exit_code
+        termination_reason = "OUTPUT_LIMIT"
     else:
         if state.read_errors:
             extra = "\n".join(state.read_errors)
@@ -642,6 +678,28 @@ def run_process(spec: ProcessSpec) -> ProcessResult:
     )
 
 
+class _OutputBudget:
+    """Combined stdout/stderr byte budget shared by the two readers."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = max(0, int(limit))
+        self._total = 0
+        self._lock = threading.Lock()
+        self.exceeded = False
+
+    def add(self, size: int) -> bool:
+        """Count ``size`` bytes and return False once the limit is crossed."""
+
+        with self._lock:
+            if self.exceeded:
+                return False
+            if self._total + size > self._limit:
+                self.exceeded = True
+                return False
+            self._total += size
+            return True
+
+
 class _RunState:
     """Mutable state shared by the launch sequence and the cleanup path."""
 
@@ -666,6 +724,7 @@ class _RunState:
         self.stdout_chunks: list[bytes] = []
         self.stderr_chunks: list[bytes] = []
         self.read_errors: list[str] = []
+        self.output_budget = _OutputBudget(_MAX_OUTPUT_BYTES)
         self.stdout_thread: threading.Thread | None = None
         self.stderr_thread: threading.Thread | None = None
         self.stdin_thread: threading.Thread | None = None
@@ -873,6 +932,7 @@ def _read_all(
     chunks: list[bytes],
     errors: list[str],
     stream_name: str,
+    budget: _OutputBudget,
 ) -> None:
     buffer = ctypes.create_string_buffer(65536)
     read = _DWORD()
@@ -898,7 +958,10 @@ def _read_all(
             return
         if read.value == 0:
             return
-        chunks.append(buffer.raw[: read.value])
+        chunk = buffer.raw[: read.value]
+        if not budget.add(len(chunk)):
+            return
+        chunks.append(chunk)
 
 
 def _write_all(
@@ -940,11 +1003,14 @@ def _wait_for_exit(
     process_handle: int,
     timeout_sec: float,
     cancel_event: threading.Event | None,
+    output_budget: _OutputBudget,
 ) -> str | None:
-    """Wait for the child or return ``TIMEOUT`` / ``CANCELLED``."""
+    """Wait for the child or return a termination reason."""
 
     deadline = time.monotonic() + max(0.0, float(timeout_sec))
     while True:
+        if output_budget.exceeded:
+            return "OUTPUT_LIMIT"
         if cancel_event is not None and cancel_event.is_set():
             return "CANCELLED"
         remaining = deadline - time.monotonic()
@@ -952,12 +1018,12 @@ def _wait_for_exit(
             # A zero-time probe avoids reporting a timeout for a child that
             # exited just as the deadline passed.
             if _kernel32.WaitForSingleObject(process_handle, 0) == WAIT_OBJECT_0:
-                return None
+                return "OUTPUT_LIMIT" if output_budget.exceeded else None
             return "TIMEOUT"
         wait_ms = max(1, min(int(remaining * 1000.0), _CANCEL_POLL_MS))
         result = _kernel32.WaitForSingleObject(process_handle, wait_ms)
         if result == WAIT_OBJECT_0:
-            return None
+            return "OUTPUT_LIMIT" if output_budget.exceeded else None
         if result != WAIT_TIMEOUT:
             raise ctypes.WinError(ctypes.get_last_error())
 
