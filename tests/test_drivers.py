@@ -103,7 +103,8 @@ class ReviewTests(RepoCase):
         fields = dict(
             task_id="T1", round_num=2, attempt_num=1, agent_id="claude",
             configured_model="test-model", commit_sha=self.head, tree_sha=self.tree,
-            worktree_dir=self.repo, prompt_text=script, timeout_sec=30)
+            worktree_dir=self.repo, prompt_text=script, expected_locality="cloud",
+            timeout_sec=30)
         driver = driver or ScriptDriver()
         driver.script = script
         out = driver.run_review(ReviewRequest(**{**fields, **changes}))
@@ -142,6 +143,15 @@ class ReviewTests(RepoCase):
         git(self.repo, "config", "status.showUntrackedFiles", "no")
         out, _ = self.review("open('new.txt', 'w').close()")
         self.assertFalse(out.worktree_clean)
+
+    def test_other_locality_is_not_started(self):
+        started = []
+        with patch.object(base, "run_process") as run:
+            out, _ = self.review("print()", expected_locality="local", on_process_start=started.append)
+        run.assert_not_called()
+        self.assertEqual(started, [])
+        self.assertEqual((out.process_result.termination_reason, out.process_result.exit_code), ("CRASHED", -1))
+        self.assertEqual((out.locality, out.worktree_clean), ("cloud", True))
 
     def test_callers_git_variables_are_ignored(self):
         with patch.dict("os.environ", {"GIT_DIR": str(self.repo.parent / "elsewhere")}):

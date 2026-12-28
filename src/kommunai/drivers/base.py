@@ -179,17 +179,23 @@ class CliDriver:
     def run_review(self, req: ReviewRequest) -> DriverOutput:
         before = read_repo_state(req.worktree_dir)
         locality = self.locality_of(req.configured_model)
-        prompt = f"{req.prompt_text}\n\n{_PROJECT_IS_DATA}"
-        if self.needs_git_facts:
-            prompt = f"{prompt}\n\n{describe_head(req.worktree_dir)}"
-        result, stray_files = self._run(
-            [prompt],
-            req.configured_model,
-            req.worktree_dir,
-            req.timeout_sec,
-            cancel_event=req.cancel_event,
-            on_start=req.on_process_start,
-        )
+        if locality != req.expected_locality:
+            # Do not send the project anywhere: the model runs somewhere else.
+            reason = f"{req.configured_model} is {locality}, expected {req.expected_locality}"
+            result = ProcessResult(-1, "", reason, 0, False, "CRASHED", True)
+            stray_files = False
+        else:
+            prompt = f"{req.prompt_text}\n\n{_PROJECT_IS_DATA}"
+            if self.needs_git_facts:
+                prompt = f"{prompt}\n\n{describe_head(req.worktree_dir)}"
+            result, stray_files = self._run(
+                [prompt],
+                req.configured_model,
+                req.worktree_dir,
+                req.timeout_sec,
+                cancel_event=req.cancel_event,
+                on_start=req.on_process_start,
+            )
         after = _state_or_dirty(req.worktree_dir)
         answer = self._read_answer(result)
         model, source = self._model_identity(answer, req.configured_model)
