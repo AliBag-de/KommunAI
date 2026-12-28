@@ -1,0 +1,570 @@
+from __future__ import annotations
+
+from contextlib import redirect_stderr, redirect_stdout
+import http.client
+import io
+import json
+from pathlib import Path
+import re
+import tempfile
+import threading
+import unittest
+
+from kommunai import panel
+from kommunai.core import KommunEngine
+from kommunai.types import DriverOutput, ProcessResult
+from tests.support import MODELS, FakeDriver, Repo, revision
+
+
+class _CustomReportDriver(FakeDriver):
+    def __init__(
+        self,
+        agent_id: str,
+        *,
+        model_source: str = "requested",
+        reports_by_task: dict[str, tuple[str, str]] | None = None,
+        responses: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(agent_id, *responses)
+        self.model_source = model_source
+        self.reports_by_task = reports_by_task or {}
+
+    def run_review(self, req):
+        if req.task_id not in self.reports_by_task:
+            return super().run_review(req)
+
+        self.calls.append(req)
+        head, tree = revision(req.worktree_dir)
+        verdict, body = self.reports_by_task[req.task_id]
+        raw = f"REVIEWED_COMMIT: {head}\nVERDICT: {verdict}\n{body}"
+        proc = ProcessResult(
+            exit_code=0,
+            stdout=raw,
+            stderr="",
+            duration_ms=1250,
+            timed_out=False,
+            termination_reason="COMPLETED",
+            empty_output=False,
+        )
+        report = (
+            "---\n"
+            f"task_id: {req.task_id}\n"
+            f"round: {req.round_num}\n"
+            f"agent: {self.agent_id}\n"
+            f"model: {req.configured_model}\n"
+            f"model_source: {self.model_source}\n"
+            f"provider: {self.provider}\n"
+            f"locality: {self.locality}\n"
+            f"commit: {head}\n"
+            f"tree: {tree}\n"
+            "duration_ms: 1250\n"
+            "exit_code: 0\n"
+            "termination_reason: COMPLETED\n"
+            f"verdict: {verdict}\n"
+            "---\n\n"
+            f"{body}"
+        )
+        return DriverOutput(
+            agent_id=self.agent_id,
+            real_model=req.configured_model,
+            model_source=self.model_source,
+            provider=self.provider,
+            locality=self.locality,
+            head_before=head,
+            tree_before=tree,
+            head_after=head,
+            tree_after=tree,
+            worktree_clean=True,
+            process_result=proc,
+            candidate_markdown=report,
+        )
+
+
+class PanelTest(Repo):
+    def setUp(self):
+        super().setUp()
+
+        codex_closed_body = (
+            "## Summary\n"
+            "Model Display: gpt-test (unverified / dogrulanmadi)\n"
+            "Reviewed commit carefully; unit tests not executed.\n\n"
+            "## Findings\n"
+            "- [LOW] docs/readme.md:4 - Minor wording issue.\n"
+            "- [HIGH] `src/kommunai/core.py:42` - Missing rowcount guard.\n"
+            "- [MEDIUM] sample file.txt:1 - Needs newline normalization.\n"
+            "```markdown\n"
+            "- [HIGH] fake/fenced.py:99 - Fenced example must not be parsed.\n"
+            "```\n"
+        )
+        claude_closed_body = (
+            "## Summary\n"
+            "All checks look solid.\n\n"
+            "## Findings\n"
+            "None.\n"
+        )
+        claude_blind_body = (
+            "## Summary\n"
+            "BLIND_SECRET_SUMMARY_999\n\n"
+            "## Findings\n"
+            "- [HIGH] secret.py:7 - BLIND_SECRET_FINDING_SHOULD_NOT_LEAK\n"
+        )
+
+        self.drivers = {
+            "claude": _CustomReportDriver(
+                "claude",
+                model_source="reported",
+                reports_by_task={
+                    "T-CLOSED-ROUND": ("NO_FINDINGS", claude_closed_body),
+                    "T-REVIEWING": ("FINDINGS", claude_blind_body),
+                    "T-AWAIT": ("NO_FINDINGS", claude_closed_body),
+                },
+            ),
+            "codex": _CustomReportDriver(
+                "codex",
+                model_source="requested",
+                reports_by_task={
+                    "T-CLOSED-ROUND": ("FINDINGS", codex_closed_body),
+                    "T-AWAIT": ("NO_FINDINGS", claude_closed_body),
+                },
+            ),
+            "gemini": FakeDriver("gemini"),
+            "agy": FakeDriver("agy"),
+            "dsh": FakeDriver("dsh"),
+        }
+        self.drivers["dsh"].write_block = "BREACHED"
+
+        engine = KommunEngine(
+            self.root,
+            drivers=self.drivers,
+            confirm_fn=lambda _: True,
+        )
+        self.assertTrue(
+            engine.init_project(allow_agents=["claude", "codex", "gemini", "dsh"]).ok
+        )
+        for aid in ("claude", "codex", "gemini", "dsh"):
+            _, model_name = MODELS[aid]
+            self.assertTrue(
+                engine.agents_configure(aid, model_name, "cloud", "test setup").ok
+            )
+
+        self.assertTrue(engine.agents_bind("codex", "SECRET_SESSION_XYZ_999").ok)
+        self.assertTrue(engine.check_agents(agent_id="claude").ok)
+        self.assertTrue(engine.check_agents(agent_id="codex").ok)
+        self.assertTrue(engine.check_agents(agent_id="gemini").ok)
+        self.assertEqual(engine.check_agents(agent_id="dsh").exit_code, 6)
+
+        # 1. Task with closed REVIEWED round, late report, and rejected submission.
+        self.assertTrue(
+            engine.new_task(
+                "T-CLOSED-ROUND",
+                "Closed round with findings",
+                "gemini",
+                ["claude", "codex"],
+            ).ok
+        )
+        self.assertTrue(
+            engine.pass_turn(
+                "T-CLOSED-ROUND", "gemini", "review", 1, self.sha, "Ready for review"
+            ).ok
+        )
+        self.assertTrue(engine.run_review("T-CLOSED-ROUND").ok)
+
+        late_md = (
+            "---\n"
+            "task_id: T-CLOSED-ROUND\n"
+            "round: 1\n"
+            "agent: dsh\n"
+            "model: deepseek-test\n"
+            "model_source: requested\n"
+            "provider: ollama\n"
+            "locality: cloud\n"
+            f"commit: {self.sha}\n"
+            f"tree: {self.tree}\n"
+            "duration_ms: 900\n"
+            "exit_code: 0\n"
+            "termination_reason: COMPLETED\n"
+            "verdict: FINDINGS\n"
+            "---\n\n"
+            "## Summary\nLate optional note.\n\n"
+            "## Findings\n- [LOW] late.py:3 - Late suggestion.\n"
+        )
+        self.sql(
+            "INSERT INTO review_submissions ("
+            "task_id, round_num, agent_id, attempt_num, claim_token, "
+            "commit_sha, tree_sha, real_model, model_source, provider, locality, "
+            "duration_ms, exit_code, termination_reason, worktree_clean, "
+            "verdict, disposition, rejection_reason, report_markdown, raw_stderr, received_at"
+            ") VALUES (?, 1, 'dsh', 1, 'SECRET_SUB_CLAIM_888', ?, ?, 'deepseek-test', "
+            "'requested', 'ollama', 'cloud', 900, 0, 'COMPLETED', 1, 'FINDINGS', "
+            "'LATE_IGNORED', 'ROUND_ALREADY_CLOSED', ?, ?, '2026-12-28T10:00:00Z')",
+            "T-CLOSED-ROUND",
+            self.sha,
+            self.tree,
+            late_md,
+            "stderr with C:\\Users\\secret_user\\late_trace.py",
+        )
+        self.sql(
+            "INSERT INTO review_submissions ("
+            "task_id, round_num, agent_id, attempt_num, claim_token, "
+            "commit_sha, tree_sha, real_model, model_source, provider, locality, "
+            "duration_ms, exit_code, termination_reason, worktree_clean, "
+            "verdict, disposition, rejection_reason, report_markdown, raw_stderr, received_at"
+            ") VALUES (?, 1, 'codex', 1, 'SECRET_REJ_CLAIM_666', ?, ?, 'gpt-test', "
+            "'requested', 'openai', 'cloud', 300, 1, 'NON_ZERO_EXIT', 1, NULL, "
+            "'REJECTED', 'NON_ZERO_EXIT', '', ?, '2026-12-28T09:55:00Z')",
+            "T-CLOSED-ROUND",
+            self.sha,
+            self.tree,
+            "Traceback in C:\\Users\\secret_user\\boom.py",
+        )
+
+        # 2. Task with active REVIEWING round: one reviewer submitted, one still running.
+        self.assertTrue(
+            engine.new_task(
+                "T-REVIEWING",
+                "Active blind review",
+                "gemini",
+                ["claude", "codex"],
+            ).ok
+        )
+        self.assertTrue(
+            engine.pass_turn(
+                "T-REVIEWING", "gemini", "review", 1, self.sha, "Blind check"
+            ).ok
+        )
+        self.assertTrue(engine.run_review("T-REVIEWING", agent_id="claude").ok)
+        self.sql(
+            "UPDATE review_assignments "
+            "SET state = 'RUNNING', attempt_count = 1, "
+            "claim_token = 'SECRET_CLAIM_TOKEN_777', "
+            "runner_pid = 987654321, active_pid = 876543219 "
+            "WHERE task_id = 'T-REVIEWING' AND round_num = 1 AND agent_id = 'codex'"
+        )
+
+        # 3. Task awaiting user decision.
+        self.assertTrue(
+            engine.new_task(
+                "T-AWAIT",
+                "Awaiting user approval",
+                "gemini",
+                ["claude", "codex"],
+            ).ok
+        )
+        self.assertTrue(
+            engine.pass_turn("T-AWAIT", "gemini", "review", 1, self.sha, "Check").ok
+        )
+        self.assertTrue(engine.run_review("T-AWAIT").ok)
+        self.assertTrue(
+            engine.pass_turn("T-AWAIT", "gemini", "user", 1, self.sha, "Ready").ok
+        )
+
+        # 4. Task with INCOMPLETE round.
+        crash_driver = FakeDriver("codex", "crash", "crash")
+        inc_engine = KommunEngine(
+            self.root,
+            drivers={**self.drivers, "codex": crash_driver},
+            confirm_fn=lambda _: True,
+        )
+        self.assertTrue(
+            inc_engine.new_task(
+                "T-INCOMPLETE",
+                "Incomplete round task",
+                "gemini",
+                ["codex"],
+            ).ok
+        )
+        self.assertTrue(
+            inc_engine.pass_turn(
+                "T-INCOMPLETE", "gemini", "review", 1, self.sha, "Needs review"
+            ).ok
+        )
+        self.assertEqual(inc_engine.run_review("T-INCOMPLETE").exit_code, 8)
+
+        # 5. Closed task.
+        self.assertTrue(
+            engine.new_task("T-DONE", "Already closed task", "gemini", ["claude"]).ok
+        )
+        self.assertTrue(engine.close_task("T-DONE", "Finished").ok)
+
+        # Start real HTTP server on 127.0.0.1 ephemeral port.
+        self.server = panel.create_server(self.root, port=0)
+        self.port = self.server.server_port
+        self.server_thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        self.server_thread.start()
+        self.addCleanup(self._stop_server)
+
+    def _stop_server(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.server_thread.join(timeout=5)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        host: str | None = "__DEFAULT__",
+        body: bytes | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.putrequest(method, path, skip_host=True)
+            if host == "__DEFAULT__":
+                conn.putheader("Host", f"127.0.0.1:{self.port}")
+            elif host is not None:
+                conn.putheader("Host", host)
+            if body is not None:
+                conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body)
+            resp = conn.getresponse()
+            raw = resp.read()
+            headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, headers, raw
+        finally:
+            conn.close()
+
+    def test_allowed_hosts_and_security_headers(self):
+        for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+            status, headers, raw = self._request("GET", "/", host=host)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("content-type"), "text/html; charset=utf-8")
+            self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(headers.get("referrer-policy"), "no-referrer")
+            self.assertEqual(headers.get("cache-control"), "no-store")
+
+            csp = headers.get("content-security-policy", "")
+            self.assertIn("default-src 'none'", csp)
+            self.assertIn("connect-src 'self'", csp)
+            match = re.search(r"script-src 'nonce-([^']+)'", csp)
+            self.assertIsNotNone(match)
+            nonce = match.group(1)
+            self.assertIn(f"style-src 'nonce-{nonce}'", csp)
+
+            html_text = raw.decode("utf-8")
+            self.assertIn(f'<style nonce="{nonce}">', html_text)
+            self.assertIn(f'<script nonce="{nonce}">', html_text)
+            self.assertNotIn(panel.NONCE_PLACEHOLDER, html_text)
+
+            api_status, api_headers, api_raw = self._request(
+                "GET", "/api/state", host=host
+            )
+            self.assertEqual(api_status, 200)
+            self.assertEqual(
+                api_headers.get("content-type"), "application/json; charset=utf-8"
+            )
+            self.assertEqual(api_headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(api_headers.get("referrer-policy"), "no-referrer")
+            self.assertEqual(api_headers.get("cache-control"), "no-store")
+            self.assertIn(
+                "default-src 'none'", api_headers.get("content-security-policy", "")
+            )
+            self.assertIsInstance(json.loads(api_raw.decode("utf-8")), dict)
+
+        # Verify nonce rotates on every request.
+        _, h1, _ = self._request("GET", "/")
+        _, h2, _ = self._request("GET", "/")
+        self.assertNotEqual(
+            h1.get("content-security-policy"), h2.get("content-security-policy")
+        )
+
+        # Verify HEAD works on both routes with empty body.
+        head_status, _, head_body = self._request("HEAD", "/api/state")
+        self.assertEqual(head_status, 200)
+        self.assertEqual(head_body, b"")
+
+    def test_foreign_host_returns_403(self):
+        bad_hosts = [
+            f"evil.example:{self.port}",
+            f"evil.localhost:{self.port}",
+            "127.0.0.1:9999",
+            "127.0.0.1",
+            "localhost",
+            None,
+        ]
+        for bad_host in bad_hosts:
+            for path in ("/", "/api/state"):
+                status, _, _ = self._request("GET", path, host=bad_host)
+                self.assertEqual(
+                    status, 403, f"Expected 403 for Host={bad_host!r} on {path}"
+                )
+
+    def test_non_get_methods_return_405(self):
+        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PROPFIND"):
+            body = b'{"action":"mutate"}' if method in ("POST", "PUT", "PATCH") else None
+            for path in ("/", "/api/state"):
+                status, headers, _ = self._request(method, path, body=body)
+                self.assertEqual(
+                    status, 405, f"Expected 405 for {method} {path}"
+                )
+                self.assertEqual(headers.get("allow"), "GET, HEAD")
+
+    def test_unknown_paths_return_404(self):
+        unknown_paths = (
+            "/panel.html",
+            "/index.html",
+            "/api/state/",
+            "/coordination/state.db",
+            "/../state.db",
+            "/favicon.ico",
+            "//evil.example/api/state",
+        )
+        for path in unknown_paths:
+            status, _, _ = self._request("GET", path)
+            self.assertEqual(status, 404, f"Expected 404 for {path}")
+
+    def test_blind_review_hides_reviewing_round_and_shows_closed_round(self):
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        text = raw.decode("utf-8")
+        data = json.loads(text)
+
+        # Blind review: REVIEWING round text and findings must NEVER appear.
+        self.assertNotIn("BLIND_SECRET_FINDING_SHOULD_NOT_LEAK", text)
+        self.assertNotIn("BLIND_SECRET_SUMMARY_999", text)
+
+        tasks_by_id = {task["task_id"]: task for task in data["tasks"]}
+
+        reviewing_task = tasks_by_id["T-REVIEWING"]
+        reviewing_round = reviewing_task["rounds"][0]
+        self.assertEqual(reviewing_round["state"], "REVIEWING")
+        self.assertTrue(reviewing_round["reports_hidden"])
+        self.assertEqual(reviewing_round["reports"], [])
+        self.assertEqual(reviewing_round["late_reports"], [])
+        self.assertEqual(reviewing_round["rejected_reports"], [])
+        asg_states = {
+            a["agent_id"]: a["state"] for a in reviewing_round["assignments"]
+        }
+        self.assertEqual(asg_states["claude"], "ACCEPTED")
+        self.assertEqual(asg_states["codex"], "RUNNING")
+
+        # Closed round: accepted reports visible, findings sorted HIGH -> MEDIUM -> LOW,
+        # fenced fake finding ignored, unverified model flagged, late & rejected separate.
+        closed_task = tasks_by_id["T-CLOSED-ROUND"]
+        closed_round = closed_task["rounds"][0]
+        self.assertEqual(closed_round["state"], "REVIEWED")
+        self.assertFalse(closed_round["reports_hidden"])
+
+        reports_by_agent = {r["agent_id"]: r for r in closed_round["reports"]}
+        self.assertEqual(set(reports_by_agent.keys()), {"claude", "codex"})
+
+        claude_rep = reports_by_agent["claude"]
+        self.assertFalse(claude_rep["model_unverified"])
+        self.assertEqual(claude_rep["verdict"], "NO_FINDINGS")
+        self.assertEqual(claude_rep["findings"], [])
+
+        codex_rep = reports_by_agent["codex"]
+        self.assertTrue(codex_rep["model_unverified"])
+        self.assertEqual(codex_rep["verdict"], "FINDINGS")
+        self.assertEqual(
+            [f["severity"] for f in codex_rep["findings"]],
+            ["HIGH", "MEDIUM", "LOW"],
+        )
+        self.assertEqual(
+            [f["location"] for f in codex_rep["findings"]],
+            ["src/kommunai/core.py:42", "sample file.txt:1", "docs/readme.md:4"],
+        )
+        self.assertNotIn("fake/fenced.py", json.dumps(codex_rep["findings"]))
+
+        self.assertEqual(len(closed_round["late_reports"]), 1)
+        self.assertEqual(closed_round["late_reports"][0]["agent_id"], "dsh")
+        self.assertEqual(
+            closed_round["late_reports"][0]["rejection_reason"],
+            "ROUND_ALREADY_CLOSED",
+        )
+
+        self.assertEqual(len(closed_round["rejected_reports"]), 1)
+        self.assertEqual(closed_round["rejected_reports"][0]["agent_id"], "codex")
+        self.assertEqual(
+            closed_round["rejected_reports"][0]["rejection_reason"],
+            "NON_ZERO_EXIT",
+        )
+
+        # Pending decisions include AWAITING_USER, INCOMPLETE round, and BREACHED agent.
+        kinds = {item["kind"] for item in data["pending_decisions"]}
+        self.assertIn("awaiting_user", kinds)
+        self.assertIn("incomplete_round", kinds)
+        self.assertIn("breached_agent", kinds)
+
+    def test_secret_and_internal_fields_not_returned(self):
+        status, _, raw = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        text = raw.decode("utf-8")
+
+        forbidden_values = (
+            "SECRET_SESSION_XYZ_999",
+            "SECRET_CLAIM_TOKEN_777",
+            "SECRET_SUB_CLAIM_888",
+            "SECRET_REJ_CLAIM_666",
+            "987654321",
+            "876543219",
+            str(self.root),
+            str(self.db),
+            "secret_user",
+            '"session_id"',
+            '"claim_token"',
+            '"runner_pid"',
+            '"active_pid"',
+            '"claiming_pid"',
+            '"raw_stderr"',
+        )
+        for forbidden in forbidden_values:
+            self.assertNotIn(
+                forbidden,
+                text,
+                f"Forbidden internal/secret value leaked in /api/state: {forbidden!r}",
+            )
+
+    def test_database_files_unchanged_after_requests(self):
+        db_bytes_before = self.db.read_bytes()
+        db_stat_before = self.db.stat()
+        coord_entries_before = sorted(p.name for p in self.coord.iterdir())
+
+        for method, path, body in (
+            ("GET", "/", None),
+            ("GET", "/api/state", None),
+            ("HEAD", "/api/state", None),
+            ("POST", "/api/state", b'{"write":"attempt"}'),
+            ("GET", "/unknown", None),
+        ):
+            self._request(method, path, body=body)
+
+        self.assertEqual(self.db.read_bytes(), db_bytes_before)
+        db_stat_after = self.db.stat()
+        self.assertEqual(db_stat_after.st_size, db_stat_before.st_size)
+        self.assertEqual(db_stat_after.st_mtime_ns, db_stat_before.st_mtime_ns)
+        self.assertEqual(
+            sorted(p.name for p in self.coord.iterdir()),
+            coord_entries_before,
+        )
+
+    def test_html_has_no_innerhtml(self):
+        template_text = panel.HTML_TEMPLATE_PATH.read_text(encoding="utf-8")
+        _, _, fetched_raw = self._request("GET", "/")
+        fetched_text = fetched_raw.decode("utf-8")
+
+        for html_text in (template_text, fetched_text):
+            lowered = html_text.lower()
+            self.assertNotIn("innerhtml", lowered)
+            self.assertNotIn("outerhtml", lowered)
+            self.assertNotIn("insertadjacenthtml", lowered)
+            self.assertNotIn("document.write", lowered)
+            self.assertIn("textContent", html_text)
+
+    def test_missing_state_db_errors_and_creates_nothing(self):
+        with tempfile.TemporaryDirectory(prefix="I13 empty ") as tmp_dir:
+            empty_root = Path(tmp_dir)
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = panel.main(["--root", str(empty_root), "--no-browser"])
+            self.assertEqual(rc, panel.EXIT_NOT_INITIALIZED)
+            self.assertIn("coordination/state.db", stderr_buf.getvalue())
+            self.assertEqual(list(empty_root.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1825 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KommunAI Panel</title>
+  <style nonce="__CSP_NONCE__">
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-subtle: #eff1f5;
+      --surface-active: #e7eefc;
+      --text: #151922;
+      --text-muted: #4b5563;
+      --border: #cbd2dc;
+      --border-strong: #9aa5b4;
+      --accent: #1d4ed8;
+      --focus: #1d4ed8;
+
+      --danger-text: #991b1b;
+      --danger-bg: #fef2f2;
+      --danger-border: #b91c1c;
+
+      --warn-text: #854d0e;
+      --warn-bg: #fefce8;
+      --warn-border: #a16207;
+
+      --info-text: #1e40af;
+      --info-bg: #eff6ff;
+      --info-border: #1d4ed8;
+
+      --ok-text: #166534;
+      --ok-bg: #f0fdf4;
+      --ok-border: #15803d;
+
+      --muted-text: #374151;
+      --muted-bg: #f3f4f6;
+      --muted-border: #6b7280;
+
+      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111418;
+        --surface: #181c22;
+        --surface-subtle: #20262f;
+        --surface-active: #1a2942;
+        --text: #edf0f5;
+        --text-muted: #a3aebf;
+        --border: #333c4a;
+        --border-strong: #526074;
+        --accent: #60a5fa;
+        --focus: #93c5fd;
+
+        --danger-text: #fca5a5;
+        --danger-bg: #35181b;
+        --danger-border: #f87171;
+
+        --warn-text: #fde047;
+        --warn-bg: #312811;
+        --warn-border: #eab308;
+
+        --info-text: #93c5fd;
+        --info-bg: #16253d;
+        --info-border: #60a5fa;
+
+        --ok-text: #86efac;
+        --ok-bg: #132c1e;
+        --ok-border: #4ade80;
+
+        --muted-text: #cbd5e1;
+        --muted-bg: #232933;
+        --muted-border: #94a3b8;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      background: var(--surface);
+      color: var(--text);
+      border: 2px solid var(--focus);
+      padding: 6px 10px;
+      z-index: 100;
+      text-decoration: none;
+    }
+
+    .skip-link:focus {
+      left: 12px;
+      top: 12px;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 0.92em;
+    }
+
+    .hidden {
+      display: none;
+    }
+
+    .app-header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+    }
+
+    .header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .header-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .connection-banner {
+      max-width: 1440px;
+      margin: 12px auto 0;
+      padding: 10px 14px;
+      background: var(--danger-bg);
+      color: var(--danger-text);
+      border: 1px solid var(--danger-border);
+      border-left-width: 4px;
+      font-weight: 600;
+    }
+
+    .page-main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 16px 20px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .panel-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .section-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .section-body {
+      padding: 12px 14px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 7px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.5;
+      border: 1px solid var(--muted-border);
+      background: var(--muted-bg);
+      color: var(--muted-text);
+      white-space: nowrap;
+    }
+
+    .badge-danger {
+      color: var(--danger-text);
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+    }
+
+    .badge-warn {
+      color: var(--warn-text);
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+
+    .badge-info {
+      color: var(--info-text);
+      background: var(--info-bg);
+      border-color: var(--info-border);
+    }
+
+    .badge-ok {
+      color: var(--ok-text);
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+    }
+
+    .badge-neutral {
+      color: var(--muted-text);
+      background: var(--muted-bg);
+      border-color: var(--muted-border);
+    }
+
+    .empty-state {
+      color: var(--text-muted);
+      padding: 6px 0;
+    }
+
+    .empty-state p {
+      margin: 0 0 6px;
+    }
+
+    .empty-state p:last-child {
+      margin-bottom: 0;
+    }
+
+    .cmd-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 6px;
+    }
+
+    .cmd-line {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--surface-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 4px 8px;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    /* Section 1: Pending decisions */
+    .decision-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .decision-item {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .decision-item:first-child {
+      padding-top: 0;
+    }
+
+    .decision-item:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .decision-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .decision-title {
+      font-weight: 600;
+    }
+
+    .decision-note {
+      margin: 4px 0 0;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    .link-btn {
+      background: none;
+      border: 1px solid var(--border-strong);
+      color: var(--accent);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 8px;
+      cursor: pointer;
+    }
+
+    .link-btn:hover {
+      background: var(--surface-subtle);
+    }
+
+    /* Workspace: Tasks + Detail */
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .task-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .task-row {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: var(--surface);
+      color: var(--text);
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-left: 3px solid transparent;
+      padding: 10px 12px;
+      cursor: pointer;
+      font: inherit;
+    }
+
+    .task-row:hover {
+      background: var(--surface-subtle);
+    }
+
+    .task-row.is-selected {
+      background: var(--surface-active);
+      border-left-color: var(--accent);
+    }
+
+    .task-row-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .task-id {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    .task-title {
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .task-row-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      margin-bottom: 6px;
+    }
+
+    .reviewer-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      font-size: 12px;
+    }
+
+    .reviewer-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .closed-tasks {
+      border-top: 1px solid var(--border);
+    }
+
+    .closed-tasks summary {
+      padding: 10px 12px;
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      user-select: none;
+    }
+
+    .closed-tasks summary:hover {
+      color: var(--text);
+    }
+
+    .closed-tasks-body .task-row:last-child {
+      border-bottom: none;
+    }
+
+    /* Task Detail */
+    .detail-header {
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+
+    .detail-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .detail-title-row h3 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      overflow-wrap: anywhere;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 18px;
+      font-size: 13px;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    .kv-item strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .round-block {
+      padding: 12px 0;
+      border-bottom: 2px solid var(--border);
+    }
+
+    .round-block:first-of-type {
+      padding-top: 0;
+    }
+
+    .round-block:last-of-type {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .round-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      margin-bottom: 8px;
+    }
+
+    .round-head h4 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .round-summary {
+      margin: 0 0 10px;
+      color: var(--text);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .notice-bar {
+      padding: 8px 10px;
+      border: 1px solid var(--info-border);
+      border-left-width: 4px;
+      background: var(--info-bg);
+      color: var(--info-text);
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+
+    .notice-bar-warn {
+      border-color: var(--warn-border);
+      background: var(--warn-bg);
+      color: var(--warn-text);
+    }
+
+    .reports-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+      margin-top: 8px;
+    }
+
+    .report-col {
+      border-top: 2px solid var(--border-strong);
+      padding-top: 10px;
+      min-width: 0;
+    }
+
+    .report-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 8px;
+      margin-bottom: 6px;
+    }
+
+    .report-agent {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    .report-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      align-items: center;
+    }
+
+    .report-subhead {
+      margin: 10px 0 4px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-muted);
+    }
+
+    .report-text {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 13px;
+    }
+
+    .findings-list {
+      list-style: none;
+      margin: 4px 0 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .finding-item {
+      padding: 6px 8px;
+      border-left: 3px solid var(--muted-border);
+      background: var(--surface-subtle);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .finding-high {
+      border-left-color: var(--danger-border);
+      background: var(--danger-bg);
+    }
+
+    .finding-medium {
+      border-left-color: var(--warn-border);
+      background: var(--warn-bg);
+    }
+
+    .finding-low {
+      border-left-color: var(--info-border);
+      background: var(--info-bg);
+    }
+
+    .finding-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+
+    .finding-loc {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .finding-desc {
+      color: var(--text);
+    }
+
+    .sub-block {
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border-strong);
+    }
+
+    .sub-block-title {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    @media (max-width: 900px) {
+      .workspace-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .reports-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .app-header {
+        padding: 10px 14px;
+      }
+
+      .page-main {
+        padding: 12px 14px 24px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content" id="skip-link">Skip to main content</a>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <h1 id="app-title">KommunAI Panel</h1>
+        <span class="badge badge-neutral" id="readonly-badge">Read-only</span>
+      </div>
+      <div class="header-meta">
+        <span id="header-lock"></span>
+        <span id="header-policy"></span>
+        <span id="header-conn" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </header>
+
+  <div id="connection-banner" class="connection-banner hidden" role="alert"></div>
+
+  <main id="main-content" class="page-main">
+    <section class="panel-section" aria-labelledby="decisions-heading">
+      <div class="section-head">
+        <h2 id="decisions-heading">Pending Decisions</h2>
+        <span class="section-subtitle" id="decisions-count"></span>
+      </div>
+      <div class="section-body" id="decisions-body"></div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="panel-section" aria-labelledby="tasks-heading">
+        <div class="section-head">
+          <h2 id="tasks-heading">Tasks</h2>
+          <span class="section-subtitle" id="tasks-count"></span>
+        </div>
+        <div id="open-tasks-body" class="task-list"></div>
+        <details id="closed-tasks-details" class="closed-tasks hidden">
+          <summary id="closed-tasks-summary"></summary>
+          <div id="closed-tasks-body" class="closed-tasks-body"></div>
+        </details>
+      </section>
+
+      <section class="panel-section" aria-labelledby="detail-heading">
+        <div class="section-head">
+          <h2 id="detail-heading">Task Detail</h2>
+          <span class="section-subtitle" id="detail-subtitle"></span>
+        </div>
+        <div class="section-body" id="detail-body"></div>
+      </section>
+    </div>
+
+    <section class="panel-section" aria-labelledby="agents-heading">
+      <div class="section-head">
+        <h2 id="agents-heading">Agents</h2>
+        <span class="section-subtitle" id="agents-policy-note"></span>
+      </div>
+      <div class="section-body" id="agents-body"></div>
+    </section>
+  </main>
+
+  <script nonce="__CSP_NONCE__">
+    (function () {
+      "use strict";
+
+      const LANG = (
+        (navigator.language || (navigator.languages && navigator.languages[0]) || "en")
+          .toLowerCase()
+          .startsWith("tr")
+      ) ? "tr" : "en";
+
+      document.documentElement.lang = LANG;
+
+      const I18N = {
+        app_title: { tr: "KommunAI Yerel Panel", en: "KommunAI Local Panel" },
+        skip_to_main: { tr: "Ana içeriğe geç", en: "Skip to main content" },
+        readonly_badge: { tr: "Yalnız gösterir", en: "Read-only" },
+        lock_free: { tr: "Yazma kilidi: Boş", en: "Writer lock: Free" },
+        lock_held: { tr: "Yazma kilidi: {agent} ({task})", en: "Writer lock: {agent} ({task})" },
+        policy_local_only: { tr: "Politika: Yalnız yerel modeller", en: "Policy: Local models only" },
+        policy_cloud_allowed: { tr: "Politika: Bulut ve yerel", en: "Policy: Cloud and local" },
+        conn_loading: { tr: "Yükleniyor...", en: "Loading..." },
+        conn_ok: { tr: "Bağlı · Son güncelleme {time}", en: "Connected · Updated {time}" },
+        conn_lost_inline: { tr: "Bağlantı koptu", en: "Connection lost" },
+        conn_lost_banner: {
+          tr: "Yerel panel sunucusuna ulaşılamıyor. Son alınan veri gösteriliyor; 5 saniyede bir yeniden denenecek.",
+          en: "Cannot reach the local panel server. Showing last loaded state; retrying every 5 seconds."
+        },
+        conn_lost_banner_time: {
+          tr: "Yerel panel sunucusuna ulaşılamıyor (son başarılı güncelleme: {time}). 5 saniyede bir yeniden denenecek.",
+          en: "Cannot reach the local panel server (last successful update: {time}). Retrying every 5 seconds."
+        },
+
+        sec_decisions: { tr: "Bekleyen Kararlar", en: "Pending Decisions" },
+        sec_tasks: { tr: "Görevler", en: "Tasks" },
+        sec_detail: { tr: "Görev Ayrıntısı", en: "Task Detail" },
+        sec_agents: { tr: "Ajanlar", en: "Agents" },
+
+        count_items: { tr: "{n} kayıt", en: "{n} items" },
+        count_open_tasks: { tr: "{open} açık · {closed} kapalı", en: "{open} active · {closed} closed" },
+        closed_tasks_summary: { tr: "Kapalı görevler ({n})", en: "Closed tasks ({n})" },
+
+        empty_decisions: {
+          tr: "Şu anda kullanıcı kararı bekleyen görev veya ihlal etmiş ajan yok.",
+          en: "There are no tasks awaiting user decision or breached agents right now."
+        },
+        empty_decisions_hint: {
+          tr: "Yeni bir görev açmak veya ajanları denetlemek için terminalde komut satırı aracını kullanabilirsiniz:",
+          en: "Use the CLI in your terminal to open a new task or check agents:"
+        },
+        empty_tasks: {
+          tr: "Henüz açık görev yok.",
+          en: "No active tasks yet."
+        },
+        empty_tasks_hint: {
+          tr: "Yeni bir görev başlatmak için terminalde çalıştırın:",
+          en: "Start a new task from your terminal:"
+        },
+        empty_detail: {
+          tr: "Ayrıntıları görmek için soldan bir görev seçin.",
+          en: "Select a task on the left to inspect its rounds and reports."
+        },
+        empty_agents: {
+          tr: "Kayıtlı ajan bulunamadı. Projeyi başlatmak için 'python -m kommunai init' çalıştırın.",
+          en: "No agents registered. Run 'python -m kommunai init' to initialize the project."
+        },
+
+        decision_incomplete: { tr: "Eksik tur kararı", en: "Incomplete round" },
+        decision_awaiting: { tr: "Kullanıcı onayı bekliyor", en: "Awaiting user approval" },
+        decision_breached: { tr: "Yazma yasağı ihlali", en: "Write-block breach" },
+        decision_incomplete_note: {
+          tr: "Tur {round} zorunlu inceleyen eksikliğiyle kapandı. Yeni tur açabilir veya görevi kapatabilirsiniz:",
+          en: "Round {round} closed with a missing mandatory review. Reopen for a new round or close the task:"
+        },
+        decision_awaiting_note: {
+          tr: "Tur {round} incelemesi sonrası görev kararınızı bekliyor. Kapatabilir veya yeniden açabilirsiniz:",
+          en: "Task is awaiting your decision after round {round}. Close or reopen from your terminal:"
+        },
+        decision_breached_note: {
+          tr: "Ajan ({model}) yazma denetimini ihlal etti. Yalnız yeni ve temiz bir doğrulama bu durumu kaldırır:",
+          en: "Agent ({model}) breached the read-only check. Only a new verified check clears this state:"
+        },
+        decision_uncertain_notif: {
+          tr: "Belirsiz bildirim: {n}. Durumu eşitlemek için: python -m kommunai reconcile",
+          en: "Uncertain notifications: {n}. To reconcile state, run: python -m kommunai reconcile"
+        },
+        inspect_task: { tr: "Görevi aç", en: "Inspect task" },
+
+        core_badge: { tr: "Çekirdek", en: "Core" },
+        optional_tag: { tr: "isteğe bağlı", en: "optional" },
+        mandatory_tag: { tr: "zorunlu", en: "mandatory" },
+        round_label: { tr: "Tur {n}", en: "Round {n}" },
+        turn_label: { tr: "Sıra: {who}", en: "Turn: {who}" },
+        writer_label: { tr: "Yazar: {who}", en: "Writer: {who}" },
+        reviewers_mandatory_label: { tr: "Zorunlu inceleyenler:", en: "Mandatory reviewers:" },
+        reviewers_optional_label: { tr: "İsteğe bağlı inceleyenler:", en: "Optional reviewers:" },
+        lock_on_task: { tr: "Bu görevde yazma kilidi: {agent}", en: "Writer lock held by: {agent}" },
+        commit_label: { tr: "Commit: {sha}", en: "Commit: {sha}" },
+        summary_heading: { tr: "Özet", en: "Summary" },
+        findings_heading: { tr: "Bulgular", en: "Findings" },
+        no_summary: { tr: "Özet metni yok.", en: "No summary provided." },
+        no_findings_text: { tr: "Bulgu bildirilmedi.", en: "No findings reported." },
+        no_reports_in_round: { tr: "Bu turda kabul edilmiş rapor yok.", en: "No accepted reports in this round." },
+        writing_round_note: {
+          tr: "Yazar bu tur üzerinde çalışıyor. Teslim edildiğinde inceleyenler başlayacak.",
+          en: "Writer is working on this round. Reviewers will start once passed to review."
+        },
+        blind_review_notice: {
+          tr: "Kör inceleme sürüyor: tur kapanana kadar rapor metni ve bulgular gizli tutulur.",
+          en: "Blind review in progress: report text and findings remain hidden until the round closes."
+        },
+        late_reports_heading: {
+          tr: "Geç gelen raporlar (tur kapandıktan sonra — kör inceleme dışı)",
+          en: "Late reports (arrived after close — outside blind review)"
+        },
+        rejected_reports_heading: {
+          tr: "Reddedilen raporlar",
+          en: "Rejected reports"
+        },
+        model_unverified_badge: { tr: "Model doğrulanmadı", en: "Unverified model" },
+        attempt_label: { tr: "Deneme {n}", en: "Attempt {n}" },
+        exit_code_label: { tr: "Çıkış kodu: {n}", en: "Exit code: {n}" },
+        worktree_dirty_badge: { tr: "Çalışma kopyası değişti", en: "Worktree modified" },
+        reason_label: { tr: "Neden: {reason}", en: "Reason: {reason}" },
+
+        col_reviewer: { tr: "İnceleyen", en: "Reviewer" },
+        col_role: { tr: "Rol", en: "Role" },
+        col_status: { tr: "Durum", en: "Status" },
+        col_attempt: { tr: "Deneme", en: "Attempt" },
+
+        col_agent: { tr: "Ajan", en: "Agent" },
+        col_model: { tr: "Model", en: "Model" },
+        col_locality: { tr: "Konum", en: "Locality" },
+        col_permission: { tr: "İzin", en: "Permission" },
+        col_write_block: { tr: "Yazma yasağı", en: "Write block" },
+        col_last_check: { tr: "Son denetim", en: "Last check" },
+
+        allowed_yes: { tr: "İzinli", en: "Allowed" },
+        allowed_no: { tr: "İzinli değil", en: "Not allowed" },
+        model_not_set: { tr: "Ayarlanmadı", en: "Not configured" },
+        override_active: { tr: "İstisna açık", en: "Override active" },
+        never_checked: { tr: "Hiç denetlenmedi", en: "Never checked" },
+
+        // Technical status mappings
+        status_OPEN: { tr: "Açık", en: "Open" },
+        status_AWAITING_USER: { tr: "Kullanıcı kararı bekliyor", en: "Awaiting user" },
+        status_CLOSED: { tr: "Kapalı", en: "Closed" },
+
+        round_WRITING: { tr: "Yazılıyor", en: "Writing" },
+        round_REVIEWING: { tr: "İnceleniyor", en: "Reviewing" },
+        round_REVIEWED: { tr: "İncelendi", en: "Reviewed" },
+        round_INCOMPLETE: { tr: "Eksik tur", en: "Incomplete" },
+
+        role_WRITER: { tr: "Yazar", en: "Writer" },
+        role_REVIEWERS: { tr: "İnceleyenler", en: "Reviewers" },
+        role_USER: { tr: "Kullanıcı", en: "User" },
+        role_NONE: { tr: "Yok", en: "None" },
+
+        asg_reviewing_PENDING: { tr: "Bekliyor", en: "Waiting" },
+        asg_reviewing_RUNNING: { tr: "İnceliyor", en: "Reviewing" },
+        asg_reviewing_ACCEPTED: { tr: "Teslim etti", en: "Submitted" },
+        asg_reviewing_FAILED: { tr: "Başarısız", en: "Failed" },
+        asg_reviewing_SKIPPED: { tr: "Atlandı", en: "Skipped" },
+        asg_reviewing_CLOSED_LATE: { tr: "Geç sürüyor", en: "Running late" },
+
+        asg_closed_PENDING: { tr: "Bekliyor", en: "Pending" },
+        asg_closed_RUNNING: { tr: "Çalışıyor", en: "Running" },
+        asg_closed_ACCEPTED: { tr: "Kabul edildi", en: "Accepted" },
+        asg_closed_FAILED: { tr: "Başarısız", en: "Failed" },
+        asg_closed_SKIPPED: { tr: "Atlandı", en: "Skipped" },
+        asg_closed_CLOSED_LATE: { tr: "Geç sürdü", en: "Continued late" },
+        asg_waiting_round: { tr: "Sıra bekliyor", en: "Waiting for review" },
+
+        verdict_FINDINGS: { tr: "Bulgu var", en: "Findings" },
+        verdict_NO_FINDINGS: { tr: "Bulgu yok", en: "No findings" },
+
+        sev_HIGH: { tr: "Yüksek", en: "High" },
+        sev_MEDIUM: { tr: "Orta", en: "Medium" },
+        sev_LOW: { tr: "Düşük", en: "Low" },
+
+        wb_VERIFIED: { tr: "Doğrulandı", en: "Verified" },
+        wb_UNVERIFIED: { tr: "Doğrulanmadı", en: "Unverified" },
+        wb_BREACHED: { tr: "İhlal", en: "Breached" },
+
+        loc_cloud: { tr: "Bulut", en: "Cloud" },
+        loc_local: { tr: "Yerel", en: "Local" },
+
+        term_COMPLETED: { tr: "Tamamlandı", en: "Completed" },
+        term_TIMEOUT: { tr: "Süre aşımı", en: "Timed out" },
+        term_NON_ZERO_EXIT: { tr: "Hatalı çıkış", en: "Non-zero exit" },
+        term_CRASHED: { tr: "Başlatma veya çalışma hatası", en: "Crashed" },
+        term_CANCELLED: { tr: "İptal edildi", en: "Cancelled" },
+
+        chk_OK: { tr: "Başarılı", en: "Passed" },
+        chk_FAIL: { tr: "Başarısız", en: "Failed" },
+        chk_TIMEOUT: { tr: "Süre aşımı", en: "Timed out" },
+        chk_BREACHED: { tr: "İhlal", en: "Breached" },
+
+        rej_TIMEOUT: { tr: "Süre aşımı", en: "Timed out" },
+        rej_CANCELLED: { tr: "İptal edildi", en: "Cancelled" },
+        rej_NON_ZERO_EXIT: { tr: "Hatalı çıkış kodu", en: "Non-zero exit code" },
+        rej_EMPTY_OUTPUT: { tr: "Boş çıktı", en: "Empty output" },
+        rej_DIRTY_WORKTREE: { tr: "Çalışma kopyası değişti", en: "Worktree modified" },
+        rej_MISSING_HEADER: { tr: "Rapor başlığı eksik veya bozuk", en: "Missing or invalid header" },
+        rej_WRONG_TASK: { tr: "Görev kimliği uyuşmuyor", en: "Task ID mismatch" },
+        rej_WRONG_ROUND: { tr: "Tur numarası uyuşmuyor", en: "Round mismatch" },
+        rej_WRONG_AGENT: { tr: "Ajan kimliği uyuşmuyor", en: "Agent mismatch" },
+        rej_WRONG_COMMIT: { tr: "Commit kimliği uyuşmuyor", en: "Commit mismatch" },
+        rej_WRONG_TREE: { tr: "Ağaç kimliği uyuşmuyor", en: "Tree mismatch" },
+        rej_MISSING_MODEL: { tr: "Model bilgisi eksik", en: "Missing model info" },
+        rej_INVALID_PROVIDER_OR_LOCALITY: { tr: "Sağlayıcı veya konum uyuşmuyor", en: "Provider or locality mismatch" },
+        rej_INVALID_PROCESS_METRICS: { tr: "Süreç ölçümü uyuşmuyor", en: "Process metrics mismatch" },
+        rej_PLAN_OUTPUT_REJECTED: { tr: "Plan biçimi reddedildi", en: "Plan output rejected" },
+        rej_INVALID_VERDICT: { tr: "Sonuç ile bulgular çelişiyor", en: "Verdict contradicts findings" },
+        rej_ROUND_ALREADY_CLOSED: { tr: "Tur kapandıktan sonra geldi", en: "Arrived after round closed" },
+        rej_STALE_ATTEMPT: { tr: "Eski denemeden geldi", en: "From stale attempt" },
+        rej_PERMISSION_OR_CONFIG_DENIED: { tr: "İzin veya ayar uygun değil", en: "Permission or config denied" },
+        rej_RUNNER_CRASHED: { tr: "Yürütücü kesildi", en: "Runner stopped unexpectedly" },
+        rej_RUNNER_CRASHED_LATE: { tr: "Geç yürütücü kesildi", en: "Late runner stopped" },
+        rej_INTERNAL_ERROR: { tr: "İç hata", en: "Internal error" }
+      };
+
+      function t(key, vars) {
+        const entry = I18N[key];
+        let text = entry ? entry[LANG] : key;
+        if (vars) {
+          Object.keys(vars).forEach(function (k) {
+            text = text.split("{" + k + "}").join(String(vars[k]));
+          });
+        }
+        return text;
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) {
+          node.className = className;
+        }
+        if (text !== undefined && text !== null) {
+          node.textContent = String(text);
+        }
+        return node;
+      }
+
+      function badge(text, tone) {
+        return el("span", "badge badge-" + (tone || "neutral"), text);
+      }
+
+      function formatDuration(ms) {
+        if (typeof ms !== "number" || !isFinite(ms)) {
+          return "-";
+        }
+        if (ms < 1000) {
+          return ms + " ms";
+        }
+        const sec = ms / 1000;
+        if (sec < 60) {
+          return sec.toFixed(1) + " s";
+        }
+        const mins = Math.floor(sec / 60);
+        const rem = Math.round(sec % 60);
+        return mins + "m " + rem + "s";
+      }
+
+      function formatTimestamp(iso) {
+        if (!iso) {
+          return "-";
+        }
+        const parsed = new Date(iso);
+        if (isNaN(parsed.getTime())) {
+          return iso;
+        }
+        return parsed.toLocaleString(LANG === "tr" ? "tr-TR" : "en-US", {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit"
+        });
+      }
+
+      function formatClock(dateObj) {
+        return dateObj.toLocaleTimeString(LANG === "tr" ? "tr-TR" : "en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit"
+        });
+      }
+
+      function labelTaskStatus(status) {
+        return t("status_" + status);
+      }
+
+      function toneTaskStatus(status) {
+        if (status === "AWAITING_USER") return "warn";
+        if (status === "OPEN") return "info";
+        return "neutral";
+      }
+
+      function labelRoundState(state) {
+        return t("round_" + state);
+      }
+
+      function toneRoundState(state) {
+        if (state === "REVIEWING") return "info";
+        if (state === "REVIEWED") return "ok";
+        if (state === "INCOMPLETE") return "danger";
+        return "neutral";
+      }
+
+      function labelTurn(role, owner) {
+        const base = t("role_" + role);
+        if (owner) {
+          return base + " (" + owner + ")";
+        }
+        return base;
+      }
+
+      function labelAssignmentState(state, isReviewing) {
+        if (!state) {
+          return t("asg_waiting_round");
+        }
+        const prefix = isReviewing ? "asg_reviewing_" : "asg_closed_";
+        return t(prefix + state);
+      }
+
+      function toneAssignmentState(state) {
+        if (state === "ACCEPTED") return "ok";
+        if (state === "RUNNING") return "info";
+        if (state === "FAILED") return "danger";
+        if (state === "CLOSED_LATE") return "warn";
+        return "neutral";
+      }
+
+      function labelRejectionReason(code) {
+        if (!code) return "-";
+        if (I18N["rej_" + code]) {
+          return t("rej_" + code);
+        }
+        if (code.indexOf(":") !== -1) {
+          const parts = code.split(":");
+          const mapped = parts.map(function (part) {
+            return I18N["rej_" + part] ? t("rej_" + part) : part;
+          });
+          return mapped.join(" · ");
+        }
+        return code;
+      }
+
+      function labelWriteBlock(status) {
+        return t("wb_" + status);
+      }
+
+      function toneWriteBlock(status) {
+        if (status === "VERIFIED") return "ok";
+        if (status === "BREACHED") return "danger";
+        return "warn";
+      }
+
+      function labelLocality(loc) {
+        return t("loc_" + loc);
+      }
+
+      function labelCheckStatus(status) {
+        if (!status) return "";
+        return I18N["chk_" + status] ? t("chk_" + status) : status;
+      }
+
+      function labelTermination(reason) {
+        if (!reason) return "-";
+        return I18N["term_" + reason] ? t("term_" + reason) : reason;
+      }
+
+      function labelSeverity(sev) {
+        return I18N["sev_" + sev] ? t("sev_" + sev) : sev;
+      }
+
+      function toneSeverity(sev) {
+        if (sev === "HIGH") return "danger";
+        if (sev === "MEDIUM") return "warn";
+        return "info";
+      }
+
+      const state = {
+        data: null,
+        selectedTaskId: null,
+        closedOpen: false,
+        connected: true,
+        lastSuccessAt: null,
+        inFlight: false
+      };
+
+      const dom = {
+        skipLink: document.getElementById("skip-link"),
+        appTitle: document.getElementById("app-title"),
+        readonlyBadge: document.getElementById("readonly-badge"),
+        headerLock: document.getElementById("header-lock"),
+        headerPolicy: document.getElementById("header-policy"),
+        headerConn: document.getElementById("header-conn"),
+        connBanner: document.getElementById("connection-banner"),
+        decisionsHeading: document.getElementById("decisions-heading"),
+        decisionsCount: document.getElementById("decisions-count"),
+        decisionsBody: document.getElementById("decisions-body"),
+        tasksHeading: document.getElementById("tasks-heading"),
+        tasksCount: document.getElementById("tasks-count"),
+        openTasksBody: document.getElementById("open-tasks-body"),
+        closedDetails: document.getElementById("closed-tasks-details"),
+        closedSummary: document.getElementById("closed-tasks-summary"),
+        closedTasksBody: document.getElementById("closed-tasks-body"),
+        detailHeading: document.getElementById("detail-heading"),
+        detailSubtitle: document.getElementById("detail-subtitle"),
+        detailBody: document.getElementById("detail-body"),
+        agentsHeading: document.getElementById("agents-heading"),
+        agentsPolicyNote: document.getElementById("agents-policy-note"),
+        agentsBody: document.getElementById("agents-body")
+      };
+
+      function applyStaticLabels() {
+        document.title = t("app_title");
+        dom.skipLink.textContent = t("skip_to_main");
+        dom.appTitle.textContent = t("app_title");
+        dom.readonlyBadge.textContent = t("readonly_badge");
+        dom.decisionsHeading.textContent = t("sec_decisions");
+        dom.tasksHeading.textContent = t("sec_tasks");
+        dom.detailHeading.textContent = t("sec_detail");
+        dom.agentsHeading.textContent = t("sec_agents");
+        dom.headerConn.textContent = t("conn_loading");
+      }
+
+      dom.closedDetails.addEventListener("toggle", function () {
+        state.closedOpen = dom.closedDetails.open;
+      });
+
+      function renderConnectionState() {
+        if (state.connected) {
+          dom.connBanner.classList.add("hidden");
+          dom.connBanner.textContent = "";
+          if (state.lastSuccessAt) {
+            dom.headerConn.textContent = t("conn_ok", { time: formatClock(state.lastSuccessAt) });
+          } else {
+            dom.headerConn.textContent = t("conn_loading");
+          }
+        } else {
+          dom.connBanner.classList.remove("hidden");
+          if (state.lastSuccessAt) {
+            const stamp = formatClock(state.lastSuccessAt);
+            dom.connBanner.textContent = t("conn_lost_banner_time", { time: stamp });
+          } else {
+            dom.connBanner.textContent = t("conn_lost_banner");
+          }
+          dom.headerConn.textContent = t("conn_lost_inline");
+        }
+      }
+
+      function renderHeader(data) {
+        if (data.lock && data.lock.held) {
+          dom.headerLock.textContent = t("lock_held", {
+            agent: data.lock.agent_id,
+            task: data.lock.task_id
+          });
+        } else {
+          dom.headerLock.textContent = t("lock_free");
+        }
+        const policyText = (data.project && data.project.require_local)
+          ? t("policy_local_only")
+          : t("policy_cloud_allowed");
+        dom.headerPolicy.textContent = policyText;
+        dom.agentsPolicyNote.textContent = policyText;
+      }
+
+      function renderCommands(commands) {
+        const wrap = el("div", "cmd-list");
+        commands.forEach(function (cmd) {
+          wrap.appendChild(el("code", "cmd-line", cmd));
+        });
+        return wrap;
+      }
+
+      function renderDecisions(data) {
+        const items = data.pending_decisions || [];
+        const uncertain = (data.notifications && data.notifications.uncertain) || 0;
+        dom.decisionsCount.textContent = t("count_items", { n: items.length });
+
+        const frag = document.createDocumentFragment();
+
+        if (uncertain > 0) {
+          frag.appendChild(
+            el("div", "notice-bar notice-bar-warn", t("decision_uncertain_notif", { n: uncertain }))
+          );
+        }
+
+        if (items.length === 0) {
+          const empty = el("div", "empty-state");
+          empty.appendChild(el("p", "", t("empty_decisions")));
+          empty.appendChild(el("p", "", t("empty_decisions_hint")));
+          empty.appendChild(renderCommands([
+            "python -m kommunai status",
+            "python -m kommunai check --all"
+          ]));
+          frag.appendChild(empty);
+          dom.decisionsBody.replaceChildren(frag);
+          return;
+        }
+
+        const list = el("ul", "decision-list");
+        items.forEach(function (item) {
+          const li = el("li", "decision-item");
+          const head = el("div", "decision-head");
+
+          if (item.kind === "incomplete_round") {
+            head.appendChild(badge(t("decision_incomplete"), "danger"));
+            head.appendChild(el("span", "mono", item.task_id));
+            head.appendChild(el("span", "decision-title", item.title));
+            const openBtn = el("button", "link-btn", t("inspect_task"));
+            openBtn.type = "button";
+            openBtn.dataset.focusKey = "decision-task-" + item.task_id;
+            openBtn.addEventListener("click", function () {
+              selectTask(item.task_id);
+            });
+            head.appendChild(openBtn);
+            li.appendChild(head);
+            li.appendChild(el("p", "decision-note", t("decision_incomplete_note", { round: item.round_num })));
+          } else if (item.kind === "awaiting_user") {
+            head.appendChild(badge(t("decision_awaiting"), "warn"));
+            head.appendChild(el("span", "mono", item.task_id));
+            head.appendChild(el("span", "decision-title", item.title));
+            const openBtn = el("button", "link-btn", t("inspect_task"));
+            openBtn.type = "button";
+            openBtn.dataset.focusKey = "decision-task-" + item.task_id;
+            openBtn.addEventListener("click", function () {
+              selectTask(item.task_id);
+            });
+            head.appendChild(openBtn);
+            li.appendChild(head);
+            li.appendChild(el("p", "decision-note", t("decision_awaiting_note", { round: item.round_num })));
+          } else if (item.kind === "breached_agent") {
+            head.appendChild(badge(t("decision_breached"), "danger"));
+            head.appendChild(el("span", "mono decision-title", item.agent_id));
+            li.appendChild(head);
+            li.appendChild(el("p", "decision-note", t("decision_breached_note", { model: item.configured_model })));
+          }
+
+          if (item.commands && item.commands.length > 0) {
+            li.appendChild(renderCommands(item.commands));
+          }
+          list.appendChild(li);
+        });
+
+        frag.appendChild(list);
+        dom.decisionsBody.replaceChildren(frag);
+      }
+
+      function buildTaskRow(task) {
+        const isSelected = task.task_id === state.selectedTaskId;
+        const btn = el("button", "task-row" + (isSelected ? " is-selected" : ""));
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        btn.dataset.focusKey = "task-row-" + task.task_id;
+        btn.addEventListener("click", function () {
+          selectTask(task.task_id);
+        });
+
+        const top = el("div", "task-row-top");
+        top.appendChild(el("span", "task-id", task.task_id));
+        top.appendChild(badge(labelTaskStatus(task.status), toneTaskStatus(task.status)));
+        if (task.is_core) {
+          top.appendChild(badge(t("core_badge"), "neutral"));
+        }
+        top.appendChild(el("span", "task-title", task.title));
+        btn.appendChild(top);
+
+        const meta = el("div", "task-row-meta");
+        meta.appendChild(
+          el("span", "", t("round_label", { n: task.current_round }) + " · " + labelRoundState(task.current_round_state))
+        );
+        meta.appendChild(el("span", "", t("turn_label", { who: labelTurn(task.turn_role, task.turn_owner) })));
+        meta.appendChild(el("span", "", t("writer_label", { who: task.writer_id })));
+        btn.appendChild(meta);
+
+        const revStrip = el("div", "reviewer-strip");
+        const isReviewing = task.current_round_state === "REVIEWING";
+        (task.current_reviewers || []).forEach(function (rev) {
+          const item = el("span", "reviewer-item");
+          item.appendChild(el("span", "mono", rev.agent_id));
+          if (!rev.is_mandatory) {
+            item.appendChild(el("span", "", "(" + t("optional_tag") + ")"));
+          }
+          item.appendChild(
+            badge(labelAssignmentState(rev.state, isReviewing), toneAssignmentState(rev.state))
+          );
+          revStrip.appendChild(item);
+        });
+        btn.appendChild(revStrip);
+
+        return btn;
+      }
+
+      function renderTasks(data) {
+        const tasks = data.tasks || [];
+        const activeTasks = tasks.filter(function (task) { return task.status !== "CLOSED"; });
+        const closedTasks = tasks.filter(function (task) { return task.status === "CLOSED"; });
+
+        // Sort active tasks so AWAITING_USER appears before OPEN
+        activeTasks.sort(function (a, b) {
+          const prioA = a.status === "AWAITING_USER" ? 0 : 1;
+          const prioB = b.status === "AWAITING_USER" ? 0 : 1;
+          if (prioA !== prioB) return prioA - prioB;
+          return a.task_id.localeCompare(b.task_id);
+        });
+
+        dom.tasksCount.textContent = t("count_open_tasks", {
+          open: activeTasks.length,
+          closed: closedTasks.length
+        });
+
+        // Ensure selection stays valid or picks first active task on initial load
+        const hasSelected = tasks.some(function (task) { return task.task_id === state.selectedTaskId; });
+        if (!hasSelected) {
+          state.selectedTaskId = activeTasks.length > 0 ? activeTasks[0].task_id : null;
+        }
+
+        const activeFrag = document.createDocumentFragment();
+        if (activeTasks.length === 0) {
+          const empty = el("div", "section-body empty-state");
+          empty.appendChild(el("p", "", t("empty_tasks")));
+          empty.appendChild(el("p", "", t("empty_tasks_hint")));
+          empty.appendChild(renderCommands([
+            'python -m kommunai new T01 --title "Task title" --writer claude --reviewers codex'
+          ]));
+          activeFrag.appendChild(empty);
+        } else {
+          activeTasks.forEach(function (task) {
+            activeFrag.appendChild(buildTaskRow(task));
+          });
+        }
+        dom.openTasksBody.replaceChildren(activeFrag);
+
+        if (closedTasks.length > 0) {
+          dom.closedDetails.classList.remove("hidden");
+          dom.closedSummary.textContent = t("closed_tasks_summary", { n: closedTasks.length });
+          dom.closedDetails.open = state.closedOpen;
+          const closedFrag = document.createDocumentFragment();
+          closedTasks.forEach(function (task) {
+            closedFrag.appendChild(buildTaskRow(task));
+          });
+          dom.closedTasksBody.replaceChildren(closedFrag);
+        } else {
+          dom.closedDetails.classList.add("hidden");
+          dom.closedTasksBody.replaceChildren();
+        }
+      }
+
+      function renderFindingItem(finding) {
+        const sev = finding.severity || "LOW";
+        const sevClass = sev === "HIGH" ? "finding-high" : (sev === "MEDIUM" ? "finding-medium" : "finding-low");
+        const li = el("li", "finding-item " + sevClass);
+
+        const head = el("div", "finding-head");
+        head.appendChild(badge(labelSeverity(sev), toneSeverity(sev)));
+        if (finding.location) {
+          head.appendChild(el("code", "finding-loc", finding.location));
+        }
+        li.appendChild(head);
+        li.appendChild(el("div", "finding-desc", finding.description || finding.raw || ""));
+        return li;
+      }
+
+      function renderReportColumn(report, isLate) {
+        const col = el("article", "report-col");
+
+        const head = el("div", "report-head");
+        head.appendChild(el("span", "report-agent", report.agent_id));
+        head.appendChild(
+          badge(report.is_mandatory ? t("mandatory_tag") : t("optional_tag"), "neutral")
+        );
+        if (report.verdict) {
+          head.appendChild(
+            badge(
+              t("verdict_" + report.verdict),
+              report.verdict === "FINDINGS" ? "warn" : "ok"
+            )
+          );
+        }
+        if (isLate && report.rejection_reason) {
+          head.appendChild(badge(labelRejectionReason(report.rejection_reason), "warn"));
+        }
+        col.appendChild(head);
+
+        const meta = el("div", "report-meta");
+        meta.appendChild(el("span", "mono", report.real_model || t("model_not_set")));
+        if (report.model_unverified) {
+          meta.appendChild(badge(t("model_unverified_badge"), "warn"));
+        }
+        meta.appendChild(el("span", "", report.provider + " · " + labelLocality(report.locality)));
+        meta.appendChild(el("span", "mono", formatDuration(report.duration_ms)));
+        meta.appendChild(el("span", "", labelTermination(report.termination_reason)));
+        col.appendChild(meta);
+
+        col.appendChild(el("div", "report-subhead", t("summary_heading")));
+        col.appendChild(el("p", "report-text", report.summary || t("no_summary")));
+
+        col.appendChild(el("div", "report-subhead", t("findings_heading")));
+        if (report.findings && report.findings.length > 0) {
+          const list = el("ul", "findings-list");
+          report.findings.forEach(function (f) {
+            list.appendChild(renderFindingItem(f));
+          });
+          col.appendChild(list);
+        } else {
+          col.appendChild(el("p", "report-text", report.findings_notes || t("no_findings_text")));
+        }
+
+        return col;
+      }
+
+      function renderRejectedReport(report) {
+        const col = el("article", "report-col");
+        const head = el("div", "report-head");
+        head.appendChild(el("span", "report-agent", report.agent_id));
+        head.appendChild(badge(t("attempt_label", { n: report.attempt_num }), "neutral"));
+        head.appendChild(badge(labelRejectionReason(report.rejection_reason), "danger"));
+        if (!report.worktree_clean) {
+          head.appendChild(badge(t("worktree_dirty_badge"), "danger"));
+        }
+        col.appendChild(head);
+
+        const meta = el("div", "report-meta");
+        if (report.real_model) {
+          meta.appendChild(el("span", "mono", report.real_model));
+          if (report.model_unverified) {
+            meta.appendChild(badge(t("model_unverified_badge"), "warn"));
+          }
+        }
+        meta.appendChild(el("span", "mono", formatDuration(report.duration_ms)));
+        meta.appendChild(el("span", "", t("exit_code_label", { n: report.exit_code })));
+        meta.appendChild(el("span", "", labelTermination(report.termination_reason)));
+        col.appendChild(meta);
+
+        if (report.summary) {
+          col.appendChild(el("p", "report-text", report.summary));
+        }
+        return col;
+      }
+
+      function renderAssignmentsTable(assignments, isReviewing) {
+        const wrap = el("div", "table-wrap");
+        const table = el("table");
+        const thead = el("thead");
+        const headRow = el("tr");
+        [t("col_reviewer"), t("col_role"), t("col_status"), t("col_attempt")].forEach(function (label) {
+          const th = el("th", "", label);
+          th.scope = "col";
+          headRow.appendChild(th);
+        });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = el("tbody");
+        assignments.forEach(function (asg) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", asg.agent_id));
+          tr.appendChild(el("td", "", asg.is_mandatory ? t("mandatory_tag") : t("optional_tag")));
+          const statusTd = el("td");
+          statusTd.appendChild(
+            badge(labelAssignmentState(asg.state, isReviewing), toneAssignmentState(asg.state))
+          );
+          if (!isReviewing && asg.last_error) {
+            statusTd.appendChild(el("div", "section-subtitle", t("reason_label", { reason: labelRejectionReason(asg.last_error) })));
+          }
+          tr.appendChild(statusTd);
+          tr.appendChild(el("td", "mono", String(asg.attempt_count)));
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        return wrap;
+      }
+
+      function renderDetail(data) {
+        const tasks = data.tasks || [];
+        const task = tasks.find(function (item) { return item.task_id === state.selectedTaskId; });
+
+        if (!task) {
+          dom.detailSubtitle.textContent = "";
+          const empty = el("div", "empty-state");
+          empty.appendChild(el("p", "", t("empty_detail")));
+          dom.detailBody.replaceChildren(empty);
+          return;
+        }
+
+        dom.detailSubtitle.textContent = task.task_id + " · " + t("round_label", { n: task.current_round });
+
+        const frag = document.createDocumentFragment();
+        const header = el("div", "detail-header");
+
+        const titleRow = el("div", "detail-title-row");
+        titleRow.appendChild(el("span", "task-id", task.task_id));
+        titleRow.appendChild(el("h3", "", task.title));
+        titleRow.appendChild(badge(labelTaskStatus(task.status), toneTaskStatus(task.status)));
+        if (task.is_core) {
+          titleRow.appendChild(badge(t("core_badge"), "neutral"));
+        }
+        header.appendChild(titleRow);
+
+        const kv = el("div", "kv-list");
+        const addKv = function (label, value, isMono) {
+          const span = el("span", "kv-item");
+          span.appendChild(document.createTextNode(label + " "));
+          span.appendChild(el("strong", isMono ? "mono" : "", value));
+          kv.appendChild(span);
+        };
+        addKv(t("turn_label", { who: "" }).trim(), labelTurn(task.turn_role, task.turn_owner), false);
+        addKv(t("writer_label", { who: "" }).trim(), task.writer_id, true);
+        addKv(
+          t("reviewers_mandatory_label"),
+          (task.mandatory_reviewers && task.mandatory_reviewers.length > 0)
+            ? task.mandatory_reviewers.join(", ")
+            : "-",
+          true
+        );
+        if (task.optional_reviewers && task.optional_reviewers.length > 0) {
+          addKv(t("reviewers_optional_label"), task.optional_reviewers.join(", "), true);
+        }
+        header.appendChild(kv);
+
+        if (data.lock && data.lock.held && data.lock.task_id === task.task_id) {
+          const lockBar = el("div", "notice-bar notice-bar-warn", t("lock_on_task", { agent: data.lock.agent_id }));
+          header.appendChild(lockBar);
+        }
+        frag.appendChild(header);
+
+        const rounds = (task.rounds || []).slice().reverse();
+        rounds.forEach(function (round) {
+          const block = el("section", "round-block");
+
+          const rhead = el("div", "round-head");
+          rhead.appendChild(el("h4", "", t("round_label", { n: round.round_num })));
+          rhead.appendChild(badge(labelRoundState(round.state), toneRoundState(round.state)));
+          if (round.commit_sha) {
+            const shaEl = el("code", "mono", t("commit_label", { sha: round.commit_sha.slice(0, 10) }));
+            shaEl.title = round.commit_sha;
+            rhead.appendChild(shaEl);
+          }
+          rhead.appendChild(el("span", "section-subtitle", formatTimestamp(round.opened_at)));
+          block.appendChild(rhead);
+
+          if (round.writer_summary) {
+            block.appendChild(el("p", "round-summary", round.writer_summary));
+          }
+
+          if (round.reports_hidden) {
+            block.appendChild(el("div", "notice-bar", t("blind_review_notice")));
+            if (round.assignments && round.assignments.length > 0) {
+              block.appendChild(renderAssignmentsTable(round.assignments, true));
+            }
+          } else if (round.state === "WRITING") {
+            block.appendChild(el("p", "empty-state", t("writing_round_note")));
+          } else {
+            const hasIncompleteOrFailed = (
+              round.state === "INCOMPLETE" ||
+              (round.assignments || []).some(function (a) {
+                return a.state === "FAILED" || a.state === "CLOSED_LATE";
+              })
+            );
+            if (hasIncompleteOrFailed && round.assignments && round.assignments.length > 0) {
+              block.appendChild(renderAssignmentsTable(round.assignments, false));
+            }
+
+            if (round.reports && round.reports.length > 0) {
+              const grid = el("div", "reports-grid");
+              round.reports.forEach(function (rep) {
+                grid.appendChild(renderReportColumn(rep, false));
+              });
+              block.appendChild(grid);
+            } else {
+              block.appendChild(el("p", "empty-state", t("no_reports_in_round")));
+              if (!hasIncompleteOrFailed && round.assignments && round.assignments.length > 0) {
+                block.appendChild(renderAssignmentsTable(round.assignments, false));
+              }
+            }
+
+            if (round.late_reports && round.late_reports.length > 0) {
+              const lateWrap = el("div", "sub-block");
+              lateWrap.appendChild(el("h5", "sub-block-title", t("late_reports_heading")));
+              const lateGrid = el("div", "reports-grid");
+              round.late_reports.forEach(function (rep) {
+                lateGrid.appendChild(renderReportColumn(rep, true));
+              });
+              lateWrap.appendChild(lateGrid);
+              block.appendChild(lateWrap);
+            }
+
+            if (round.rejected_reports && round.rejected_reports.length > 0) {
+              const rejWrap = el("div", "sub-block");
+              rejWrap.appendChild(el("h5", "sub-block-title", t("rejected_reports_heading")));
+              const rejGrid = el("div", "reports-grid");
+              round.rejected_reports.forEach(function (rep) {
+                rejGrid.appendChild(renderRejectedReport(rep));
+              });
+              rejWrap.appendChild(rejGrid);
+              block.appendChild(rejWrap);
+            }
+          }
+
+          frag.appendChild(block);
+        });
+
+        dom.detailBody.replaceChildren(frag);
+      }
+
+      function renderAgents(data) {
+        const agents = data.agents || [];
+        if (agents.length === 0) {
+          const empty = el("div", "empty-state");
+          empty.appendChild(el("p", "", t("empty_agents")));
+          dom.agentsBody.replaceChildren(empty);
+          return;
+        }
+
+        const wrap = el("div", "table-wrap");
+        const table = el("table");
+        const thead = el("thead");
+        const headRow = el("tr");
+        [
+          t("col_agent"),
+          t("col_model"),
+          t("col_locality"),
+          t("col_permission"),
+          t("col_write_block"),
+          t("col_last_check")
+        ].forEach(function (label) {
+          const th = el("th", "", label);
+          th.scope = "col";
+          headRow.appendChild(th);
+        });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = el("tbody");
+        agents.forEach(function (ag) {
+          const tr = el("tr");
+
+          const tdAgent = el("td");
+          tdAgent.appendChild(el("strong", "mono", ag.agent_id));
+          tdAgent.appendChild(el("div", "section-subtitle", ag.provider));
+          tr.appendChild(tdAgent);
+
+          const tdModel = el("td");
+          const modelLabel = (!ag.configured_model || ag.configured_model === "unknown")
+            ? t("model_not_set")
+            : ag.configured_model;
+          tdModel.appendChild(el("div", "mono", modelLabel));
+          tdModel.appendChild(el("div", "section-subtitle", ag.effective_family));
+          tr.appendChild(tdModel);
+
+          const tdLoc = el("td");
+          tdLoc.appendChild(badge(labelLocality(ag.locality), ag.locality === "local" ? "ok" : "neutral"));
+          tr.appendChild(tdLoc);
+
+          const tdPerm = el("td");
+          tdPerm.appendChild(badge(ag.allowed ? t("allowed_yes") : t("allowed_no"), ag.allowed ? "ok" : "neutral"));
+          tr.appendChild(tdPerm);
+
+          const tdWb = el("td");
+          tdWb.appendChild(badge(labelWriteBlock(ag.write_block_status), toneWriteBlock(ag.write_block_status)));
+          if (ag.write_block_override) {
+            tdWb.appendChild(document.createTextNode(" "));
+            tdWb.appendChild(badge(t("override_active"), "warn"));
+          }
+          tr.appendChild(tdWb);
+
+          const tdChk = el("td");
+          if (ag.last_check_status || ag.last_check_at) {
+            const parts = [];
+            if (ag.last_check_status) {
+              parts.push(labelCheckStatus(ag.last_check_status));
+            }
+            if (ag.last_check_at) {
+              parts.push(formatTimestamp(ag.last_check_at));
+            }
+            tdChk.textContent = parts.join(" · ");
+          } else {
+            tdChk.textContent = t("never_checked");
+          }
+          tr.appendChild(tdChk);
+
+          tbody.appendChild(tr);
+        });
+
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        dom.agentsBody.replaceChildren(wrap);
+      }
+
+      function renderAll(data) {
+        const prevX = window.scrollX;
+        const prevY = window.scrollY;
+        const activeFocusKey = (
+          document.activeElement &&
+          document.activeElement.dataset &&
+          document.activeElement.dataset.focusKey
+        ) ? document.activeElement.dataset.focusKey : null;
+
+        renderHeader(data);
+        renderDecisions(data);
+        renderTasks(data);
+        renderDetail(data);
+        renderAgents(data);
+        renderConnectionState();
+
+        if (activeFocusKey) {
+          const candidates = document.querySelectorAll("[data-focus-key]");
+          for (let i = 0; i < candidates.length; i += 1) {
+            if (candidates[i].dataset.focusKey === activeFocusKey) {
+              candidates[i].focus({ preventScroll: true });
+              break;
+            }
+          }
+        }
+        window.scrollTo(prevX, prevY);
+      }
+
+      function selectTask(taskId) {
+        state.selectedTaskId = taskId;
+        if (state.data) {
+          const target = (state.data.tasks || []).find(function (item) {
+            return item.task_id === taskId;
+          });
+          if (target && target.status === "CLOSED") {
+            state.closedOpen = true;
+          }
+          renderTasks(state.data);
+          renderDetail(state.data);
+        }
+      }
+
+      function pollState() {
+        if (state.inFlight) {
+          return;
+        }
+        state.inFlight = true;
+        fetch("/api/state", { cache: "no-store" })
+          .then(function (resp) {
+            if (!resp.ok) {
+              throw new Error("HTTP " + resp.status);
+            }
+            return resp.json();
+          })
+          .then(function (data) {
+            state.data = data;
+            state.connected = true;
+            state.lastSuccessAt = new Date();
+            renderAll(data);
+          })
+          .catch(function () {
+            state.connected = false;
+            renderConnectionState();
+          })
+          .finally(function () {
+            state.inFlight = false;
+          });
+      }
+
+      applyStaticLabels();
+      pollState();
+      window.setInterval(pollState, 5000);
+    })();
+  </script>
+</body>
+</html>
