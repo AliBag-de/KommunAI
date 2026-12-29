@@ -1132,6 +1132,17 @@
     .figure { display: block; width: 158px; height: 158px; margin-bottom: -20px; overflow: visible; }
     .seat-desk { position: relative; z-index: 1; width: 100%; min-height: 118px; padding: 12px 8px 14px; background: var(--desk); border-top: 10px solid var(--desk-edge); display: flex; flex-direction: column; align-items: center; gap: 8px; }
     .nameplate { padding: 2px 12px; border-radius: 8px; background: #fff6d6; color: #2a1b3d; font-weight: 700; font-size: 14px; }
+    .usage { display: grid; gap: 6px; width: 100%; max-width: 190px; font-size: 12px; line-height: 1.3; }
+    .usage-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
+    .usage-bar { display: block; width: 100%; height: 8px; margin: 3px 0; border-radius: 4px; }
+    .usage-track { fill: currentColor; opacity: 0.22; }
+    .usage-fill { fill: #1f9d6b; }
+    .usage-mid .usage-fill { fill: #e08a1e; }
+    .usage-high .usage-fill { fill: #dc2626; }
+    .seat .usage { color: #fff; padding: 8px 10px; border-radius: 10px; background: rgba(24, 10, 40, 0.38); }
+    .seat .usage-fill { fill: #4fe3a4; }
+    .seat .usage-mid .usage-fill { fill: #ffc24d; }
+    .seat .usage-high .usage-fill { fill: #ff8a8a; }
     .parcels { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
     .parcel { display: inline-flex; align-items: center; gap: 4px; min-height: 38px; max-width: 150px; padding: 3px 10px 3px 5px; border: 2px solid #2a1b3d; border-radius: 10px; background: #f2b872; color: #2a1b3d; font: 700 13px/1.2 var(--font-sans); cursor: pointer; }
     .parcel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1195,6 +1206,7 @@
       .figure { width: 104px; height: 104px; margin-bottom: -13px; }
       .bubble { font-size: 12px; padding: 5px 8px; }
       .seat-desk { min-height: 96px; padding: 8px 4px 10px; }
+      .seat .usage { padding: 6px 7px; font-size: 11px; }
       .with-face { grid-template-columns: 56px minmax(0, 1fr); column-gap: 10px; }
       .avatar-big { width: 56px; height: 56px; }
       .route li + li::before { right: calc(50% + 24px); left: calc(-50% + 24px); top: 20px; }
@@ -1539,6 +1551,18 @@
         configure_form_title: { tr: "{agent} ayarı", en: "Configure {agent}" },
         configure_model_placeholder: { tr: "Örn. claude-sonnet-4-6", en: "e.g. claude-sonnet-4-6" },
         configure_reason_placeholder: { tr: "Değişiklik gerekçesi", en: "Reason for change" },
+        configure_other_model: { tr: "Başka bir ad yaz...", en: "Type another name..." },
+        configure_pick_model: { tr: "Model seç", en: "Pick a model" },
+        configure_other_label: { tr: "Model adı", en: "Model name" },
+        configure_reason_default: { tr: "Panelden değiştirildi", en: "Changed in the panel" },
+        usage_5h: { tr: "5 saat", en: "5 hours" },
+        usage_week: { tr: "Hafta", en: "Week" },
+        usage_hours: { tr: "{n} saat", en: "{n} hours" },
+        usage_value: { tr: "%{n} kullanıldı", en: "{n}% used" },
+        usage_reset: { tr: "Sıfırlanma: {when}", en: "Resets {when}" },
+        usage_loading: { tr: "Kullanım soruluyor...", en: "Asking for usage..." },
+        usage_failed: { tr: "Kullanım bilgisi şu an alınamadı.", en: "Usage is not available right now." },
+        usage_not_offered: { tr: "Bu program kullanım bilgisi vermiyor.", en: "This program does not report usage." },
         err_model_required: { tr: "Model adını yazın.", en: "Enter a model name." },
         err_reason_required: { tr: "Gerekçe alanını doldurun.", en: "Enter a reason." },
         configure_model_first: { tr: "Önce modelini ayarla", en: "Configure model first" },
@@ -2375,7 +2399,7 @@
         const decisions = (data.pending_decisions || []).filter(function (item) { return item.task_id; });
         const mail = decisions.map(function (item) { return item.task_id; });
         const seats = (data.agents || []).map(function (ag) {
-          const seat = { id: ag.agent_id, mood: ag.allowed ? "idle" : "away", task: "", parcels: [] };
+          const seat = { id: ag.agent_id, mood: ag.allowed ? "idle" : "away", task: "", parcels: [], usage: ag.allowed ? ag.usage : null };
           const set = function (mood, task) {
             seat.parcels.push(task.task_id);
             if (!ag.allowed) {
@@ -2418,7 +2442,52 @@
         return { line: line, mail: mail, seats: seats };
       }
 
-      function buildSeat(name, mood, text, parts, parcels) {
+      function usageWindow(minutes) {
+        if (minutes === 300) return t("usage_5h");
+        if (minutes === 10080) return t("usage_week");
+        return t("usage_hours", { n: Math.round(minutes / 60) });
+      }
+
+      function resetTime(iso) {
+        const date = new Date(iso);
+        const time = { hour: "2-digit", minute: "2-digit" };
+        if (date.toDateString() === new Date().toDateString()) {
+          return date.toLocaleTimeString(LANG, time);
+        }
+        return date.toLocaleString(LANG, Object.assign({ day: "numeric", month: "short" }, time));
+      }
+
+      function buildUsage(usage) {
+        const box = el("div", "usage");
+        usage.forEach(function (limit) {
+          const used = limit.used_percent;
+          const row = el("div", "usage-row" + (used >= 90 ? " usage-high" : used >= 75 ? " usage-mid" : ""));
+          const head = el("div", "usage-head");
+          head.appendChild(el("span", "", usageWindow(limit.window_minutes)));
+          head.appendChild(el("strong", "", t("usage_value", { n: used })));
+          row.appendChild(head);
+          const bar = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          bar.setAttribute("class", "usage-bar");
+          bar.setAttribute("viewBox", "0 0 100 8");
+          bar.setAttribute("preserveAspectRatio", "none");
+          bar.setAttribute("aria-hidden", "true");
+          [["usage-track", 100], ["usage-fill", used]].forEach(function (part) {
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("class", part[0]);
+            rect.setAttribute("width", String(part[1]));
+            rect.setAttribute("height", "8");
+            bar.appendChild(rect);
+          });
+          row.appendChild(bar);
+          if (limit.resets_at) {
+            row.appendChild(el("div", "usage-reset", t("usage_reset", { when: resetTime(limit.resets_at) })));
+          }
+          box.appendChild(row);
+        });
+        return box;
+      }
+
+      function buildSeat(name, mood, text, parts, parcels, usage) {
         const seat = el("div", "seat mood-" + mood);
         const quiet = mood === "idle" || mood === "away";
         const top = el("div", "seat-top");
@@ -2427,6 +2496,9 @@
         seat.appendChild(top);
         const desk = el("div", "seat-desk");
         desk.appendChild(el("div", "nameplate", name));
+        if (usage && usage.length) {
+          desk.appendChild(buildUsage(usage));
+        }
         const wrap = el("div", "parcels");
         parcels.forEach(function (taskId) {
           const btn = el("button", "parcel");
@@ -2458,7 +2530,7 @@
         scene.seats.forEach(function (seat) {
           frag.appendChild(buildSeat(
             seat.id, seat.mood, t("mood_" + seat.mood, { task: seat.task }),
-            [character(seat.id)].concat(MOOD_PARTS[seat.mood]), seat.parcels
+            [character(seat.id)].concat(MOOD_PARTS[seat.mood]), seat.parcels, seat.usage
           ));
         });
         const some = scene.mail.length > 0;
@@ -3626,6 +3698,11 @@
           const modelLabel = modelUnknown ? t("model_not_set") : ag.configured_model;
           tdModel.appendChild(el("div", "mono", modelLabel));
           tdModel.appendChild(el("div", "section-subtitle", ag.effective_family));
+          if (ag.usage && ag.usage.length) {
+            tdModel.appendChild(buildUsage(ag.usage));
+          } else if (ag.allowed && ag.usage_state && ag.usage_state !== "ok") {
+            tdModel.appendChild(el("div", "section-subtitle", t("usage_" + ag.usage_state)));
+          }
           tr.appendChild(tdModel);
 
           const tdLoc = el("td");
@@ -3703,12 +3780,12 @@
                 state.configureDrafts[ag.agent_id] = {
                   model: modelUnknown ? "" : ag.configured_model,
                   locality: ag.locality === "local" ? "local" : "cloud",
-                  reason: ""
+                  reason: t("configure_reason_default")
                 };
               }
               renderAll(state.data || data, {
                 forceSection: "agents",
-                focusKey: "cfg-model-" + ag.agent_id
+                focusKey: ((ag.models || []).length ? "cfg-pick-" : "cfg-model-") + ag.agent_id
               });
             }
           });
@@ -3754,7 +3831,7 @@
               state.configureDrafts[ag.agent_id] = {
                 model: modelUnknown ? "" : ag.configured_model,
                 locality: ag.locality === "local" ? "local" : "cloud",
-                reason: ""
+                reason: t("configure_reason_default")
               };
             }
             const draft = state.configureDrafts[ag.agent_id];
@@ -3773,6 +3850,48 @@
             const modelId = "cfg-model-" + ag.agent_id;
             const modelLbl = el("label", "field-label", t("field_model"));
             modelLbl.setAttribute("for", modelId);
+            const offered = ag.models || [];
+            const listed = offered.some(function (item) { return item.name === draft.model; });
+            if (draft.typed === undefined) {
+              draft.typed = Boolean(draft.model) && !listed;
+            }
+            const typing = offered.length === 0 || draft.typed;
+            const pickId = "cfg-pick-" + ag.agent_id;
+            if (offered.length > 0) {
+              const pick = el("select", "field-select");
+              pick.id = pickId;
+              pick.disabled = cfgBusy;
+              pick.dataset.focusKey = pickId;
+              const add = function (value, label, chosen) {
+                const opt = el("option", "", label);
+                opt.value = value;
+                opt.selected = chosen;
+                pick.appendChild(opt);
+              };
+              if (!typing && !listed) {
+                add("", t("configure_pick_model"), true);
+              }
+              offered.forEach(function (item) {
+                const label = item.label === item.name ? item.name : item.label + " (" + item.name + ")";
+                add(item.name, label, !typing && item.name === draft.model);
+              });
+              add("*", t("configure_other_model"), typing);
+              pick.addEventListener("change", function () {
+                const item = offered.find(function (entry) { return entry.name === pick.value; });
+                draft.typed = pick.value === "*";
+                if (item) {
+                  draft.model = item.name;
+                  draft.locality = item.locality;
+                }
+                renderAll(state.data || data, {
+                  forceSection: "agents",
+                  focusKey: draft.typed ? modelId : pickId
+                });
+              });
+              modelLbl.setAttribute("for", pickId);
+              modelGrp.appendChild(modelLbl);
+              modelGrp.appendChild(pick);
+            }
             const modelInp = el("input", "field-input mono");
             modelInp.type = "text";
             modelInp.id = modelId;
@@ -3784,8 +3903,14 @@
             modelInp.addEventListener("input", function () {
               draft.model = modelInp.value;
             });
-            modelGrp.appendChild(modelLbl);
-            modelGrp.appendChild(modelInp);
+            if (offered.length === 0) {
+              modelGrp.appendChild(modelLbl);
+            } else {
+              modelInp.setAttribute("aria-label", t("configure_other_label"));
+            }
+            if (typing) {
+              modelGrp.appendChild(modelInp);
+            }
             fields.appendChild(modelGrp);
 
             const locGrp = el("div", "field-group");
@@ -3878,7 +4003,7 @@
                 };
                 renderAll(state.data || data, {
                   forceSection: "agents",
-                  focusKey: modelId
+                  focusKey: typing ? modelId : pickId
                 });
                 return;
               }

@@ -100,7 +100,7 @@ Programı yeniden açın ve projede ajana örneğin şunu yazın: "Bu işi Kommu
 
 ## 5. Yerel Panel
 
-Ekibin masasını gösteren yerel web sayfası. Her ajanın bir karakteri vardır; önündeki paketler elindeki işlerdir, senden karar bekleyenler posta kutuna düşer. Sayfadan görev kapatabilir veya geri gönderebilir, ajanların izinlerini ve modellerini değiştirebilir, ajanı denetleyebilir, duran incelemeyi sürdürebilirsin. Her düğme ayrı bir Windows penceresinde onay ister; "Evet" demeden hiçbir şey değişmez. Süren turun raporları tur kapanana kadar gizlidir.
+Ekibin masasını gösteren yerel web sayfası. Her ajanın bir karakteri vardır; önündeki paketler elindeki işlerdir, senden karar bekleyenler posta kutuna düşer. Sayfadan görev kapatabilir veya geri gönderebilir, ajanların izinlerini ve modellerini değiştirebilir, ajanı denetleyebilir, duran incelemeyi sürdürebilirsin. Her düğme ayrı bir Windows penceresinde onay ister; "Evet" demeden hiçbir şey değişmez. Süren turun raporları tur kapanana kadar gizlidir. Her ajanın önünde ne kadar kullanım harcadığı ve ne zaman sıfırlanacağı görünür (DeepSeek bunu vermez). **Ayarla** düğmesinde modeli listeden seçersin; liste ajanın kendi programından gelir. Model değişince ekip yeniden denetlenmelidir, panel bunun için **Ekibi hazırla** düğmesini gösterir.
 
 ```powershell
 python -m kommunai.panel --root .
@@ -113,10 +113,10 @@ python -m kommunai.panel --root .
 |---|---|---|
 | `0` | `EXIT_OK` | İşlem başarılı. |
 | `2` | `EXIT_USAGE` | Eksik/hatalı argüman, geçersiz kimlik veya `--spec` yolu; `--help` ile denetleyin. |
-| `3` | `EXIT_NOT_INITIALIZED` | `coordination/state.db` yok; önce `kommunai init` çalıştırın. |
+| `3` | `EXIT_NOT_INITIALIZED` | `coordination/state.db` yok; önce `kommunai setup` çalıştırın. |
 | `4` | `EXIT_NOT_FOUND` | Görev, ajan, commit veya commit'teki `--spec` dosyası yok; SHA ve belge yolunu denetleyin. |
 | `5` | `EXIT_CONFLICT` | Kilit dolu, sıra/tur uyuşmuyor, aynı commit yineleniyor veya eski v1 klasörü var; `kommunai status`, gerekirse `unlock` / `reconcile` / `init --migrate-v1`. |
-| `6` | `EXIT_PERMISSION_DENIED` | İzinli olmayan ajan, `unknown` model, `UNVERIFIED`/`BREACHED` yazma engeli, yerellik/rol ihlali, `KOMMUNAI_SPAWNED=1` kısıtı veya reddedilen kullanıcı onayı; `agents list` ile bakıp `configure`/`allow`/`check` tamamlayın. |
+| `6` | `EXIT_PERMISSION_DENIED` | İzinli olmayan ajan, `unknown` model, `UNVERIFIED`/`BREACHED` yazma engeli, yerellik/rol ihlali, `KOMMUNAI_SPAWNED=1` kısıtı veya reddedilen kullanıcı onayı; `kommunai setup` eksikleri tamamlar. |
 | `7` | `EXIT_VALIDATION_FAILED` | `check` bağlantı veya rapor biçimi hatası; ajan CLI kurulumunu ve oturumunu denetleyin. |
 | `8` | `EXIT_INCOMPLETE` | Zorunlu inceleyen iki denemede geçerli rapor üretemedi; kullanıcı `reopen` veya `close` seçer. |
 | `9` | `EXIT_TIMEOUT` | `wait` veya `check` süre aşımı; `--timeout` değerini artırın. |

@@ -21,6 +21,7 @@ import webbrowser
 from kommunai import background, db, reports
 from kommunai._win32 import is_process_alive_and_matching
 from kommunai.core import CODE_NAMES
+from kommunai.providers import Providers
 from kommunai.setup import not_ready
 from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
 
@@ -784,8 +785,10 @@ class PanelHTTPServer(ThreadingHTTPServer):
         db_path: Path,
         html_template: str,
         actions: PanelActions | None = None,
+        providers: Providers | None = None,
     ) -> None:
         self.db_path = db_path
+        self.providers = providers
         self.actions = actions or PanelActions(Path(db_path).resolve().parent.parent)
         self.html_template = html_template
         super().__init__(server_address, PanelRequestHandler)
@@ -901,6 +904,8 @@ class PanelRequestHandler(BaseHTTPRequestHandler):
         if raw_path == "/api/state":
             try:
                 payload = read_panel_state(self.server.db_path)
+                if self.server.providers is not None:
+                    self.server.providers.add_to(payload)
             except (sqlite3.Error, OSError):
                 self._send_json_error(
                     HTTPStatus.SERVICE_UNAVAILABLE,
@@ -1014,7 +1019,7 @@ def create_server(project_root: Path, port: int = 0) -> PanelHTTPServer:
     if not db_path.is_file():
         raise FileNotFoundError("coordination/state.db not found")
     html_template = load_html_template()
-    return PanelHTTPServer((HOST, port), db_path, html_template)
+    return PanelHTTPServer((HOST, port), db_path, html_template, providers=Providers())
 
 
 def _windows_language() -> str:

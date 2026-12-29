@@ -355,6 +355,7 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 - Panelde onay, terminal kodu yerine ayrı Windows penceresindeki **Evet** ile verilir. Yalnız paneldeki şu işlemler için geçerlidir: `close`, `reopen`, `agents configure`, `agents allow`, `check`, `setup`, duran incelemeyi sürdürme. Panel hiç kurulmamış bir projede açılırsa önce `setup` için bu pencereyi gösterir; Hayır denirse açılmaz ve projede hiçbir dosya oluşmaz. Komut satırında kod istenen işlemlerde kod kalır.
 - Pencere işlemi ve kaydedilecek değerleri tam gösterir. Hayır, kapatma, hata ve 120 saniye sessizlik işlem yapmaz. Onaylanan durum değiştiyse hiçbir şey yazılmaz.
 - HTTP isteği tek başına onay sayılmaz. `KOMMUNAI_SPAWNED=1` iken panel açılmaz.
+- Panel, ajanların model listesini ve kalan kullanımını kendi programlarına sorarak gösterir (en çok beş dakikada bir). Bunun için model çalıştırmaz, giriş dosyası okumaz ve proje içeriği göndermez.
 - Ayrıntı: `docs/panel-actions.md`.
 
 ## 4. SQLite Veritabanı Şeması ve Durum Makineleri

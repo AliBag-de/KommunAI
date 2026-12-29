@@ -43,6 +43,21 @@ Yanıt: `{"ok": bool, "code": "...", "error": "..."|null}`. Kodlar: çekirdeğin
 - `tasks[].review_process`: tur `REVIEWING` ise `running` veya `stopped`, değilse `null`. `tasks[].review_error`: durma nedeninin `EXIT_*` kodu veya `null`; tur kapanmadan günlük metni gösterilmez.
 - `agents[].check_running` (bool), `agents[].check_error` (son başarısız denetimin açıklaması veya `null`).
 
+- `agents[].models`: programın kendi model listesi (`name`, `label`, `locality`); `agents[].usage`: ayarlı modeli ilgilendiren sınırlar (`window_minutes`, `used_percent`, `resets_at`) veya `null`; `agents[].usage_state`: `loading`, `ok`, `failed`, `not_offered`.
+
+## Model listesi ve kullanım (I23)
+
+Kaynak her programın kendi sorgusudur; model çalıştırılmaz, giriş dosyası okunmaz:
+
+| Ajan | Kaynak |
+|---|---|
+| `claude` | `claude -p` denetim iletileri: `initialize`, `get_usage` |
+| `codex` | `codex app-server`: `model/list`, `account/rateLimits/read` |
+| `agy` | `agy models`, `agy usage --json` |
+| `dsh` | yerel Ollama listesi ve `ollama.com/api/tags` (kullanım bilgisi verilmez) |
+
+Panel açıkken en çok beş dakikada bir, arka planda ve en çok ikisi aynı anda sorulur. Sorgu başarısızsa eski yüzde gösterilmez. "Yalnız yerel" projede bulut modelleri listelenmez ve `ollama.com` sorulmaz. Listede olmayan ad elle yazılabilir. Seçim yine Windows penceresinde onaylanır.
+
 ## Ekran kuralları
 
 - Formlar sayfanın içinde açılır, tarayıcı `alert`/`confirm` ve modal yok. Beş saniyelik yenileme yazılan metni, odağı veya açık formu silmez.
