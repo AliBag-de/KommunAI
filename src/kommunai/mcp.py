@@ -37,7 +37,8 @@ WAIT_SEC = 45.0
 # A reviewer between two attempts has no running row for a moment.
 START_GRACE_SEC = 15.0
 MAX_REPORT_CHARS = 30_000
-SETUP_CLIENTS = ("claude", "codex", "agy")
+SETUP_CLIENTS = ("claude", "codex", "agy", "dsh")
+DSH_ENTRY_ID = "mcp-kommunai"
 
 INSTRUCTIONS = (
     "KommunAI lets one agent write and others review the exact same commit. "
@@ -472,7 +473,7 @@ def setup_client(
     confirm_fn: Callable[[str], bool] = interactive_console_confirm,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> CommandResult:
-    """Register the server with the client's own `mcp add` command, for this user."""
+    """Register the server for this user: with the client's own `mcp add`, or in the settings file of dsh."""
     from .drivers.base import DriverError, resolve_command
 
     if os.environ.get("KOMMUNAI_SPAWNED") == "1":
@@ -489,6 +490,8 @@ def setup_client(
         installed = run([sys.executable, "-P", "-c", "import kommunai.mcp"], **options)
         if installed.returncode != 0:
             return _result(EXIT_NOT_FOUND, "mcp-setup", "KommunAI is not installed for this Python; run pip install first.")
+        if client == "dsh":
+            return _setup_dsh(server, confirm_fn, run, options)
         scope = ["--scope", "user"] if client == "claude" else []
         arguments = ["mcp", "add", *scope, "kommunai", "--", *server]
         shown = subprocess.list2cmdline([client, *arguments])
@@ -502,6 +505,67 @@ def setup_client(
         return _result(EXIT_INTERNAL, "mcp-setup", f"'{client} mcp add' failed: {detail}")
     return CommandResult(
         True, 0, CODE_NAMES[0], "mcp-setup", f"MCP_ADDED client={client} name=kommunai", None, {"client": client, "command": shown}
+    )
+
+
+def _setup_dsh(
+    server: list[str],
+    confirm_fn: Callable[[str], bool],
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    options: dict[str, Any],
+) -> CommandResult:
+    """dsh has no `mcp add`: append one entry to the patch file that all its profiles read."""
+    from .drivers.base import resolve_command
+
+    command = resolve_command("dsh")
+    home = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
+    if not home.is_absolute():
+        return _result(EXIT_USAGE, "mcp-setup", "DSH_HOME is not a full path; dsh would read another file in every folder.")
+    path = (home / "cordis.patch.yml").resolve()
+    before = path.read_bytes() if path.exists() else None
+    try:
+        text = (before or b"").decode("utf-8")
+    except UnicodeDecodeError:
+        return _result(EXIT_CONFLICT, "mcp-setup", f"{path} is not UTF-8 text; nothing was changed.")
+    if DSH_ENTRY_ID in text:
+        return _result(EXIT_CONFLICT, "mcp-setup", f"{path} already contains '{DSH_ENTRY_ID}'; remove that entry first to add it again.")
+    entry = {
+        "id": DSH_ENTRY_ID,
+        "name": "@deepseek-ai/dsh-mcp-client",
+        "config": {"serverName": "kommunai", "transport": "stdio", "command": server[0], "args": server[1:]},
+    }
+    # JSON is valid YAML, so no quoting rules are needed for the path.
+    line = f"- insert: [{json.dumps(entry)}]"
+    end = "\r\n" if "\r\n" in text else "\n"
+    used = [row for row in text.splitlines() if row.strip() and not row.lstrip().startswith("#")]
+    if used == ["[]"]:
+        text = "".join(row for row in text.splitlines(keepends=True) if row.rstrip() != "[]")
+    after = (text + (end if text and not text.endswith("\n") else "") + line + end).encode("utf-8")
+    # dsh skips an entry it does not understand, so its composed settings are checked on a copy first.
+    with tempfile.TemporaryDirectory(prefix="kommunai-dsh-", ignore_cleanup_errors=True) as scratch:
+        (Path(scratch) / path.name).write_bytes(after)
+        checked = {**options, "env": {**options["env"], "DSH_HOME": scratch}}
+        done = run([*command, "headless", "--dump-config"], **checked)
+    if done.returncode != 0 or f"- id: {DSH_ENTRY_ID}" not in done.stdout.splitlines():
+        detail = " ".join((done.stderr or "").split())[-300:]
+        return _result(
+            EXIT_CONFLICT, "mcp-setup", f"dsh does not accept the entry in {path}; nothing was changed. Entry: {line} Reason: {detail}"
+        )
+    if not confirm_fn(f"mcp-setup: add to {path}: {line}"):
+        return _result(EXIT_PERMISSION_DENIED, "mcp-setup", "Interactive user confirmation failed or timed out.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(prefix=path.name, dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(after)
+        if (path.read_bytes() if path.exists() else None) != before:
+            return _result(EXIT_CONFLICT, "mcp-setup", f"{path} changed in the meantime; run the command again.")
+        # On Windows rename refuses to replace a file that appeared just now.
+        (os.rename if before is None else os.replace)(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return CommandResult(
+        True, 0, CODE_NAMES[0], "mcp-setup", "MCP_ADDED client=dsh name=kommunai", None, {"client": "dsh", "file": str(path)}
     )
 
 

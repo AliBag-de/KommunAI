@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -231,6 +232,64 @@ class Mcp(CoreContract):
                                 sys.executable, "-P", "-m", "kommunai.mcp"])
         self.assertNotIn("PYTHONPATH", options["env"])
         self.assertIn("mcp add --scope user kommunai", asked[0])
+
+    def test_setup_adds_one_entry_to_the_dsh_settings(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = home / "cordis.patch.yml"
+        accept = True
+
+        def run(argv, **options):
+            if "--dump-config" not in argv:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            copy = Path(options["env"]["DSH_HOME"])
+            self.assertNotEqual(copy, home)
+            self.assertIn(b"mcp-kommunai", (copy / path.name).read_bytes())
+            return SimpleNamespace(returncode=0, stdout="- id: mcp-kommunai\n" if accept else "", stderr="not found")
+
+        def setup(confirm=lambda _: True):
+            return setup_client("dsh", confirm, run)
+
+        def change_file(_):
+            path.write_bytes(b"- id: other\n")
+            return True
+
+        def never(_):
+            self.fail("asked")
+
+        self.enterContext(patch("kommunai.drivers.base.resolve_command", lambda name: [name + ".exe"]))
+        self.enterContext(patch.dict(os.environ, DSH_HOME=str(home)))
+        self.check(setup(lambda _: False), 6)
+        accept = False
+        self.check(setup(never), 5)
+        accept = True
+        self.assertEqual(list(home.iterdir()), [])
+        entry = {"id": "mcp-kommunai", "name": "@deepseek-ai/dsh-mcp-client", "config": {
+            "serverName": "kommunai", "transport": "stdio", "command": sys.executable, "args": ["-P", "-m", "kommunai.mcp"]}}
+        for before, kept, end in (
+            (None, b"", b"\n"),
+            (b"# note\n[]\n", b"# note\n", b"\n"),
+            (b"- id: a\r\n  config: {}", b"- id: a\r\n  config: {}\r\n", b"\r\n"),
+        ):
+            path.unlink(missing_ok=True)
+            if before:
+                path.write_bytes(before)
+            asked = []
+            self.check(setup(lambda text: asked.append(text) or path.exists() == bool(before)))
+            self.assertIn(str(path.resolve()), asked[0])
+            data = path.read_bytes()
+            head = kept + b"- insert: "
+            self.assertEqual((data[:len(head)], data[-len(end):]), (head, end))
+            self.assertEqual(json.loads(data[len(head):]), [entry])
+        self.check(setup(never), 5)
+        for before in (None, b"- id: a\n"):
+            path.unlink()
+            if before:
+                path.write_bytes(before)
+            self.check(setup(change_file), 5)
+            self.assertEqual(path.read_bytes(), b"- id: other\n")
+        self.assertEqual(list(home.iterdir()), [path])
+        with patch.dict(os.environ, DSH_HOME="relative"):
+            self.check(setup(never), 2)
 
 
 for _name in dir(CoreContract):

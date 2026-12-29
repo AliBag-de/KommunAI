@@ -93,7 +93,7 @@ Salt-okunur durum için `kommunai status` (veya `--json`), yarım kalan süreçl
 Kurulumu bilgisayarda bir kez yapın; komutu gösterir ve onay kodu ister:
 
 ```powershell
-kommunai mcp-setup claude   # veya codex, agy
+kommunai mcp-setup claude   # veya codex, agy, dsh
 ```
 
 Programı yeniden açın ve projede ajana örneğin şunu yazın: "Bu işi KommunAI ile yap: <iş>. Yazan sensin, inceleyen <ajan>." Ajan görevi açar, inceleme ister, sonucu bekler, düzeltir ve temiz olunca size devreder. Proje önce 2. bölümdeki gibi kurulmuş olmalıdır. İzin verme ve görev kapatma MCP'de yoktur; ajan komutu yazar, siz terminalde çalıştırırsınız.
