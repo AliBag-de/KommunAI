@@ -37,7 +37,11 @@ I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modelle
 
 Gemini CLI 28.12.2026'da kullanıcı kararıyla şimdilik devre dışı. I14'ün kalanını DeepSeek yazıyor.
 
-## Sıra
+## Durum
+
+29.12.2026: I01-I27 bitti ve `main`'de. Araç gerçek bir projede kullanılıyor. Planlı yeni iş yok; bilinen sınırlar `docs/known-limits.md` içinde. Aynı anda birden çok yazar bilerek yapılmadı.
+
+## İlk sıra
 
 1. **I01** tek başına. Kullanıcı sözleşmeyi onaylamadan diğerleri başlamaz.
 2. Paralel: **I02, I04, I10, I12**
@@ -45,7 +49,7 @@ Gemini CLI 28.12.2026'da kullanıcı kararıyla şimdilik devre dışı. I14'ün
 4. **I05, I07, I11**, sonra pilot (iki görev, ikincisinde yazar değişir)
 5. **I08**, başka bir projede kurulum denemesi, kullanıcı onayıyla etkin skill
 
-Araç hazır olana kadar sırayı kullanıcı iletir. Güncel durum iş dosyalarının başındadır.
+Bir işin ayrıntısı ve turları kendi iş dosyasındadır.
 
 ## Klasörler
 
