@@ -224,7 +224,7 @@ def _prompt(job: Job, names: list[str], folder: Path) -> str:
             "from its name, bytes, code or measurements.",
             f"First listen once to {_CHECK_FILE}: two sounds of two seconds each. Your first line must be 'CHECK: <first> <second>', "
             "each one of: rising (pitch glides up), falling (pitch glides down), steady (one pitch), noise (hiss). "
-            "Then do the task and name each file.",
+            "Then do the task. Write about every sound file separately and call it by its full name in this folder, with the number in front.",
         ]
     elif job["ability"] == "see":
         lines.append("Open and look at the pictures yourself.")
@@ -302,12 +302,8 @@ def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
             text = text[said.end():].strip()
         if not text or re.match(r"[\s*`]*CANNOT\b", text):
             raise WorkError(EXIT_INTERNAL, f"{job['agent']} says: {text[:600] or 'nothing about the task'}")
-        said_text, plain = text.casefold(), [Path(source).name.casefold() for source in job["files"]]
-        skipped = [
-            name for name, short in zip(names, plain)
-            # Two files of the same name can only be told apart by the number in front.
-            if name.casefold() not in said_text and (plain.count(short) > 1 or short not in said_text)
-        ]
+        # The number in front keeps files of the same name apart.
+        skipped = [name for name in names if name.casefold() not in text.casefold()]
         if job["ability"] == "hear" and len(names) > 1 and skipped:
             raise NotHeard(EXIT_INTERNAL, f"{job['agent']} said nothing about: {', '.join(skipped)}. Ask again, also for fewer files at once.")
         if job["ability"] == "make_image":

@@ -82,15 +82,15 @@ class Abilities(McpBase):
     def test_a_skipped_file_was_not_heard(self):
         (self.root / "horn.wav").write_bytes(b"RIFF-horn")
         files = ("bell.wav", "horn.wav")
-        job = self.work(self.ask(files=files)["job"], Listener("CHECK: rising noise\nbell.wav is warm."))
+        job = self.work(self.ask(files=files)["job"], Listener("CHECK: rising noise\n01-bell.wav is warm."))
         self.assertEqual(job["state"], "FAILED")
         self.assertIn("02-horn.wav", job["error"])
-        full = Listener("CHECK: rising noise\nbell.wav is warm, 02-horn.wav is loud.")
+        full = Listener("CHECK: rising noise\n01-Bell.wav is warm, 02-horn.wav is loud.")
         self.assertEqual(self.work(self.ask(files=files)["job"], full)["state"], "DONE")
 
         (self.root / "en").mkdir()
         (self.root / "en" / "Bell.wav").write_bytes(b"RIFF-english")
-        for text, state in (("01-bell.wav is warm.", "FAILED"), ("01-bell.wav is warm, 02-bell.wav too.", "DONE")):
+        for text, state in (("01-bell.wav is warm.", "FAILED"), ("bell.wav is warm.", "FAILED"), ("01-bell.wav is warm, 02-bell.wav too.", "DONE")):
             job = self.ask(files=("bell.wav", "en/Bell.wav"))["job"]
             self.assertEqual(self.work(job, Listener("CHECK: rising noise\n" + text))["state"], state)
 
