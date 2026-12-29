@@ -337,9 +337,18 @@ def _collect(place: Path, given: set[str], folder: Path) -> list[str]:
     return [str(Path(shutil.copyfile(path, folder / "out" / path.name))) for path in made]
 
 
+def _in_use(folder: Path) -> bool:
+    """The process of a job holds this lock until it ends, also if its number could not be recorded."""
+    try:
+        with background.exclusive(folder / "job", wait=False):
+            return False
+    except OSError:
+        return True
+
+
 def look_up(root: Path, job_id: str) -> Job:
     job = _load(root, job_id)
-    if job["state"] == "RUNNING" and not background.job_alive(_log(root, job_id)):
+    if job["state"] == "RUNNING" and not background.job_alive(_log(root, job_id)) and not _in_use(_folder(root, job_id)):
         job = _load(root, job_id)  # It may have finished between the two looks.
         if job["state"] == "RUNNING":
             job.update(state="FAILED", error=background.job_error(_log(root, job_id))[1] or "The work stopped.")

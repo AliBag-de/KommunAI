@@ -345,6 +345,9 @@ class PanelActions:
     def _do_reassign(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
         # let_agent_write takes the same lock, so no writer starts while the task changes hands.
         with background.exclusive(background.job_log(self._root, "write")):
+            if self._writer_runs(request["task_id"]):
+                error = "The writer still works on this task."
+                return CommandResult(False, EXIT_CONFLICT, CODE_NAMES[EXIT_CONFLICT], "reassign", "", error, {})
             return engine.reassign_task(
                 request["task_id"], request["reason"], request["writer_id"],
                 request["reviewers"], request["optional"], release_lock=True,

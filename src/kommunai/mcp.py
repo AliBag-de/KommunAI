@@ -364,6 +364,7 @@ class McpServer:
         )
 
     def _start_writing(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
+        writing.free_dead_lock(root, engine)
         return engine.lock_task(args["agent"], args["task_id"])
 
     def _submit_to_user(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
@@ -400,9 +401,10 @@ class McpServer:
         while True:
             job = abilities.look_up(root, args["job"])
             if job["state"] != "RUNNING" or time.monotonic() - started >= self._wait_sec or self._stop.is_set():
-                kept = ("agent", "model", "ability", "files", "state", "answer", "made", "changed", "error")
+                kept = ("agent", "model", "ability", "files", "state", "answer", "made", "changed", "changed_before", "error")
                 data = {key: job[key] for key in kept if key in job}
                 if job["ability"] == "write" and job["state"] == "FAILED":
+                    writing.free_dead_lock(root, engine)
                     data["next"] = (
                         "Show the user the error. Files may be half changed. Try again with let_agent_write, or the user gives "
                         "the task to another writer in the panel; when the user says so, read status and call let_agent_write."

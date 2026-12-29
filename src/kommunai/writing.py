@@ -5,6 +5,7 @@ sandbox. Measured on 2026-12-29 with real write attempts (docs/abilities.md).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -93,12 +94,19 @@ def give_writing(root: Path, engine: KommunEngine, task_id: str, instructions: s
         raise WorkError(EXIT_USAGE, "'instructions' is empty.")
     try:
         with background.exclusive(background.job_log(root, "write")):
-            task, _ = _task(root, task_id)
+            free_dead_lock(root, engine)
+            task, lock = _task(root, task_id)
             agent = str(task["writer_id"])
             row = _allowed_writer(root, agent)
             last = latest_writing(root, task_id)
             if last and last["state"] == "RUNNING":
                 raise WorkError(EXIT_CONFLICT, f"{last['agent']} already writes this task (job {last['id']}).")
+            if lock and lock["task_id"] == task_id and (last is None or last.get("lock") != lock["acquired_at"]):
+                # Somebody works as this agent already; a second one would write over it.
+                raise WorkError(
+                    EXIT_CONFLICT, f"The writer lock is already held by {lock['agent_id']}. Do not call start_writing before "
+                    f"let_agent_write. If nobody writes, release it: python -m kommunai unlock {lock['agent_id']} {task_id}"
+                )
             locked = engine.lock_task(agent, task_id)
             if not locked.ok:
                 raise WorkError(locked.exit_code, locked.error or "The writer lock is taken.")
@@ -106,6 +114,7 @@ def give_writing(root: Path, engine: KommunEngine, task_id: str, instructions: s
                 "id": uuid.uuid4().hex[:12], "ability": "write", "task_id": task_id, "round": task["current_round"],
                 "agent": agent, "model": row["configured_model"], "instructions": instructions, "files": [],
                 "created_at": _default_clock(), "started": time.time(), "state": "RUNNING",
+                "lock": locked.data["acquired_at"],
             }
             try:
                 folder = _folder(root, job["id"])
@@ -118,13 +127,33 @@ def give_writing(root: Path, engine: KommunEngine, task_id: str, instructions: s
             except (OSError, WorkError) as exc:
                 if (folder / "job.json").is_file():
                     _save(folder, {**job, "state": "FAILED", "error": f"The writer could not be started: {exc}"})
-                engine.unlock_task(agent, task_id)
+                _release(root, engine, job)
                 raise
             return job
     except OSError as exc:
         raise WorkError(
             EXIT_CONFLICT, f"The writer could not be started now; perhaps the user is just deciding about a task: {exc}"
         ) from exc
+
+
+def _release(root: Path, engine: KommunEngine, job: Job) -> None:
+    """Give back only the lock that this job took."""
+    _, lock = _task(root, job["task_id"])
+    if lock and (lock["task_id"], lock["agent_id"], lock["acquired_at"]) == (job["task_id"], job["agent"], job["lock"]):
+        engine.unlock_task(job["agent"], job["task_id"])
+
+
+def free_dead_lock(root: Path, engine: KommunEngine) -> None:
+    """A writer whose process was killed could not end its job; do it now."""
+    conn = connect_ro(root / "coordination" / "state.db")
+    try:
+        lock = conn.execute("SELECT task_id, acquired_at FROM writer_lock WHERE singleton_id = 1").fetchone()
+    finally:
+        conn.close()
+    last = latest_writing(root, str(lock["task_id"])) if lock else None
+    if last and last["state"] == "FAILED" and "finished_at" not in last and last["lock"] == lock["acquired_at"]:
+        _save(_folder(root, last["id"]), {**last, "finished_at": _default_clock()})
+        _release(root, engine, last)
 
 
 def latest_writing(root: Path, task_id: str) -> Job | None:
@@ -163,13 +192,45 @@ def _prompt(root: Path, task: dict[str, Any], job: Job) -> str:
     ])
 
 
-def _git_settings(root: Path) -> dict[str, bytes]:
-    """The files in .git that can make a later Git command run a program."""
+def _git_settings(root: Path) -> list[Path]:
+    """The files in .git that can make a later Git command run a program. Hooks outside .git are seen as project files."""
     common = (root / _git(root, "rev-parse", "--git-common-dir").strip()).resolve()
     own = (root / _git(root, "rev-parse", "--git-dir").strip()).resolve()
+    hooks = (root / _git(root, "rev-parse", "--git-path", "hooks").strip()).resolve()  # Follows core.hooksPath.
     places = [common / "config", common / "hooks", common / "info", own / "config.worktree"]
+    places += [hooks] if hooks.is_relative_to(common) and hooks != common else []
+    return places
+
+
+def _contents(places: list[Path]) -> dict[str, bytes]:
     files = [path for place in places for path in (place.rglob("*") if place.is_dir() else [place])]
     return {str(path): path.read_bytes() for path in files if path.is_file()}
+
+
+def _undo_git_settings(folder: Path, before: dict[str, bytes], after: dict[str, bytes]) -> list[str]:
+    """Put changed Git settings back, before any Git command can use them; what was found stays in the job folder."""
+    touched = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    for index, name in enumerate(touched, 1):
+        if name in after:
+            kept = folder / "git-settings" / f"{index:02d}-{Path(name).name}.txt"
+            kept.parent.mkdir(exist_ok=True)
+            kept.write_bytes(after[name])
+        if name in before:
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_bytes(before[name])
+        else:
+            Path(name).unlink(missing_ok=True)
+    return touched
+
+
+def _dirty(root: Path) -> dict[str, str]:
+    """Uncommitted files of the project with a hash of their content."""
+    found = {}
+    for entry in _git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all").split("\0"):
+        path = root / entry[3:]
+        if entry and not entry[3:].startswith("coordination/"):
+            found[entry] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+    return found
 
 
 def write(root: Path, job: Job, driver: CliDriver | None = None) -> None:
@@ -178,36 +239,47 @@ def write(root: Path, job: Job, driver: CliDriver | None = None) -> None:
     try:
         _write(root, job, driver or _driver(job["agent"]))
     except BaseException:
-        engine.unlock_task(job["agent"], job["task_id"])
+        _release(root, engine, job)
         raise
 
 
-def _write(root: Path, job: Job, driver: CliDriver) -> None:
-    # Permission, turn and lock can have changed since the start was asked for.
+def _check_turn(root: Path, job: Job, driver: CliDriver) -> dict[str, Any]:
+    """Permission, model, turn and lock can have changed since the start was asked for."""
     row = _allowed_writer(root, job["agent"])
     task, lock = _task(root, job["task_id"])
     if row["configured_model"] != job["model"]:
         raise WorkError(EXIT_CONFLICT, "The model of the agent changed; start the writer again.")
     if (task["turn_owner"], task["current_round"]) != (job["agent"], job["round"]) or lock is None or (
-        lock["task_id"], lock["agent_id"]
-    ) != (job["task_id"], job["agent"]):
+        lock["task_id"], lock["agent_id"], lock["acquired_at"]
+    ) != (job["task_id"], job["agent"], job["lock"]):
         raise WorkError(EXIT_CONFLICT, "It is no longer the turn of this writer.")
     if driver.locality_of(job["model"]) != row["locality"]:
         raise WorkError(EXIT_PERMISSION_DENIED, f"{job['model']} does not run where the settings say ({row['locality']}).")
-    before = _git_settings(root)
+    return task
+
+
+def _write(root: Path, job: Job, driver: CliDriver) -> None:
+    task = _check_turn(root, job, driver)
+    verify = driver.verify_launch
+
+    def verify_and_check(launch: Launch, timeout_sec: float) -> None:
+        verify(launch, timeout_sec)  # Takes seconds for dsh.
+        _check_turn(root, job, driver)
+
+    driver.verify_launch = verify_and_check  # type: ignore[method-assign]
+    places = _git_settings(root)
+    dirty, before = _dirty(root), _contents(places)
     result, _ = driver._run([_prompt(root, task, job)], job["model"], root, _TIMEOUT_SEC)
-    after = _git_settings(root)
-    touched = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    touched = _undo_git_settings(_folder(root, job["id"]), before, _contents(places))
+    now = _dirty(root)
+    job["changed"] = [entry for entry, content in now.items() if dirty.get(entry) != content]
+    job["changed"] += [f"-- {entry[3:]} is as in the last commit again" for entry in dirty.keys() - now.keys()]
+    job["changed_before"] = [entry for entry, content in now.items() if dirty.get(entry) == content]
     if touched:
-        # No Git command here: the changed settings could run a program.
         raise WorkError(
-            EXIT_CONFLICT, f"{job['agent']} or another program changed Git settings: {', '.join(touched)}. "
-            "Show this to the user and use no Git command before the files were looked at."
+            EXIT_CONFLICT, f"{job['agent']} or another program changed Git settings during the work: {', '.join(touched)}. "
+            "They were put back; what was found is in the job folder under git-settings. Show this to the user."
         )
-    job["changed"] = [
-        line for line in _git(root, "status", "--porcelain", "--untracked-files=all").splitlines()
-        if not line[3:].startswith("coordination/")
-    ]
     text = driver._read_answer(result).text.strip()
     if result.termination_reason != "COMPLETED" or result.exit_code != 0 or not text:
         detail = " ".join(result.stderr.split())[-400:]

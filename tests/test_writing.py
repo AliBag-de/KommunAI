@@ -91,6 +91,44 @@ class Writing(McpBase):
         self.tool("start_writing", task_id="T", agent="codex")  # Somebody works again.
         self.assertNotIn("writer_failed", [item["kind"] for item in self.state()["pending_decisions"]])
 
+    def test_no_second_writer_and_no_foreign_lock_is_taken_away(self):
+        self.tool("start_writing", task_id="T", agent="codex")
+        self.assertIn("already held", self.give(error=True)["error"])
+        self.assertEqual((self.lock(), self.jobs), ([("T", "codex")], []))
+        self.sql("DELETE FROM writer_lock")
+        job = self.give()["job"]
+        self.sql("UPDATE writer_lock SET acquired_at = 'another start'")
+        self.assertEqual(self.work(job, Writer())["state"], "FAILED")
+        self.assertEqual(self.lock(), [("T", "codex")])
+
+    def test_only_new_changes_are_reported_as_work(self):
+        (self.root / "old.txt").write_text("1", encoding="utf-8")
+        (self.root / "both.txt").write_text("1", encoding="utf-8")
+        done = self.work(self.give()["job"], Writer(lambda root: (root / "both.txt").write_text("2", encoding="utf-8")))
+        self.assertEqual(done["changed"], ["?? both.txt"])
+        self.assertIn("?? old.txt", done["changed_before"])
+        again = self.work(self.give()["job"], Writer())  # The lock of the finished start may be used again.
+        self.assertEqual((again["state"], again["changed"]), ("DONE", []))
+
+    def test_permission_is_read_again_after_the_driver_check(self):
+        class Slow(Writer):
+            def _run(inner, *args, **kwargs):
+                self.sql("UPDATE agents SET allowed = 0")
+                inner.verify_launch(None, 1)
+                return super()._run(*args, **kwargs)
+
+        driver = Slow()
+        self.assertIn("not allowed", self.work(self.give()["job"], driver)["error"])
+        self.assertEqual(driver.prompts, [])
+
+    def test_a_writer_that_lives_without_a_recorded_process(self):
+        job = self.give()["job"]
+        with background.exclusive(self.root / "coordination" / "work" / job / "job"):
+            with patch.object(writing, "_START_GRACE_SEC", -1.0):
+                self.assertTrue(self.state()["tasks"][0]["writer_runs"])
+                self.reassign("EXIT_CONFLICT")
+        self.assertEqual(self.dialogs, [])
+
     def test_a_dead_writer_counts_as_failed(self):
         job = self.give()["job"]
         self.assertTrue(self.state()["tasks"][0]["writer_runs"])
@@ -98,6 +136,9 @@ class Writing(McpBase):
             self.assertFalse(self.state()["tasks"][0]["writer_runs"])
             self.assertIn("writer_failed", [item["kind"] for item in self.state()["pending_decisions"]])
             self.assertNotEqual(self.give()["job"], job)
+            self.tool("wait_answer", job=self.jobs[-1][1])
+            self.assertEqual(self.lock(), [])
+            self.assertEqual(self.work(job, Writer())["state"], "FAILED")  # A dead job never starts again.
 
     def test_changed_git_settings_stop_the_work(self):
         def plant(root):
@@ -107,6 +148,18 @@ class Writing(McpBase):
         failed = self.work(self.give()["job"], Writer(plant))
         self.assertEqual(failed["state"], "FAILED")
         self.assertIn("pre-commit", failed["error"])
+        self.assertFalse((self.root / ".git" / "hooks" / "pre-commit").exists())
+        config = self.root / ".git" / "config"
+        git(self.root, "config", "core.hooksPath", ".git/own")
+        before = config.read_bytes()
+
+        def break_settings(root):
+            config.write_text("[broken", encoding="utf-8")
+            (root / ".git" / "own").mkdir()
+            (root / ".git" / "own" / "pre-commit").write_text("x", encoding="utf-8")
+
+        self.assertIn("own", self.work(self.give()["job"], Writer(break_settings))["error"])
+        self.assertEqual((config.read_bytes(), (self.root / ".git" / "own" / "pre-commit").exists()), (before, False))
 
     def test_what_changed_before_the_start_stops_it(self):
         for change, undo in (
