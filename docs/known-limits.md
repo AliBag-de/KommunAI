@@ -30,3 +30,4 @@
 | LOW | Ses dosyaları `.gitattributes` ile metin sayılır | Satır sonu farkı olan iki ses aynı içerik sayılabilir | Sesleri `binary` işaretle | I24, 1. tur, Codex |
 | LOW | Dinleme işi başlarken bilgisayar kapanır veya süreç kaydı yazılamaz | İş `FAILED` görünür, bir süreç kısa süre açık kalabilir | İşi yeniden ver | I24, 1. tur, Codex |
 | LOW | Yazar, dinleme kaydını elle uydurur | Dinlenmemiş ses denetimi kaydı gerçek sanır; denetim unutmaya karşıdır, kötü niyete karşı değil | Şüphede sesi kendin dinle | I24, 1. tur, Codex |
+| LOW | `02-bell.wav` ve `bell.wav` bu sırayla dinletilir ve ajan ikinciyi atlar | İkinci ses de dinlenmiş sayılır | Ses adını numarayla başlatma | I24, 5. tur, Codex (Codex: HIGH) |
