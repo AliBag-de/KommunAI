@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +21,7 @@ import webbrowser
 from kommunai import background, db, reports
 from kommunai._win32 import is_process_alive_and_matching
 from kommunai.core import CODE_NAMES
+from kommunai.setup import not_ready
 from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
 
 HOST = "127.0.0.1"
@@ -734,6 +736,11 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     }
                 )
 
+    unready = not_ready(agents_list)
+    checking = any(agent["check_running"] for agent in agents_list)
+    if (unready or not any(agent["allowed"] for agent in agents_list)) and not checking:
+        pending_decisions.insert(0, {"kind": "setup", "agents": unready, "commands": ["python -m kommunai setup"]})
+
     for agent in agents_list:
         if agent["write_block_status"] == "BREACHED":
             aid = agent["agent_id"]
@@ -1010,6 +1017,11 @@ def create_server(project_root: Path, port: int = 0) -> PanelHTTPServer:
     return PanelHTTPServer((HOST, port), db_path, html_template)
 
 
+def _windows_language() -> str:
+    # Primary language 0x1F is Turkish.
+    return "tr" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x1F else "en"
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m kommunai.panel",
@@ -1025,6 +1037,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="Localhost TCP port to listen on (default: 0 for automatic free port).",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=("tr", "en"),
+        default=_windows_language(),
+        help="Language of the approval window when the project is set up (default: Windows language).",
     )
     parser.add_argument(
         "--no-browser",
@@ -1055,12 +1073,15 @@ def main(argv: list[str] | None = None) -> int:
     project_root = Path(args.root) if args.root is not None else Path.cwd()
     db_path = resolve_db_path(project_root)
     if not db_path.is_file():
-        print(
-            "ERROR [EXIT_NOT_INITIALIZED]: coordination/state.db was not found; "
-            "nothing was created. Run 'python -m kommunai init' first.",
-            file=sys.stderr,
-        )
-        return EXIT_NOT_INITIALIZED
+        # First start in this project: offer the whole setup in the approval window.
+        reply = PanelActions(project_root).run({"action": "setup", "lang": args.lang})
+        if not reply["ok"] or not db_path.is_file():
+            print(
+                f"ERROR [EXIT_NOT_INITIALIZED]: The project was not set up: {reply['error']} "
+                "Try again, or run 'python -m kommunai setup'.",
+                file=sys.stderr,
+            )
+            return EXIT_NOT_INITIALIZED
 
     try:
         server = create_server(project_root, port=args.port)

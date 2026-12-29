@@ -9,6 +9,7 @@ from . import background
 from ._win32 import is_process_alive_and_matching, message_box_confirm
 from .core import CODE_NAMES, EXIT_CONFLICT, EXIT_INTERNAL, EXIT_NOT_FOUND, EXIT_USAGE, KommunEngine
 from .db import connect_ro
+from .setup import make_plan, remember_models, store_plan
 from .types import CommandResult
 
 FIELDS: dict[str, dict[str, type]] = {
@@ -18,6 +19,7 @@ FIELDS: dict[str, dict[str, type]] = {
     "allow": {"agents": list, "require_local": bool},
     "check": {"agent_id": str},
     "resume_review": {"task_id": str, "round": int},
+    "setup": {},
 }
 
 TEXT = {
@@ -29,6 +31,7 @@ TEXT = {
         "allow": "Ajan izinleri değiştirilsin mi?",
         "check": "Ajan denetlensin mi? (Ajan bir kez çalıştırılır.)",
         "resume_review": "İnceleme sürdürülsün mü? (İnceleyen ajanlar çalıştırılır.)",
+        "setup": "Bu ajanlara projede çalışma izni verilsin mi? (Modelleri yazılır, her biri bir kez çalıştırılıp denetlenir.)",
         "project": "Proje", "task": "Görev", "round": "Tur", "commit": "Sürüm", "state": "Tur durumu",
         "reason": "Gerekçe", "agent": "Ajan", "model": "Model", "locality": "Çalıştığı yer",
         "allowed": "İzinli olacaklar", "added": "Eklenen", "removed": "Çıkarılan",
@@ -46,6 +49,7 @@ TEXT = {
         "allow": "Change which agents may work?",
         "check": "Check this agent? (The agent is run once.)",
         "resume_review": "Resume this review? (The reviewing agents are run.)",
+        "setup": "Allow these agents to work in this project? (Their models are set; each is run and checked once.)",
         "project": "Project", "task": "Task", "round": "Round", "commit": "Commit", "state": "Round state",
         "reason": "Reason", "agent": "Agent", "model": "Model", "locality": "Runs",
         "allowed": "Allowed from now on", "added": "Added", "removed": "Removed",
@@ -153,6 +157,8 @@ class PanelActions:
     def _run(self, request: dict[str, Any]) -> dict[str, Any]:
         action = request["action"]
         words = TEXT[request["lang"]]
+        if action == "setup":
+            return self._run_setup(words)
         if "task_id" in request:
             query = (
                 "SELECT t.title, t.status, t.current_round, r.state, r.commit_sha, t.writer_id FROM tasks t "
@@ -217,6 +223,36 @@ class PanelActions:
             )
         return self._reply(result.code, None if result.ok else result.error or result.code)
 
+    def _run_setup(self, words: dict[str, str]) -> dict[str, Any]:
+        engine = self._engine_factory(self._root)
+        plan = make_plan(engine)
+        if plan.error is not None:
+            return self._reply(plan.error.code, plan.error.error)
+        if plan.done:
+            return self._reply(CODE_NAMES[0])
+        if any(_plain(step.model) != step.model for step in plan.steps):
+            return self._reply(CODE_NAMES[EXIT_USAGE], "A model name cannot be shown completely; set it again.")
+        text = "\n".join([
+            words["setup"], "", f"{words['project']}: {self._root}",
+            *(f"{step.agent_id}: {step.model} ({words[step.locality]})" for step in plan.steps),
+            *(f"{words['override']}: {step.agent_id}" for step in plan.steps if step.ends_exception),
+            "", words["footer"],
+        ])
+        if not self._ask(words["title"], text):
+            return self._reply("DECLINED", "Not approved.")
+        stored = store_plan(engine, plan)
+        if isinstance(stored, CommandResult):
+            changed = stored.exit_code == EXIT_CONFLICT
+            return self._reply("CHANGED" if changed else stored.code, stored.error)
+        for step in plan.steps:
+            log = check_log(self._root, step.agent_id)
+            with background.exclusive(log):
+                if step.needs_check and not background.job_alive(log):
+                    self._start_job(
+                        self._root, log, "check", "--generation", str(stored[step.agent_id]), "--", step.agent_id
+                    )
+        return self._reply(CODE_NAMES[0])
+
     # What the dialog says ---------------------------------------------
 
     @staticmethod
@@ -270,9 +306,12 @@ class PanelActions:
         return engine.reopen_task(request["task_id"], request["reason"])
 
     def _do_configure(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
-        return engine.agents_configure(
+        result = engine.agents_configure(
             request["agent_id"], request["model"], request["locality"], request["reason"]
         )
+        if result.ok:
+            remember_models({result.data["agent_id"]: result.data["model"]})
+        return result
 
     def _do_allow(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
         return engine.agents_allow(request["agents"], require_local=request["require_local"])

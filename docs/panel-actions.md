@@ -9,8 +9,9 @@ Kullanıcı kararı modellere bıraktı (28.12.2026). Öneriler: `tasks/I19-prop
 3. **İzinler:** hangi ajanlar çalışabilir, yalnız yerel model kuralı.
 4. **Denetle:** bir ajanın yazma engelini sına.
 5. **Duran incelemeyi sürdür.**
+6. **Ekibi hazırla:** izin, model ve denetim tek onayla (kullanıcı kararı, 29.12.2026). Karar kutusunda ekip hazır değilken görünür; panel kurulmamış projede açılınca aynı pencere çıkar.
 
-Olmayacak: yeni görev formu (ajan MCP ile açar), zorla kilit açma, yazma engeli istisnası, toplu veya otomatik onay, silme, birleştirme, uzak erişim.
+Olmayacak: yeni görev formu (ajan MCP ile açar), zorla kilit açma, yazma engeli istisnası, otomatik onay, `setup` dışında toplu onay, silme, birleştirme, uzak erişim.
 
 ## Onay
 
@@ -29,6 +30,7 @@ Panel düğmesi yalnız istektir. Yerel kabuğu olan bir ajan da istek göndereb
 | `allow` | `agents` (izinli olacakların tam listesi), `require_local` (true/false) |
 | `check` | `agent_id` |
 | `resume_review` | `task_id`, `round` |
+| `setup` | yok; ajanları ve modelleri sunucu belirler, pencere hepsini gösterir |
 
 Her istekte `lang`: `tr` veya `en` (pencerenin dili). Metin alanları tek satır ve en çok 300 karakterdir; pencerede tam gösterilemeyen değer reddedilir. Onaylanan durum yazma işleminin içinde yeniden karşılaştırılır.
 
@@ -37,6 +39,7 @@ Yanıt: `{"ok": bool, "code": "...", "error": "..."|null}`. Kodlar: çekirdeğin
 ## `/api/state` ekleri
 
 - `pending_decisions[]` (görev kararları): `can_close`, `can_reopen` (bool). `commands` kalır.
+- `pending_decisions[]` içinde `kind: "setup"`: `agents` hazır olmayan izinli ajanlar (boşsa hiçbir ajan izinli değil). Denetim sürerken görünmez.
 - `tasks[].review_process`: tur `REVIEWING` ise `running` veya `stopped`, değilse `null`. `tasks[].review_error`: durma nedeninin `EXIT_*` kodu veya `null`; tur kapanmadan günlük metni gösterilmez.
 - `agents[].check_running` (bool), `agents[].check_error` (son başarısız denetimin açıklaması veya `null`).
 
