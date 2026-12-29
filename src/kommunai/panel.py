@@ -21,7 +21,7 @@ import webbrowser
 from kommunai import background, db, reports
 from kommunai._win32 import is_process_alive_and_matching
 from kommunai.core import CODE_NAMES
-from kommunai.decision import contains, main_sha
+from kommunai.decision import brief_error, main_sha, on_main
 from kommunai.abilities import abilities_of
 from kommunai.providers import Providers
 from kommunai.setup import not_ready
@@ -762,15 +762,16 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
             elif status == "AWAITING_USER":
                 given = handed.get(tid, {})
                 commit = current_round_obj["commit_sha"] if current_round_obj is not None else None
-                on_main = None not in (main_commit, commit) and contains(root, main_commit, commit)
+                merged = on_main(root, main_commit, commit)
+                brief = given.get("brief")
                 pending_decisions.append(
                     {
                         "brief": {
-                            name: _mask_user_paths(str(text)) for name, text in (given.get("brief") or {}).items()
-                        } or None,
-                        "on_main": on_main,
+                            name: _mask_user_paths(text) for name, text in brief.items()
+                        } if brief_error(brief) is None else None,
+                        "on_main": merged,
                         # On main only since the user got it: what is left is the record.
-                        "merged_since": on_main and given.get("on_main") is False,
+                        "merged_since": merged is True and given.get("on_main") is False,
                         "kind": "awaiting_user",
                         "task_id": tid,
                         "title": title,

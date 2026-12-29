@@ -28,7 +28,7 @@ from ._win32 import (
     is_process_alive_and_matching,
     terminate_orphan_process_tree,
 )
-from .decision import brief_error, contains, main_sha
+from .decision import brief_error, main_sha, on_main
 from .db import (
     SCHEMA_VERSION,
     STANDARD_AGENTS,
@@ -2128,8 +2128,7 @@ class KommunEngine:
             self._reconcile_internal(task_id=task_id)
 
             summary_clean = summary.strip()
-            main = main_sha(self.project_root) if target == "user" else None
-            on_main = main is not None and contains(self.project_root, main, commit_sha)
+            merged = on_main(self.project_root, main_sha(self.project_root), commit_sha) if target == "user" else None
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
@@ -2333,7 +2332,7 @@ class KommunEngine:
                                         "commit_sha": commit_sha,
                                         "summary": summary_clean,
                                         "brief": brief,
-                                        "on_main": on_main,
+                                        "on_main": merged,
                                     },
                                     sort_keys=True,
                                 ),

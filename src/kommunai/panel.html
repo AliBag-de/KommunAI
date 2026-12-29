@@ -1523,12 +1523,16 @@
           en: "This was merged into main after it was handed to you. Closing only ends the record. If you did not approve the merge, send it back."
         },
         close_means_on_main: {
-          tr: "Sonucu onayladığın kaydedilir. Kod zaten main'de; hiçbir şey değişmez veya yayımlanmaz.",
-          en: "Your approval is recorded. The code is in main already; nothing is changed or published."
+          tr: "Görev kapanır ve gerekçen saklanır. Kod zaten main'de; hiçbir şey değişmez veya yayımlanmaz.",
+          en: "The task ends and your reason is kept. The code is in main already; nothing is changed or published."
         },
         close_means_open: {
-          tr: "Sonucu onayladığın kaydedilir. Kod henüz main'de değil; kapatmak onu birleştirmez ve yayımlamaz.",
-          en: "Your approval is recorded. The code is not in main yet; closing does not merge or publish it."
+          tr: "Görev kapanır ve gerekçen saklanır. Kod henüz main'de değil; kapatmak onu birleştirmez ve yayımlamaz.",
+          en: "The task ends and your reason is kept. The code is not in main yet; closing does not merge or publish it."
+        },
+        close_means_unknown: {
+          tr: "Görev kapanır ve gerekçen saklanır. Kod değişmez, birleştirilmez, yayımlanmaz.",
+          en: "The task ends and your reason is kept. No code is changed, merged or published."
         },
         btn_close_record: { tr: "Kaydı kapat", en: "Close the record" },
         decision_breached: { tr: "Yazma yasağı ihlali", en: "Write-block breach" },
@@ -2922,7 +2926,7 @@
           }).join(" · "));
         }
         if (item.kind === "awaiting_user") {
-          add(t("brief_close"), t(item.merged_since ? "close_means_merged" : item.on_main ? "close_means_on_main" : "close_means_open"));
+          add(t("brief_close"), t(item.merged_since ? "close_means_merged" : item.on_main ? "close_means_on_main" : item.on_main === false ? "close_means_open" : "close_means_unknown"));
         }
         const wrap = el("div");
         wrap.appendChild(box);

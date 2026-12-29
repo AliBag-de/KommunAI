@@ -30,7 +30,7 @@ from .core import (
     KommunEngine,
 )
 from .db import connect_ro
-from .decision import PARTS
+from .decision import PARTS, brief_error
 from .types import CommandResult
 
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
@@ -140,7 +140,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "look_at": {"type": "string", "description": "What the user should look at or decide, and where; say so if nothing is left to decide"},
             "not_tested": {"type": "string", "description": "What nobody has tried yet, and open points"},
         },
-        {"not_heard_reason": {"type": "string", "description": "Only if no agent can listen: why; the user sees it"}},
+        {"not_heard_reason": {"type": "string", "description": "Only if no agent can listen: why, as a full sentence in the user's language; the user sees it with not_tested"}},
     ),
     _tool(
         "ask_agent",
@@ -383,8 +383,11 @@ class McpServer:
                 "Nobody has listened to these sound files. Call ask_agent with the ability hear, or give not_heard_reason "
                 "if no agent can listen.", {"not_heard": unheard},
             )
+        problem = brief_error(brief)
+        if problem is not None:
+            return _result(EXIT_USAGE, "submit_to_user", problem)
         if unheard:
-            brief["not_tested"] += f" ({len(unheard)}: {reason})"
+            brief["not_tested"] += f" · {reason}"
             summary = f"{summary} [{len(unheard)} sound file(s) not heard by anybody: {reason}]"
         result = engine.pass_turn(args["task_id"], args["agent"], "user", args["round"], args["commit"], summary, brief=brief)
         if result.ok:

@@ -27,18 +27,28 @@ def brief_error(brief: Any) -> str | None:
 
 
 def main_sha(root: Path) -> str | None:
-    for branch in ("main", "master"):
-        try:
-            return _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}").strip()
-        except (OSError, subprocess.SubprocessError):
-            continue
-    return None
+    try:
+        return _git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}").strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 @lru_cache(maxsize=256)
-def contains(root: Path, main: str, commit: str) -> bool:
+def _contains(root: Path, main: str, commit: str) -> bool:
     try:
         _git(root, "merge-base", "--is-ancestor", commit, main)
         return True
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            return False
+        raise
+
+
+def on_main(root: Path, main: str | None, commit: str | None) -> bool | None:
+    """None means unknown. Only a clear answer from Git is remembered."""
+    if main is None or commit is None:
+        return None
+    try:
+        return _contains(root, main, commit)
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None

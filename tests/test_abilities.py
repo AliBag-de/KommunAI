@@ -224,6 +224,7 @@ class Abilities(McpBase):
         sha = git(self.root, "rev-parse", "HEAD")
         self.submit(1, sha)
         self.check(self.review())
+        self.tool("submit_to_user", task_id="T", agent="codex", round=1, commit=sha, summary="done", **{**BRIEF, "not_tested": ""}, not_heard_reason="agy is off", error=True)
         self.tool("submit_to_user", task_id="T", agent="codex", round=1, commit=sha, summary="done", **BRIEF, not_heard_reason="agy is off")
         told = json.dumps([tuple(row) for row in self.sql("SELECT * FROM audit_log")] + [tuple(row) for row in self.sql("SELECT * FROM notifications")])
         self.assertIn("agy is off", told)

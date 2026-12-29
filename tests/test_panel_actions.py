@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -105,6 +106,17 @@ class PanelActionTest(CoreContract):
         self.sql("UPDATE notifications SET payload_json = '{}'")  # As handed over by an older version.
         item = self.state()["pending_decisions"][-1]
         self.assertEqual((item["brief"], item["on_main"], item["merged_since"]), (None, True, False))
+        for broken in ('{"brief": "x"}', '{"brief": {"done": "x"}}', "[]", "1"):
+            self.sql(f"UPDATE notifications SET payload_json = '{broken}'")
+            self.assertIsNone(self.state()["pending_decisions"][-1]["brief"])
+
+    def test_a_silent_git_is_not_taken_for_a_merge(self):
+        git(self.root, "branch", "-f", "main") if git(self.root, "branch", "--show-current") != "main" else None
+        with patch("kommunai.decision._git", side_effect=subprocess.TimeoutExpired("git", 1)):
+            self.awaiting_user()
+            self.assertIsNone(self.state()["pending_decisions"][-1]["on_main"])
+        item = self.state()["pending_decisions"][-1]
+        self.assertEqual((item["on_main"], item["merged_since"]), (True, False))
 
     def test_nothing_changes_without_a_yes(self):
         self.awaiting_user()
