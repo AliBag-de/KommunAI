@@ -87,6 +87,7 @@ _MAX_PREVIOUS_REPORT_CHARS = 20_000
 _SPAWNED_FORBIDDEN_COMMANDS: frozenset[str] = frozenset(
     {
         "init",
+        "setup",
         "agents",
         "check",
         "new",
@@ -2857,7 +2858,7 @@ class KommunEngine:
             return "agent is not allowed"
         model = str(agent_row["configured_model"] or "").strip()
         if not model or model == "unknown":
-            return "agent model is 'unknown' (run 'agents configure' first)"
+            return "agent model is 'unknown' (run 'kommunai setup' first)"
         if require_local and agent_row["locality"] != "local":
             return "agent locality is not 'local' under require_local policy"
         if driver is not None and hasattr(driver, "locality_of") and callable(getattr(driver, "locality_of")):

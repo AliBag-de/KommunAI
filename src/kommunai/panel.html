@@ -1164,6 +1164,7 @@
     .with-face > .avatar { grid-column: 1; grid-row: 1 / span 8; }
     .decision-title { font-size: 17px; font-weight: 700; flex-basis: 100%; }
     .decision-note { color: var(--text); }
+    .setup-team { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
     .decision-item .badge { background: var(--surface); }
     .empty-state.with-art { display: flex; align-items: center; gap: 18px; }
     .empty-state .art { width: 110px; height: 110px; flex: none; }
@@ -1432,6 +1433,24 @@
 
         decision_incomplete: { tr: "Eksik tur kararı", en: "Incomplete round" },
         decision_awaiting: { tr: "Kullanıcı onayı bekliyor", en: "Awaiting user approval" },
+        decision_setup: { tr: "Ekip hazır değil", en: "The team is not ready" },
+        decision_setup_note: {
+          tr: "Şunlar henüz çalışamaz: {agents}. Tek onayla izinleri verilir, modelleri yazılır ve denetlenirler.",
+          en: "These cannot work yet: {agents}. One approval allows them, sets their models and checks them."
+        },
+        decision_setup_empty: {
+          tr: "Bu projede henüz kimse çalışamıyor. Tek onayla bilgisayarındaki ajanlar eklenir, modelleri yazılır ve denetlenirler.",
+          en: "Nobody can work in this project yet. One approval adds the agents on your computer, sets their models and checks them."
+        },
+        decision_setup_error: {
+          tr: "Son denemede sorun çıktı. Nedeni Ekip bölümünde yazıyor.",
+          en: "The last try had a problem. The team section says why."
+        },
+        btn_setup: { tr: "Ekibi hazırla", en: "Prepare the team" },
+        ok_setup: {
+          tr: "Hazırlık başladı. Ajanlar denetleniyor, birkaç dakika sürebilir.",
+          en: "Preparation started. The agents are being checked; this can take a few minutes."
+        },
         decision_breached: { tr: "Yazma yasağı ihlali", en: "Write-block breach" },
         decision_incomplete_note: {
           tr: "Tur {round} zorunlu inceleyen eksikliğiyle kapandı. Düzeltmeye geri gönderebilir veya görevi kapatabilirsiniz.",
@@ -2790,6 +2809,46 @@
             if (item.commands && item.commands.length > 0) {
               li.appendChild(renderCommandsDetails(item.commands, "dec-" + item.task_id));
             }
+          } else if (item.kind === "setup") {
+            const names = item.agents || [];
+            const failed = names.some(function (name) { return agentsById[name] && agentsById[name].check_error; });
+            const setupFb = state.actionFeedback.setup || null;
+            const setupBusy = Boolean(setupFb && setupFb.busy);
+            head.appendChild(badge(t("decision_setup"), failed ? "danger" : "warn"));
+            li.appendChild(head);
+            const team = el("div", "setup-team");
+            (names.length ? names : CHARACTERS).forEach(function (name) { team.appendChild(avatar(name)); });
+            li.appendChild(team);
+            li.appendChild(el("p", "decision-note", names.length
+              ? t("decision_setup_note", { agents: names.join(", ") })
+              : t("decision_setup_empty")));
+            if (failed) {
+              li.appendChild(el("p", "decision-note", t("decision_setup_error")));
+            }
+            const setupBox = el("div", "action-box");
+            const setupBtn = el(
+              "button", "btn btn-primary" + (setupBusy ? " is-busy" : ""),
+              t(setupBusy ? "waiting_windows_confirm" : "btn_setup")
+            );
+            setupBtn.type = "button";
+            setupBtn.disabled = setupBusy;
+            setupBtn.setAttribute("aria-busy", setupBusy ? "true" : "false");
+            setupBtn.dataset.focusKey = "decision-setup";
+            setupBtn.addEventListener("click", function () {
+              sendAction("setup", "decisions", { action: "setup" }, {
+                onSuccess: function () {
+                  delete state.actionFeedback.setup;
+                  state.sectionNotice.decisions = t("ok_setup");
+                }
+              });
+            });
+            setupBox.appendChild(setupBtn);
+            const setupFbNode = renderActionFeedback(setupFb, "setup");
+            if (setupFbNode) {
+              setupBox.appendChild(setupFbNode);
+            }
+            li.appendChild(setupBox);
+            li.appendChild(renderCommandsDetails(item.commands || [], "dec-setup"));
           } else if (item.kind === "breached_agent") {
             head.appendChild(badge(t("decision_breached"), "danger"));
             head.appendChild(el("span", "mono decision-title", item.agent_id));
@@ -3938,9 +3997,9 @@
             uncertain: (data.notifications && data.notifications.uncertain) || 0,
             lockHeld: Boolean(data.lock && data.lock.held),
             notice: state.sectionNotice.decisions,
-            feedback: feedbackSubset(["decision:", "check:"]),
+            feedback: feedbackSubset(["decision:", "check:", "setup"]),
             checkRunning: (data.agents || []).map(function (a) {
-              return [a.agent_id, Boolean(a.check_running), a.configured_model];
+              return [a.agent_id, Boolean(a.check_running), a.configured_model, Boolean(a.check_error)];
             })
           }),
           tasks: tasksSnapshot(data),

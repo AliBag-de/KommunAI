@@ -18,33 +18,29 @@ Kurulumdan sonra `kommunai` veya `python -m kommunai` aynı biçimde çalışır
 
 ## 2. Projede İlk Kurulum
 
-Hedef Git projesinin kök klasöründe (boş klasörse önce `git init` çalıştırın):
+Hedef Git projesinin kök klasöründe (boş klasörse önce `git init` çalıştırın) **tek komut** yeter:
 
 ```powershell
-# 1. coordination/ yapısını ve state.db veritabanını kurar
-#    AGENTS.md, CLAUDE.md ve GEMINI.md içindeki mevcut metni korur
-kommunai init
-
-# 2. Kullanacağınız ajanların modelini tanımlayın (etkileşimli kullanıcı onayı ister)
-kommunai agents configure <ajan-1> --model "<kendi model adın>" --reason "ilk kurulum"
-kommunai agents configure <ajan-2> --model "<kendi model adın>" --reason "ilk kurulum"
-# Yerel model (ör. yerel Ollama ile dsh) için --locality local ekleyin.
-
-# 3. Bu projede izinli ajanları seçin (etkileşimli kullanıcı onayı ister)
-kommunai agents allow <ajan-1>,<ajan-2>
-# Yalnız yerel modellere izin vermek için --require-local ekleyebilirsiniz.
-
-# 4. Her izinli ajanın yazma engelini boş geçici depoda canlı sınayın
-kommunai check <ajan-1>
-kommunai check <ajan-2>
-kommunai agents list
+kommunai setup
 ```
 
-- `kommunai init` sonrasında `coordination/`, `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` commit'lenir; `coordination/.gitignore` yerel veritabanını ve geçici `worktrees/` klasörünü kendiliğinden dışarıda tutar. Raporlar Git geçmişine girer; herkese açık depoya göndermeden önce okunmalıdır.
+Komut `coordination/` yapısını kurar, bilgisayarınızdaki ajanlara izin verir, modellerini yazar ve hepsini aynı anda denetler. Bir kez onay kodu ister ve yazacağı her modeli gösterir. Seçtiğiniz modeller bilgisayarda hatırlanır; sonraki projede yeniden yazmanız gerekmez.
+
+Terminal yerine paneli kullanmak isterseniz proje klasöründe `python -m kommunai.panel` çalıştırın. Proje kurulmamışsa aynı hazırlığı bir Windows penceresinde sorar. Ekip sonradan eksik kalırsa panelde **Ekibi hazırla** düğmesi çıkar.
+
+İsterseniz ajanı veya modeli kendiniz seçin:
+
+```powershell
+kommunai setup --agents claude,codex --model codex=<model adı>
+```
+
+Tek tek ayar için `agents configure`, `agents allow` ve `check` komutları da vardır. Yalnız yerel modellere izin vermek için önce `kommunai agents allow <ajan> --require-local` çalıştırın.
+
+- Kurulumdan sonra `coordination/`, `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` commit'lenir; `coordination/.gitignore` yerel veritabanını ve geçici `worktrees/` klasörünü kendiliğinden dışarıda tutar. Raporlar Git geçmişine girer; herkese açık depoya göndermeden önce okunmalıdır.
 - `kommunai check --all` kayıtlı beş ajanın tamamını dener; izinli olmayan ajan varsa `6` koduyla biter. İzinli ajanları tek tek denemek önerilir.
 - `agy` soğuk açılışta 60–95 sn sürebilir; gerekirse `--timeout 240` verin (varsayılan `180`).
 - Eski v1 `coordination/` klasörü varsa önce açık v1 görevlerini kapatıp `kommunai init --migrate-v1` çalıştırın.
-- `close`, `reopen`, `reassign`, `agents allow/configure/bind`, `init --allow-agents` ve `unlock --force-by-user` komutları terminalde onay kodu ister; kodu yalnız kullanıcı girer.
+- `close`, `reopen`, `reassign`, `agents allow/configure/bind`, `init --allow-agents`, `setup` ve `unlock --force-by-user` komutları terminalde onay kodu ister; kodu yalnız kullanıcı girer.
 
 ## 3. İlk Görev: Baştan Sona Örnek
 

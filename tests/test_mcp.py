@@ -139,7 +139,7 @@ class Mcp(CoreContract):
         denied = self.tool("new_task", error=True, task_id="T", title="Test", spec="sample file.txt",
                            writer="codex", reviewers=["gemini"])
         self.assertEqual(denied["code"], "EXIT_PERMISSION_DENIED")
-        self.assertTrue(any(" agents allow " in line for line in denied["commands_for_user"]))
+        self.assertTrue(any(" setup --agents " in line for line in denied["commands_for_user"]))
 
     def test_old_incomplete_round_offers_no_decision(self):
         self.create()
@@ -172,7 +172,7 @@ class Mcp(CoreContract):
                 self.assertEqual(self.tool("wait_review", error=True, **args)["code"], "EXIT_USAGE")
         self.assertEqual(self.tool("wait_review", error=True, task_id="none", round=1)["code"], "EXIT_NOT_FOUND")
         missing = self.tool("status", error=True, project=str(self.root.parent))
-        self.assertIn(" init", missing["commands_for_user"][0])
+        self.assertIn(" setup", missing["commands_for_user"][0])
 
     def session(self, *messages, env=None):
         raw = b"".join((m if isinstance(m, bytes) else json.dumps(m).encode()) + b"\n" for m in messages)
@@ -212,7 +212,7 @@ class Mcp(CoreContract):
         stopped = self.tool("wait_review", server=server, task_id="T", round=1)
         self.assertEqual(stopped["state"], "NOT_RUNNING")
         self.assertIn("Reviewer 'claude' denied", stopped["reason"])
-        self.assertTrue(any(" agents allow " in line for line in stopped["commands_for_user"]))
+        self.assertTrue(any(" setup --agents " in line for line in stopped["commands_for_user"]))
 
     def test_setup_uses_the_clients_own_command(self):
         runs = []

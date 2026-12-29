@@ -14,6 +14,7 @@ from .core import (
     KommunEngine,
 )
 from .mcp import SETUP_CLIENTS, setup_client
+from .setup import remember_models, run_setup
 from .types import CommandResult
 
 LF = chr(10)
@@ -22,6 +23,7 @@ CR = chr(13)
 _VALUE_TAKING_FLAGS: frozenset[str] = frozenset(
     {
         "--allow-agents",
+        "--agents",
         "--reason",
         "--session",
         "--model",
@@ -136,6 +138,11 @@ def _build_parser() -> _ContractArgumentParser:
     p_init.add_argument("--allow-agents", dest="allow_agents", default=None)
     p_init.add_argument("--require-local", dest="require_local", action="store_true")
     p_init.add_argument("--migrate-v1", dest="migrate_v1", action="store_true")
+
+    p_setup = sub.add_parser("setup", command_label="setup")
+    p_setup.add_argument("--agents", default=None)
+    p_setup.add_argument("--model", action="append", default=[], metavar="AGENT=MODEL")
+    p_setup.add_argument("--timeout", dest="timeout_sec", type=float, default=180.0)
 
     # 3.2 agents
     p_agents = sub.add_parser("agents", command_label="agents")
@@ -344,6 +351,16 @@ def main(argv: list[str] | None = None) -> int:
                 require_local=bool(ns.require_local),
                 migrate_v1=bool(ns.migrate_v1),
             )
+        elif cmd == "setup":
+            pairs = [item.partition("=") for item in ns.model]
+            if any(not agent.strip() or not model.strip() for agent, _, model in pairs) or ns.timeout_sec <= 0:
+                raise _CliUsageError("Use --model <agent>=<model> and a positive --timeout.", command="setup")
+            res = run_setup(
+                engine,
+                agents=None if ns.agents is None else _split_csv_strict(ns.agents, "--agents", "setup"),
+                models={agent.strip(): model.strip() for agent, _, model in pairs},
+                timeout_sec=float(ns.timeout_sec),
+            )
         elif cmd == "agents":
             sub_cmd = getattr(ns, "agents_cmd", None)
             if not sub_cmd:
@@ -372,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
                     locality=ns.locality,
                     reason=str(ns.reason),
                 )
+                if res.ok:
+                    remember_models({res.data["agent_id"]: res.data["model"]})
             else:
                 raise _CliUsageError(f"Unknown 'agents' subcommand '{sub_cmd}'.", command="agents")
         elif cmd == "check":

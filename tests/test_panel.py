@@ -933,7 +933,7 @@ class PanelTest(Repo):
             with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
                 rc = panel.main(["--root", str(empty_root), "--no-browser"])
             self.assertEqual(rc, panel.EXIT_NOT_INITIALIZED)
-            self.assertIn("coordination/state.db", stderr_buf.getvalue())
+            self.assertIn("git init", stderr_buf.getvalue())
             self.assertEqual(list(empty_root.iterdir()), [])
 
 
