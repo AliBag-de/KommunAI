@@ -3114,10 +3114,17 @@
       function fold(cls, key, openAtFirst) {
         const details = el("details", "fold " + cls);
         details.open = key in state.detailsOpenMap ? state.detailsOpenMap[key] : Boolean(openAtFirst);
+        details.dataset.foldKey = key;
         const head = el("summary", "fold-head");
         head.dataset.focusKey = "fold-" + key;
         head.addEventListener("click", function () {
           state.detailsOpenMap[key] = !details.open;
+          // Somebody reads here: a new round must not close the rows around it.
+          let around = details.open ? null : details.parentElement.closest(".fold");
+          while (around) {
+            state.detailsOpenMap[around.dataset.foldKey] = true;
+            around = around.parentElement.closest(".fold");
+          }
         });
         details.appendChild(head);
         return { details: details, head: head };
@@ -3418,7 +3425,9 @@
         const rounds = (task.rounds || []).slice().reverse();
         const shownRounds = 5;
         const older = rounds.length > shownRounds
-          ? fold("older-rounds", "older-" + task.task_id, false)
+          ? fold("older-rounds", "older-" + task.task_id, rounds.slice(shownRounds).some(function (round) {
+            return state.detailsOpenMap["round-" + task.task_id + "-" + round.round_num];
+          }))
           : null;
         if (older) {
           older.head.textContent = t("older_rounds", { n: rounds.length - shownRounds });
