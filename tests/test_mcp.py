@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -231,6 +232,51 @@ class Mcp(CoreContract):
                                 sys.executable, "-P", "-m", "kommunai.mcp"])
         self.assertNotIn("PYTHONPATH", options["env"])
         self.assertIn("mcp add --scope user kommunai", asked[0])
+
+    def test_setup_adds_one_entry_to_the_dsh_settings(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = home / "cordis.patch.yml"
+        accept = True
+
+        def run(argv, **options):
+            shown = path.read_text(encoding="utf-8") if "--dump-config" in argv and accept else ""
+            return SimpleNamespace(returncode=0, stdout="- id: mcp-kommunai\n" if "mcp-kommunai" in shown else "", stderr="")
+
+        def setup(confirm=lambda _: True):
+            return setup_client("dsh", confirm, run)
+
+        def change_file(_):
+            path.write_text("- id: other\n", encoding="utf-8")
+            return True
+
+        self.enterContext(patch("kommunai.drivers.base.resolve_command", lambda name: [name + ".exe"]))
+        self.enterContext(patch.dict(os.environ, DSH_HOME=str(home)))
+        self.check(setup(lambda _: False), 6)
+        accept = False
+        self.check(setup(), 10)
+        self.assertEqual(list(home.iterdir()), [])
+        accept = True
+        entry = {"id": "mcp-kommunai", "name": "@deepseek-ai/dsh-mcp-client", "config": {
+            "serverName": "kommunai", "transport": "stdio", "command": sys.executable, "args": ["-P", "-m", "kommunai.mcp"]}}
+        for before, kept in ((None, ""), ("# note\n[]\n", "# note\n"), ("- id: a\n  config: {}", "- id: a\n  config: {}\n")):
+            path.unlink(missing_ok=True)
+            if before:
+                path.write_text(before, encoding="utf-8")
+            self.check(setup())
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith(kept + "- insert: ["))
+            self.assertEqual(json.loads(text[len(kept) + len("- insert: "):]), [entry])
+        self.check(setup(lambda _: self.fail("asked")), 5)
+        for refused in ("{a: 1}\n", "[{id: a}]\n"):
+            path.write_text(refused, encoding="utf-8")
+            self.check(setup(lambda _: self.fail("asked")), 5)
+            self.assertEqual(path.read_text(encoding="utf-8"), refused)
+        path.unlink()
+        self.check(setup(change_file), 5)
+        self.assertEqual(path.read_text(encoding="utf-8"), "- id: other\n")
+        accept = False
+        self.check(setup(), 10)
+        self.assertEqual(path.read_text(encoding="utf-8"), "- id: other\n")
 
 
 for _name in dir(CoreContract):
