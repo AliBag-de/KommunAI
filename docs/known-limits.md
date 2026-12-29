@@ -25,3 +25,4 @@
 | LOW | İki projede `setup` aynı anda onaylanır | Bilgisayarda hatırlanan modellerden biri kaybolabilir; projelerin ayarı doğrudur | Sonraki `setup` onayında modeli kontrol et | I22, 1. tur, Codex |
 | LOW | Proje klasörünün adı bölünmez boşluk gibi görünmez bir işaretle biter | `setup` klasörü Git kökü saymaz ve hiçbir şey yazmadan durur | Klasörün adını düzelt | I22, 3. tur, Codex |
 | LOW | Ekip bölümünde bir form alanı açıkken kullanım sıfırlanır | O bölümdeki yüzde, alandan çıkana kadar eski kalır; atölyedeki doğrudur | Alandan çık veya atölyeye bak | I23, 2. tur, Codex |
+| LOW | "Yalnız yerel" kuralı ilk sorgu sürerken açılır ve aynı sorgu bitmeden kapatılır | Ollama bulut modelleri listede en çok beş dakika eksik kalabilir | Bekle veya modelin adını elle yaz | I23, 4. tur, Codex (Codex: MEDIUM) |
