@@ -338,6 +338,8 @@ class Providers:
                 list(pool.map(ask, self._sources))
         finally:
             with self._lock:
+                # The rule came during this round: something may not have been asked.
+                self._asked_local_only = self._asked_local_only or self._local_only
                 self._running = False
 
 

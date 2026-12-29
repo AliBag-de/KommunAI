@@ -162,6 +162,25 @@ class Refresh(unittest.TestCase):
         self.settled(shown)
         self.assertEqual(calls[1:], [("agy", False), ("dsh", False)])
 
+    def test_rule_during_the_last_query_leads_to_a_new_round(self):
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def last(local_only):
+            started.set()
+            release.wait(10)
+            calls.append(local_only())
+            return providers._info([], None)
+
+        shown = Providers({"dsh": last})
+        shown.add_to(self.state())
+        started.wait(10)
+        shown.add_to(self.state(True))
+        release.set()
+        self.settled(shown, True)
+        self.settled(shown)
+        self.settled(shown)
+        self.assertEqual(calls, [True, False])
+
     def test_figures_that_are_over_are_hidden(self):
         now = [_limit_at(-60), _limit_at(600)]
         shown = Providers({"claude": lambda _: providers._info([], now)})
