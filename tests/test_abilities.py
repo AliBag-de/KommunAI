@@ -8,6 +8,7 @@ from kommunai import abilities, background
 from kommunai.drivers.base import AgentAnswer, CliDriver
 from kommunai.types import ProcessResult
 from tests.support import git
+from tests.test_core import BRIEF
 from tests.test_mcp import Mcp as McpBase
 
 
@@ -202,7 +203,7 @@ class Abilities(McpBase):
         self.submit(1, sha)
         self.check(self.review())
         hand_over = dict(task_id="T", agent="codex", round=1, commit=sha, summary="done")
-        self.assertEqual(self.tool("submit_to_user", error=True, **hand_over)["not_heard"], ["bell.wav"])
+        self.assertEqual(self.tool("submit_to_user", error=True, **hand_over, **BRIEF)["not_heard"], ["bell.wav"])
 
         job = self.ask()["job"]
         self.work(job, Listener("CANNOT"))
@@ -213,7 +214,7 @@ class Abilities(McpBase):
         git(self.root, "commit", "-qam", "changed")
         changed = git(self.root, "rev-parse", "HEAD")
         self.assertEqual(abilities.unheard_sounds(self.root, "T", changed), ["bell.wav"])
-        self.tool("submit_to_user", **hand_over)
+        self.tool("submit_to_user", **hand_over, **BRIEF)
 
     def test_reason_reaches_the_user(self):
         self.create()
@@ -223,7 +224,7 @@ class Abilities(McpBase):
         sha = git(self.root, "rev-parse", "HEAD")
         self.submit(1, sha)
         self.check(self.review())
-        self.tool("submit_to_user", task_id="T", agent="codex", round=1, commit=sha, summary="done", not_heard_reason="agy is off")
+        self.tool("submit_to_user", task_id="T", agent="codex", round=1, commit=sha, summary="done", **BRIEF, not_heard_reason="agy is off")
         told = json.dumps([tuple(row) for row in self.sql("SELECT * FROM audit_log")] + [tuple(row) for row in self.sql("SELECT * FROM notifications")])
         self.assertIn("agy is off", told)
 

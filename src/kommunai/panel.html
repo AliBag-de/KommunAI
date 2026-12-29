@@ -641,6 +641,11 @@
       font-size: 13px;
     }
 
+    .brief { margin: 8px 0 4px; font-size: 14px; line-height: 1.5; }
+    .brief dt { font-weight: 700; margin-top: 8px; }
+    .brief dd { margin: 0; max-width: 68ch; overflow-wrap: anywhere; }
+    .brief-ask { border-left: 4px solid #a06bff; padding-left: 10px; }
+
     .link-btn {
       background: none;
       border: 1px solid var(--border-strong);
@@ -1500,14 +1505,36 @@
           tr: "Hazırlık başladı. Ajanlar denetleniyor, birkaç dakika sürebilir.",
           en: "Preparation started. The agents are being checked; this can take a few minutes."
         },
+        decision_merged: { tr: "Zaten main'de", en: "Already in main" },
+        brief_done: { tr: "Ne yapıldı", en: "What was done" },
+        brief_look_at: { tr: "Senden beklenen", en: "What is asked of you" },
+        brief_not_tested: { tr: "Denenmedi", en: "Not tried yet" },
+        brief_reviews: { tr: "İnceleyenler", en: "Reviewers" },
+        brief_close: { tr: "Kapatırsan", en: "If you close it" },
+        brief_missing: {
+          tr: "Yazar bu iş için anlaşılır bir açıklama bırakmamış. Karar vermeden önce işi yürüten ajana \"{task} ne yaptı, neye bakmalıyım?\" diye sorabilirsin.",
+          en: "The writer left no plain explanation. Before you decide you can ask the agent that runs this work: \"What did {task} do, what should I look at?\""
+        },
+        brief_technical: { tr: "Yazarın teknik notu", en: "Technical note of the writer" },
+        brief_clean: { tr: "{agent}: hata bulmadı", en: "{agent}: found nothing" },
+        brief_found: { tr: "{agent}: {list} not", en: "{agent}: {list} notes" },
+        close_means_merged: {
+          tr: "Bu iş sana gönderildikten sonra main'e birleştirilmiş. Kapatmak yalnız kaydı bitirir. Birleştirmeyi sen onaylamadıysan geri gönder.",
+          en: "This was merged into main after it was handed to you. Closing only ends the record. If you did not approve the merge, send it back."
+        },
+        close_means_on_main: {
+          tr: "Sonucu onayladığın kaydedilir. Kod zaten main'de; hiçbir şey değişmez veya yayımlanmaz.",
+          en: "Your approval is recorded. The code is in main already; nothing is changed or published."
+        },
+        close_means_open: {
+          tr: "Sonucu onayladığın kaydedilir. Kod henüz main'de değil; kapatmak onu birleştirmez ve yayımlamaz.",
+          en: "Your approval is recorded. The code is not in main yet; closing does not merge or publish it."
+        },
+        btn_close_record: { tr: "Kaydı kapat", en: "Close the record" },
         decision_breached: { tr: "Yazma yasağı ihlali", en: "Write-block breach" },
         decision_incomplete_note: {
           tr: "Tur {round} zorunlu inceleyen eksikliğiyle kapandı. Düzeltmeye geri gönderebilir veya görevi kapatabilirsiniz.",
           en: "Round {round} closed with a missing mandatory review. Send it back for fixes or close the task."
-        },
-        decision_awaiting_note: {
-          tr: "Tur {round} incelemesi sonrası görev kararınızı bekliyor. Görevi kapatabilir veya düzeltmeye geri gönderebilirsiniz.",
-          en: "Task is awaiting your decision after round {round}. Close the task or send it back for fixes."
         },
         decision_breached_note: {
           tr: "Ajan ({model}) yazma denetimini ihlal etti. Yalnız yeni ve temiz bir doğrulama bu durumu kaldırır.",
@@ -2442,7 +2469,7 @@
 
       function buildScene(data) {
         const tasks = (data.tasks || []).filter(function (task) { return task.status !== "CLOSED"; });
-        const decisions = (data.pending_decisions || []).filter(function (item) { return item.task_id; });
+        const decisions = (data.pending_decisions || []).filter(function (item) { return item.task_id && !item.merged_since; });
         const mail = decisions.map(function (item) { return item.task_id; });
         const seats = (data.agents || []).map(function (ag) {
           const seat = { id: ag.agent_id, mood: ag.allowed ? "idle" : "away", task: "", parcels: [], usage: ag.allowed ? ag.usage : null };
@@ -2671,7 +2698,8 @@
       }
 
       function announceDecisions(data) {
-        const items = data.pending_decisions || [];
+        // A task that was merged meanwhile needs no decision, only its record is open.
+        const items = (data.pending_decisions || []).filter(function (item) { return !item.merged_since; });
         const keys = items.map(function (item) {
           return [item.kind, item.task_id || item.agent_id || "", item.round_num || 0, item.job || ""].join("|");
         });
@@ -2868,6 +2896,52 @@
         return box;
       }
 
+      function buildBrief(item, task) {
+        const box = el("dl", "brief");
+        const add = function (label, text, cls) {
+          box.appendChild(el("dt", "", label));
+          box.appendChild(el("dd", cls || "", text));
+        };
+        const round = ((task && task.rounds) || []).find(function (entry) { return entry.round_num === item.round_num; });
+        if (item.brief) {
+          ["done", "look_at", "not_tested"].forEach(function (name) {
+            if (item.brief[name]) {
+              add(t("brief_" + name), item.brief[name], name === "look_at" ? "brief-ask" : "");
+            }
+          });
+        } else if (item.kind === "awaiting_user") {
+          add(t("brief_look_at"), t("brief_missing", { task: item.task_id }), "brief-ask");
+        }
+        if (round && round.reports && round.reports.length) {
+          add(t("brief_reviews"), round.reports.map(function (report) {
+            const counts = ["HIGH", "MEDIUM", "LOW"].map(function (severity) {
+              const n = (report.findings || []).filter(function (finding) { return finding.severity === severity; }).length;
+              return n ? n + " " + labelSeverity(severity).toLocaleLowerCase(LANG) : "";
+            }).filter(Boolean).join(", ");
+            return t(counts ? "brief_found" : "brief_clean", { agent: report.agent_id, list: counts });
+          }).join(" · "));
+        }
+        if (item.kind === "awaiting_user") {
+          add(t("brief_close"), t(item.merged_since ? "close_means_merged" : item.on_main ? "close_means_on_main" : "close_means_open"));
+        }
+        const wrap = el("div");
+        wrap.appendChild(box);
+        if (!item.brief && round && round.writer_summary) {
+          const key = "brief-note-" + item.task_id;
+          const note = el("details", "tech-details");
+          note.open = Boolean(state.detailsOpenMap[key]);
+          note.addEventListener("toggle", function () {
+            state.detailsOpenMap[key] = note.open;
+          });
+          const head = el("summary", "tech-toggle", t("brief_technical"));
+          head.dataset.focusKey = key;
+          note.appendChild(head);
+          note.appendChild(el("p", "decision-note", round.writer_summary));
+          wrap.appendChild(note);
+        }
+        return wrap;
+      }
+
       function renderDecisions(data) {
         const items = data.pending_decisions || [];
         const uncertain = (data.notifications && data.notifications.uncertain) || 0;
@@ -2918,8 +2992,8 @@
             li.tabIndex = -1;
             li.appendChild(avatar(owner ? owner.writer_id : "", "avatar-big"));
             head.appendChild(badge(
-              t(isIncomplete ? "decision_incomplete" : "decision_awaiting"),
-              isIncomplete ? "danger" : "warn"
+              t(isIncomplete ? "decision_incomplete" : item.merged_since ? "decision_merged" : "decision_awaiting"),
+              isIncomplete ? "danger" : item.merged_since ? "ok" : "warn"
             ));
             head.appendChild(el("span", "mono", item.task_id));
             head.appendChild(el("span", "decision-title", item.title));
@@ -2931,11 +3005,10 @@
             });
             head.appendChild(openBtn);
             li.appendChild(head);
-            li.appendChild(el(
-              "p",
-              "decision-note",
-              t(isIncomplete ? "decision_incomplete_note" : "decision_awaiting_note", { round: item.round_num })
-            ));
+            if (isIncomplete) {
+              li.appendChild(el("p", "decision-note", t("decision_incomplete_note", { round: item.round_num })));
+            }
+            li.appendChild(buildBrief(item, owner));
 
             // A draft written for one round must not be sent for the next one.
             const turnKey = item.task_id + ":" + item.round_num;
@@ -2971,7 +3044,7 @@
             const closeBtn = el(
               "button",
               "btn btn-primary" + (closeBusy ? " is-busy" : ""),
-              closeBusy ? t("waiting_windows_confirm") : t("btn_close_task")
+              t(closeBusy ? "waiting_windows_confirm" : item.merged_since ? "btn_close_record" : "btn_close_task")
             );
             closeBtn.type = "button";
             closeBtn.disabled = isBusy || !canClose;

@@ -32,6 +32,7 @@ I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modelle
 | [I23](../tasks/I23.md) | Panelde model listesi ve kullanım | Claude | Codex | - | I20, I22 |
 | [I24](../tasks/I24.md) | İşi yapabilen ajana verme | Claude | Codex | - | I18, I22 |
 | [I25](../tasks/I25.md) | Yazarı doğru ayarla başlatma, panelden devir, ses | Claude | Codex | - | I22, I24 |
+| [I26](../tasks/I26.md) | Anlaşılır karar kartı | Claude | Codex | - | I25 |
 
 Gemini CLI 28.12.2026'da kullanıcı kararıyla şimdilik devre dışı. I14'ün kalanını DeepSeek yazıyor.
 

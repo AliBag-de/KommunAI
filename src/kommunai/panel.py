@@ -21,6 +21,7 @@ import webbrowser
 from kommunai import background, db, reports
 from kommunai._win32 import is_process_alive_and_matching
 from kommunai.core import CODE_NAMES
+from kommunai.decision import contains, main_sha
 from kommunai.abilities import abilities_of
 from kommunai.providers import Providers
 from kommunai.setup import not_ready
@@ -390,6 +391,12 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 "GROUP BY task_id, round_num"
             ).fetchall()
 
+            handed_rows = conn.execute(
+                "SELECT n.task_id, n.payload_json FROM notifications n "
+                "JOIN tasks t ON t.task_id = n.task_id AND t.current_round = n.round_num "
+                "WHERE n.event_type = 'USER_APPROVAL_NEEDED' AND t.status = 'AWAITING_USER'"
+            ).fetchall()
+
             # Blind review enforcement (Rule 12): never query submissions for REVIEWING rounds.
             submission_rows = conn.execute(
                 "SELECT s.submission_id, s.task_id, s.round_num, s.agent_id, "
@@ -410,6 +417,13 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
     finally:
         conn.close()
 
+    handed: dict[str, dict[str, Any]] = {}
+    for row in handed_rows:
+        try:
+            handed[str(row["task_id"])] = dict(json.loads(row["payload_json"]))
+        except (ValueError, TypeError):
+            continue
+
     notif_counts = {str(r["state"]): int(r["cnt"]) for r in notif_rows}
 
     if lock_row is not None:
@@ -428,6 +442,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
         }
 
     root = Path(db_path).resolve().parent.parent
+    main_commit = main_sha(root) if any(str(row["status"]) == "AWAITING_USER" for row in task_rows) else None
     agents_list: list[dict[str, Any]] = []
     for row in agent_rows:
         check_running = background.job_alive(check_log(root, str(row["agent_id"])))
@@ -745,8 +760,17 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                     }
                 )
             elif status == "AWAITING_USER":
+                given = handed.get(tid, {})
+                commit = current_round_obj["commit_sha"] if current_round_obj is not None else None
+                on_main = None not in (main_commit, commit) and contains(root, main_commit, commit)
                 pending_decisions.append(
                     {
+                        "brief": {
+                            name: _mask_user_paths(str(text)) for name, text in (given.get("brief") or {}).items()
+                        } or None,
+                        "on_main": on_main,
+                        # On main only since the user got it: what is left is the record.
+                        "merged_since": on_main and given.get("on_main") is False,
                         "kind": "awaiting_user",
                         "task_id": tid,
                         "title": title,
@@ -779,6 +803,8 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 }
             )
 
+    # What only needs its record closed comes last.
+    pending_decisions.sort(key=lambda item: bool(item.get("merged_since")))
     project_name = root.name
 
     return {

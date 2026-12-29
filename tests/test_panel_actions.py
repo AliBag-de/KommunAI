@@ -10,6 +10,7 @@ from unittest.mock import patch
 from kommunai import _win32, background, panel
 from kommunai.core import KommunEngine
 from kommunai.panel_actions import PanelActions, check_log, review_log
+from tests.support import git
 from tests.test_core import Contract as CoreContract
 
 
@@ -63,7 +64,7 @@ class PanelActionTest(CoreContract):
         self.new()
         self.check(self.handoff())
         self.check(self.review())
-        self.check(self.engine().pass_turn("T", "codex", "user", 1, self.sha, "ready"))
+        self.check(self.engine().pass_turn("T", "codex", "user", 1, self.sha, "ready", brief={"done": "Bitti", "look_at": "Ekrana bak", "not_tested": "Telefon"}))
 
     def test_close_and_reopen(self):
         self.awaiting_user()
@@ -77,6 +78,33 @@ class PanelActionTest(CoreContract):
         self.act("close", task_id="T", round=2, reason="ok", lang="en")
         self.assertIn("Close this task?", self.dialogs[-1])
         self.assertEqual(self.one("SELECT status FROM tasks"), ("CLOSED",))
+
+    def test_the_user_gets_an_explanation(self):
+        self.new()
+        self.check(self.handoff())
+        self.check(self.review())
+        good = {"done": "Bitti", "look_at": "Ekrana bak", "not_tested": "Telefon"}
+        for bad in (None, {}, {**good, "done": " "}, {**good, "look_at": "a\nb"}, {**good, "not_tested": "x" * 601}, {**good, "more": "x"}):
+            with self.subTest(bad):
+                self.check(self.engine().pass_turn("T", "codex", "user", 1, self.sha, "ready", brief=bad), 2)
+        self.assertEqual(self.one("SELECT status FROM tasks"), ("OPEN",))
+        self.check(self.engine().pass_turn("T", "codex", "user", 1, self.sha, "ready", brief=good))
+        self.assertEqual(self.state()["pending_decisions"][-1]["brief"], good)
+        self.act("close", task_id="T", round=1, reason="ok")
+        self.assertIn("kod değişmez", self.dialogs[-1])
+
+    def test_a_task_merged_after_the_hand_over_is_only_a_record(self):
+        git(self.root, "checkout", "-qb", "side")
+        git(self.root, "branch", "-f", "main", git(self.root, "commit-tree", "HEAD^{tree}", "-m", "other"))
+        self.awaiting_user()
+        item = self.state()["pending_decisions"][-1]
+        self.assertEqual((item["on_main"], item["merged_since"]), (False, False))
+        git(self.root, "branch", "-f", "main", self.sha)
+        item = self.state()["pending_decisions"][-1]
+        self.assertEqual((item["on_main"], item["merged_since"]), (True, True))
+        self.sql("UPDATE notifications SET payload_json = '{}'")  # As handed over by an older version.
+        item = self.state()["pending_decisions"][-1]
+        self.assertEqual((item["brief"], item["on_main"], item["merged_since"]), (None, True, False))
 
     def test_nothing_changes_without_a_yes(self):
         self.awaiting_user()

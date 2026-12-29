@@ -15,6 +15,9 @@ from tests.windows import exited
 OWNERS = "runner_pid, runner_started_at, active_pid, active_pid_started_at, claim_token"
 
 
+BRIEF = {"done": "Bitti", "look_at": "Ekrana bak", "not_tested": "Telefon"}
+
+
 class Contract(Repo):
     def engine(self):
         return KommunEngine(self.root, drivers=self.drivers, confirm_fn=lambda _: True)
@@ -44,7 +47,7 @@ class Contract(Repo):
                                    list(mandatory), list(optional), True))
 
     def handoff(self, target="review", sha=None):
-        return self.engine().pass_turn("T", "codex", target, 1, sha or self.sha, "ready")
+        return self.engine().pass_turn("T", "codex", target, 1, sha or self.sha, "ready", brief=BRIEF)
 
     def start(self, *args):
         self.new(*args)

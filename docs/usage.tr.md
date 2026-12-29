@@ -71,7 +71,8 @@ kommunai review T01
 - **Temizse:** incelenen tam commit ile kullanıcı onayına devredin (düzeltme olduysa son tur numarasını verin):
 
 ```powershell
-kommunai pass T01 --from <yazan> --to-user --expected-round 1 --commit $sha --summary "İnceleme temiz"
+kommunai pass T01 --from <yazan> --to-user --expected-round 1 --commit $sha --summary "İnceleme temiz" `
+  --done "Tabloyu Excel dosyasına aktarabiliyorsun" --look-at "Raporlar sayfasında Dışa aktar düğmesini dene" --not-tested "Çok büyük tablolar"
 ```
 
 Kullanıcı sonucu denetleyip kapatır veya yeni tur açar (etkileşimli onay ister):

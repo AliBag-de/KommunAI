@@ -180,7 +180,7 @@ Yeni bir görev oluşturur ve **1. turu (`round_num = 1`, `state = 'WRITING'`) a
 Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
 - **Kullanım (2 Ayrı Yol):**
   1. **İncelemeye Devir:** `kommunai pass <TASK-ID> --from <writer_id> --to-review --expected-round <N> --commit <40-hex-sha> --summary "<one-line>"`
-  2. **Kullanıcı Onayına Devir:** `kommunai pass <TASK-ID> --from <writer_id> --to-user --expected-round <N> --commit <40-hex-sha> --summary "<one-line>"`
+  2. **Kullanıcı Onayına Devir:** `kommunai pass <TASK-ID> --from <writer_id> --to-user --expected-round <N> --commit <40-hex-sha> --summary "<one-line>" --done "<...>" --look-at "<...>" --not-tested "<...>"`
 - **Zorunlu Kurallar, Git Çözümlemesi ve `BEGIN IMMEDIATE` Atomik İşlemi:**
   - `--expected-round <N>` **zorunludur** ve komut çağrıldığı andaki `tasks.current_round` değerini ifade eder. `--summary` tek satır olmalıdır (satır sonu içeremez -> `EXIT_USAGE` = 2).
   - **Git Commit ve Ağaç Doğrulaması (Her İki Yolda):** `--commit` tam 40 küçük hex karakter (`^[0-9a-f]{40}$`) biçiminde olmalı (`EXIT_USAGE` = 2) ve depoda gerçek bir commit nesnesi olduğu `resolved_commit = git rev-parse --verify --quiet <commit>^{commit}` ile doğrulanmalıdır. Nesne bulunamazsa **veya Git'in çözdüğü `resolved_commit` kimliği verilen `--commit` kimliğiyle birebir aynı değilse (örneğin açıklamalı bir etiket / annotated tag nesnesi verildiyse)** iki yolda da `EXIT_NOT_FOUND` (`4`) döner. Karşılık gelen 40-hex ağaç kimliği `tree_sha` doğrudan `git rev-parse <commit>^{tree}` ile Git'ten çözülür.
@@ -203,6 +203,7 @@ Sırayı yazardan incelemeye veya kullanıcı onayına atomik olarak devreder.
   - **Yol B (`--to-user`) Geçişi (Kural 2 Koruması — Kayıtlı Tur Kimliğiyle Eşleştirme):**
     - `rounds(task_id, N).state` **kesinlikle `'REVIEWED'` olmalıdır** (`WRITING`, `REVIEWING` veya `INCOMPLETE` iken `--to-user` çağrılamaz -> `EXIT_CONFLICT` = 5).
     - `--commit` değeri `rounds(task_id, N).commit_sha` ile **ve** Git'ten çözülen `tree_sha` değeri `rounds(task_id, N).tree_sha` ile **birebir aynı olmalıdır** (temiz incelemeden sonra değiştirilmiş yeni bir commit incelemeden kullanıcıya sunulamaz -> `EXIT_CONFLICT` = 5).
+    - **Kullanıcı açıklaması zorunludur:** `--done` (ne yapıldı), `--look-at` (kullanıcı neye bakmalı veya karar vermeli, nerede) ve `--not-tested` (ne denenmedi) kullanıcının dilinde, teknik olmayan, tek satırlık, 1-600 karakterlik metinlerdir. Eksik veya geçersizse `EXIT_USAGE` (2) döner ve görev değişmez. Metinler ve commit'in o anda `main` içinde olup olmadığı (`on_main`) `USER_APPROVAL_NEEDED` bildiriminde saklanır; panel bunları karar kartında gösterir. Commit devirden sonra `main`'e girdiyse kart "Zaten main'de" der, ses çalmaz ve en sonda durur.
     - Aynı işlemde `tasks.status = 'AWAITING_USER'`, `tasks.turn_role = 'USER'`, `tasks.turn_owner = NULL` yapılır ve `USER_APPROVAL_NEEDED` bildirimi oluşturulur.
   - `COMMIT` sonrasında `coordination/tasks/<TASK-ID>.md` görünümü üretilir.
 - **Çıktı:** `PASSED <TASK-ID> round=<target_round> task_status=<OPEN|AWAITING_USER> round_state=<REVIEWING|REVIEWED> turn_role=<REVIEWERS|USER> commit=<commit_sha>`
@@ -341,7 +342,7 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 | `start_writing` | `lock` |
 | `submit_for_review` | varsa kendi kilidini bırakır, `pass --to-review`, sonra incelemeyi arka planda başlatır; hemen döner |
 | `wait_review` | en çok 45 saniye bekler; tur kapandıysa raporların tamamını, kapanmadıysa `RUNNING` döner; rapor sızdırmaz |
-| `submit_to_user` | `pass --to-user`; görevdeki bir ses dosyasını kimse dinlemediyse durur (`not_heard_reason` ile geçilir, nedeni kullanıcı görür) |
+| `submit_to_user` | `pass --to-user`; `done`, `look_at`, `not_tested` zorunludur (3.7); görevdeki bir ses dosyasını kimse dinlemediyse durur (`not_heard_reason` ile geçilir, nedeni kullanıcı görür) |
 | `let_agent_write` | Görevin yazarı başka bir ajansa kilidi alır ve onu kendi modeli ve ayarıyla arka planda başlatır; hemen döner |
 | `ask_agent` | Yapamadığı işi (ses dinleme, resme bakma, resim üretme) yapabilen izinli ajana verir; hemen döner |
 | `wait_answer` | `ask_agent` veya `let_agent_write` işinin cevabını en çok 45 saniye bekler |

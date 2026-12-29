@@ -218,6 +218,12 @@ def _build_parser() -> _ContractArgumentParser:
     p_pass.add_argument("--expected-round", required=True, type=int, dest="expected_round")
     p_pass.add_argument("--commit", required=True, dest="commit_sha")
     p_pass.add_argument("--summary", required=True)
+    for name, text in (
+        ("--done", "for the user, in plain words: what they get"),
+        ("--look-at", "for the user: what to look at or decide, and where"),
+        ("--not-tested", "for the user: what nobody has tried yet"),
+    ):
+        p_pass.add_argument(name, default=None, help=f"needed with --to-user; {text}")
 
     # 3.8 review
     p_review = sub.add_parser("review", command_label="review")
@@ -449,6 +455,10 @@ def main(argv: list[str] | None = None) -> int:
                 expected_round=int(ns.expected_round),
                 commit_sha=str(ns.commit_sha),
                 summary=str(ns.summary),
+                brief={
+                    name: value for name, value in
+                    (("done", ns.done), ("look_at", ns.look_at), ("not_tested", ns.not_tested)) if value is not None
+                },
             )
         elif cmd == "review":
             res = engine.run_review(

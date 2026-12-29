@@ -34,6 +34,7 @@ TEXT = {
         "check": "Ajan denetlensin mi? (Ajan bir kez çalıştırılır.)",
         "resume_review": "İnceleme sürdürülsün mü? (İnceleyen ajanlar çalıştırılır.)",
         "reassign": "İş başka ajana verilsin mi?",
+        "effect": "Sonuç", "close_effect": "Yalnız kayıt kapanır; kod değişmez, birleştirilmez, yayımlanmaz.",
         "writer": "Yazacak", "reviewers": "İnceleyecekler",
         "released": "Yazma kilidi kaldırılacak; eski yazar hâlâ çalışıyorsa önce onu durdur",
         "setup": "Bu ajanlara projede çalışma izni verilsin mi? (Modelleri yazılır, her biri bir kez çalıştırılıp denetlenir.)",
@@ -55,6 +56,7 @@ TEXT = {
         "check": "Check this agent? (The agent is run once.)",
         "resume_review": "Resume this review? (The reviewing agents are run.)",
         "reassign": "Give this task to another agent?",
+        "effect": "Effect", "close_effect": "Only the record is closed; no code is changed, merged or published.",
         "writer": "Writer", "reviewers": "Reviewers",
         "released": "The writer lock will be removed; stop the old writer first if it still works",
         "setup": "Allow these agents to work in this project? (Their models are set; each is run and checked once.)",
@@ -287,6 +289,8 @@ class PanelActions:
             (words["state"], words[state]),
             (words["commit"], (commit or "-")[:10]),
         ]
+        if request.get("action") == "close":
+            lines.append((words["effect"], words["close_effect"]))
         return lines + ([(words["reason"], request["reason"])] if "reason" in request else [])
 
     @classmethod

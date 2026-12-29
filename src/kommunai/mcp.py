@@ -30,6 +30,7 @@ from .core import (
     KommunEngine,
 )
 from .db import connect_ro
+from .decision import PARTS
 from .types import CommandResult
 
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
@@ -46,7 +47,7 @@ INSTRUCTIONS = (
     "Loop: commit a task document, new_task, start_writing, write, test and commit, "
     "submit_for_review, then call wait_review until it stops returning RUNNING. "
     "Check every finding yourself, fix it or say why not, commit, and submit again with the "
-    "round that was just reviewed. When the reviews are clean, call submit_to_user. "
+    "round that was just reviewed. When the reviews are clean, call submit_to_user and explain the work there in plain words. "
     "If status shows an allowed agent with an unknown model or an unverified write block, ask the user to "
     "run the single command `kommunai setup` in the project, or press the setup button in the panel; it "
     "allows, configures and checks all agents with one confirmation. "
@@ -131,8 +132,14 @@ TOOLS: tuple[dict[str, Any], ...] = (
     _tool(
         "submit_to_user",
         "Hand the reviewed, clean commit to the user for the final decision. Sound files of the task must have been heard "
-        "with ask_agent first.",
-        _HANDOFF,
+        "with ask_agent first. The user reads done, look_at and not_tested in the panel and knows nothing else: write them in the "
+        "user's language, in short plain sentences, without code, file or test names.",
+        {
+            **_HANDOFF,
+            "done": {"type": "string", "description": "What the user gets from this task"},
+            "look_at": {"type": "string", "description": "What the user should look at or decide, and where; say so if nothing is left to decide"},
+            "not_tested": {"type": "string", "description": "What nobody has tried yet, and open points"},
+        },
         {"not_heard_reason": {"type": "string", "description": "Only if no agent can listen: why; the user sees it"}},
     ),
     _tool(
@@ -368,6 +375,7 @@ class McpServer:
 
     def _submit_to_user(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
         summary, reason = args["summary"], args.get("not_heard_reason", "").strip()
+        brief = {name: args[name] for name in PARTS}
         unheard = abilities.unheard_sounds(root, args["task_id"], args["commit"])
         if unheard and not reason:
             return _result(
@@ -376,8 +384,9 @@ class McpServer:
                 "if no agent can listen.", {"not_heard": unheard},
             )
         if unheard:
+            brief["not_tested"] += f" ({len(unheard)}: {reason})"
             summary = f"{summary} [{len(unheard)} sound file(s) not heard by anybody: {reason}]"
-        result = engine.pass_turn(args["task_id"], args["agent"], "user", args["round"], args["commit"], summary)
+        result = engine.pass_turn(args["task_id"], args["agent"], "user", args["round"], args["commit"], summary, brief=brief)
         if result.ok:
             result.data["commands_for_user"] = [
                 _decision_command(root, "close", args["task_id"], "why"),

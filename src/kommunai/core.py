@@ -28,6 +28,7 @@ from ._win32 import (
     is_process_alive_and_matching,
     terminate_orphan_process_tree,
 )
+from .decision import brief_error, contains, main_sha
 from .db import (
     SCHEMA_VERSION,
     STANDARD_AGENTS,
@@ -2061,6 +2062,7 @@ class KommunEngine:
         commit_sha: str,
         summary: str,
         release_own_lock: bool = False,
+        brief: dict[str, str] | None = None,
     ) -> CommandResult:
         pre = self._precheck("pass", require_initialized=True)
         if pre is not None:
@@ -2080,6 +2082,10 @@ class KommunEngine:
             )
         if not _is_single_line_non_empty(summary):
             return self._err(EXIT_USAGE, "pass", "--summary must be a non-empty single-line string.")
+        if target == "user":
+            problem = brief_error(brief)
+            if problem is not None:
+                return self._err(EXIT_USAGE, "pass", problem)
 
         try:
             conn_ro = connect_ro(self._db_path)
@@ -2122,6 +2128,8 @@ class KommunEngine:
             self._reconcile_internal(task_id=task_id)
 
             summary_clean = summary.strip()
+            main = main_sha(self.project_root) if target == "user" else None
+            on_main = main is not None and contains(self.project_root, main, commit_sha)
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
@@ -2324,6 +2332,8 @@ class KommunEngine:
                                         "round_num": target_round,
                                         "commit_sha": commit_sha,
                                         "summary": summary_clean,
+                                        "brief": brief,
+                                        "on_main": on_main,
                                     },
                                     sort_keys=True,
                                 ),

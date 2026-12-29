@@ -295,7 +295,7 @@ class PanelTest(Repo):
         )
         must_ok(engine.run_review("T-AWAIT"), "run_review:T-AWAIT")
         must_ok(
-            engine.pass_turn("T-AWAIT", "gemini", "user", 1, cls.sha, "Ready"),
+            engine.pass_turn("T-AWAIT", "gemini", "user", 1, cls.sha, "Ready", brief={"done": "Bitti", "look_at": "Ekrana bak", "not_tested": "Telefon"}),
             "pass_turn_user:T-AWAIT",
         )
 

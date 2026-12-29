@@ -12,7 +12,7 @@ from kommunai.core import KommunEngine
 from kommunai import mcp
 from kommunai.mcp import McpServer, record_runner, setup_client
 from tests.support import paused
-from tests.test_core import Contract as CoreContract
+from tests.test_core import BRIEF, Contract as CoreContract
 from tests.support import git
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -75,7 +75,7 @@ class Mcp(CoreContract):
         self.assertNotIn("<previous_report>", first)
         self.assertIn(f"You reviewed commit {self.sha} in round 1.", again)
         self.assertIn("## Findings", again.split("<previous_report>")[1])
-        handed = self.tool("submit_to_user", task_id="T", agent="codex", round=2, commit=second, summary="clean")
+        handed = self.tool("submit_to_user", task_id="T", agent="codex", round=2, commit=second, summary="clean", **BRIEF)
         self.assertEqual(handed["task_status"], "AWAITING_USER")
         self.assertTrue(handed["commands_for_user"][0].endswith(' close --reason "<why>" T'))
 
