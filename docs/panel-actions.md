@@ -66,4 +66,5 @@ Panel açıkken en çok beş dakikada bir, arka planda ve en çok ikisi aynı an
 - Klavye ile tam kullanım, görünür odak, en az 32 piksel yükseklik, etiketli alanlar, renk olmadan da anlaşılan durum. 390 piksel genişlikte yatay kaydırma yok.
 - Görünüm eğlenceli ve bol çizimlidir (kullanıcı kararı, 28.12.2026): üstte atölye masası, her ajanın kendi karakteri, önünde duran iş paketleri, kullanıcının posta kutusu. Çizim her zaman gerçek durumu gösterir ve aynı bilgi yazıyla da vardır.
 - Hareket azdır, Windows'ta animasyon kapalıysa hiç yoktur. Çizimler sayfanın içindedir, dışarıdan resim veya yazı tipi yüklenmez.
+- "İşin yolculuğu" uzamaz: her tur, inceleyen ve bulgu tek satırdır, tıklayınca açılır. Yalnız son tur açık gelir; beşten eski turlar "Önceki N tur" altında toplanır. Açılan satır yenilemede açık kalır.
 - Çalışan incelemenin süresi "incelemeye verileli 5 dk" diye yazılır, "inceliyor, 5 dk" diye değil.

@@ -310,6 +310,8 @@ class Providers:
         now = time.monotonic()
         with self._lock:
             self._local_only = local_only
+            if local_only:  # Also during a round: something may stay unasked until the rule is lifted.
+                self._asked_local_only = True
             fresh = self._asked_at is not None and now - self._asked_at < self._max_age
             # A project that was local only has not asked the cloud programs yet.
             if self._running or (fresh and (local_only or not self._asked_local_only)):
@@ -321,7 +323,6 @@ class Providers:
         def ask(name: str) -> None:
             # Read here and not at the start: the rule can change while other programs are asked.
             if self._local_only and name not in LOCAL_SOURCES:
-                self._asked_local_only = True
                 return
             try:
                 info = self._sources[name](lambda: self._local_only)
@@ -338,8 +339,6 @@ class Providers:
                 list(pool.map(ask, self._sources))
         finally:
             with self._lock:
-                # The rule came during this round: something may not have been asked.
-                self._asked_local_only = self._asked_local_only or self._local_only
                 self._running = False
 
 

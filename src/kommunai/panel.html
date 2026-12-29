@@ -797,31 +797,45 @@
       font-weight: 600;
     }
 
-    .round-block {
-      padding: 12px 0;
-      border-bottom: 2px solid var(--border);
-    }
-
-    .round-block:first-of-type {
-      padding-top: 0;
-    }
-
-    .round-block:last-of-type {
-      border-bottom: none;
-      padding-bottom: 0;
-    }
-
-    .round-head {
+    .fold-head {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px 12px;
-      margin-bottom: 8px;
+      gap: 6px 10px;
+      min-height: 40px;
+      cursor: pointer;
+      list-style: none;
     }
 
-    .round-head h4 {
+    .fold-head::-webkit-details-marker { display: none; }
+
+    .fold-head::before {
+      content: "";
+      flex: none;
+      width: 8px;
+      height: 8px;
+      margin: 0 3px;
+      border: solid currentColor;
+      border-width: 0 2px 2px 0;
+      transform: rotate(-45deg);
+    }
+
+    .fold[open] > .fold-head::before { transform: rotate(45deg); }
+    .fold-head:hover { background: var(--surface-subtle); }
+    .fold-end { margin-left: auto; color: var(--text-muted); font-size: 13px; }
+
+    .round-block, .older-rounds {
+      padding: 6px 0;
+      border-bottom: 2px solid var(--border);
+    }
+
+    .detail-header ~ .fold:last-child, .older-rounds > .round-block:last-child { border-bottom: 0; }
+    .older-rounds > .fold-head { color: var(--text-muted); font-weight: 700; }
+    .older-rounds > .round-block { margin-left: 18px; }
+
+    .round-block h4 {
       margin: 0;
-      font-size: 14px;
+      font-size: 16px;
       font-weight: 700;
     }
 
@@ -847,26 +861,20 @@
       color: var(--warn-text);
     }
 
-    .reports-grid {
+    .reports-list {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-      gap: 14px;
-      margin-top: 8px;
+      gap: 8px;
+      margin: 8px 0;
     }
 
-    .report-col {
-      border-top: 2px solid var(--border-strong);
-      padding-top: 10px;
+    .report-row {
       min-width: 0;
+      padding: 4px 12px;
+      border: 2px solid var(--border);
+      border-radius: 14px;
     }
 
-    .report-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px 8px;
-      margin-bottom: 6px;
-    }
+    .report-row[open] { padding-bottom: 12px; }
 
     .report-agent {
       font-family: var(--font-mono);
@@ -908,7 +916,7 @@
     }
 
     .finding-item {
-      padding: 6px 8px;
+      padding: 0 8px;
       border: 1px solid var(--muted-border);
       border-radius: 10px;
       background: var(--surface-subtle);
@@ -931,13 +939,14 @@
       background: var(--info-bg);
     }
 
-    .finding-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 6px;
-      margin-bottom: 2px;
-    }
+    .finding-item > .fold-head { flex-wrap: nowrap; min-height: 34px; }
+    .finding-item > .fold-head:hover { background: none; }
+    .finding-item .badge { flex: none; }
+    .finding-preview { flex: 1 1 0; min-width: 0; }
+    .finding-loc { flex: 0 1 auto; max-width: 45%; }
+    .finding-preview, .finding-loc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .finding-item[open] .finding-preview { display: none; }
+    .finding-item[open] .finding-loc { max-width: none; white-space: normal; overflow-wrap: anywhere; }
 
     .finding-loc {
       font-family: var(--font-mono);
@@ -947,6 +956,7 @@
     }
 
     .finding-desc {
+      padding: 2px 0 10px;
       color: var(--text);
       white-space: pre-wrap;
     }
@@ -1032,10 +1042,6 @@
 
     @media (max-width: 900px) {
       .workspace-grid {
-        grid-template-columns: 1fr;
-      }
-
-      .reports-grid {
         grid-template-columns: 1fr;
       }
 
@@ -1211,6 +1217,9 @@
       .avatar-big { width: 56px; height: 56px; }
       .route li + li::before { right: calc(50% + 24px); left: calc(-50% + 24px); top: 20px; }
       .route svg { width: 40px; height: 40px; }
+      .finding-item > .fold-head { flex-wrap: wrap; padding: 5px 0; }
+      .finding-loc { flex: 1 1 0; max-width: none; min-width: 0; }
+      .finding-preview { flex: 1 0 100%; }
     }
 
     .summary-toggle { min-height: 38px; padding: 8px 2px; }
@@ -1676,6 +1685,7 @@
         lock_on_task: { tr: "Bu görevde yazma kilidi: {agent}", en: "Writer lock held by: {agent}" },
         commit_label: { tr: "Commit: {sha}", en: "Commit: {sha}" },
         summary_heading: { tr: "Özet", en: "Summary" },
+        older_rounds: { tr: "Önceki {n} tur", en: "{n} earlier rounds" },
         summary_expand_label: { tr: "Özet (uzun)", en: "Summary (long)" },
         findings_heading: { tr: "Bulgular", en: "Findings" },
         no_summary: { tr: "Özet metni yok.", en: "No summary provided." },
@@ -3099,44 +3109,69 @@
         }
       }
 
-      function renderFindingItem(finding) {
+      // The page draws itself again at every change, so what is open is kept in state. Only a
+      // click is remembered: the newest round opens by itself and closes when a newer one comes.
+      function fold(cls, key, openAtFirst) {
+        const details = el("details", "fold " + cls);
+        details.open = key in state.detailsOpenMap ? state.detailsOpenMap[key] : Boolean(openAtFirst);
+        const head = el("summary", "fold-head");
+        head.dataset.focusKey = "fold-" + key;
+        head.addEventListener("click", function () {
+          state.detailsOpenMap[key] = !details.open;
+        });
+        details.appendChild(head);
+        return { details: details, head: head };
+      }
+
+      function appendSeverityCounts(head, reports) {
+        ["HIGH", "MEDIUM", "LOW"].forEach(function (severity) {
+          const count = reports.reduce(function (sum, report) {
+            return sum + (report.findings || []).filter(function (item) {
+              return (item.severity || "LOW") === severity;
+            }).length;
+          }, 0);
+          if (count > 0) {
+            head.appendChild(badge(count + " " + labelSeverity(severity), toneSeverity(severity)));
+          }
+        });
+      }
+
+      function renderFindingItem(finding, key) {
         const sev = finding.severity || "LOW";
         const sevClass = sev === "HIGH" ? "finding-high" : (sev === "MEDIUM" ? "finding-medium" : "finding-low");
-        const li = el("li", "finding-item " + sevClass);
-
-        const head = el("div", "finding-head");
-        head.appendChild(badge(labelSeverity(sev), toneSeverity(sev)));
+        const text = finding.description || finding.raw || "";
+        const li = el("li");
+        const item = fold("finding-item " + sevClass, key, false);
+        item.head.appendChild(badge(labelSeverity(sev), toneSeverity(sev)));
         if (finding.location) {
-          head.appendChild(el("code", "finding-loc", finding.location));
+          item.head.appendChild(el("code", "finding-loc", finding.location));
         }
-        li.appendChild(head);
+        item.head.appendChild(el("span", "finding-preview", text.replace(/[`*]/g, "").slice(0, 200)));
         const desc = el("div", "finding-desc");
-        appendFormattedText(desc, finding.description || finding.raw || "");
-        li.appendChild(desc);
+        appendFormattedText(desc, text);
+        item.details.appendChild(desc);
+        li.appendChild(item.details);
         return li;
       }
 
       function renderReportColumn(report, isLate) {
-        const col = el("article", "report-col");
-
-        const head = el("div", "report-head");
+        const key = "report-" + report.submission_id;
+        const row = fold("report-row", key, false);
+        const col = row.details;
+        const head = row.head;
         head.appendChild(avatar(report.agent_id, "avatar-row"));
         head.appendChild(el("span", "report-agent", report.agent_id));
-        head.appendChild(
-          badge(report.is_mandatory ? t("mandatory_tag") : t("optional_tag"), "neutral")
-        );
-        if (report.verdict) {
+        if (report.findings && report.findings.length > 0) {
+          appendSeverityCounts(head, [report]);
+        } else if (report.verdict) {
           head.appendChild(
-            badge(
-              t("verdict_" + report.verdict),
-              report.verdict === "FINDINGS" ? "warn" : "ok"
-            )
+            badge(t("verdict_" + report.verdict), report.verdict === "FINDINGS" ? "warn" : "ok")
           );
         }
         if (isLate && report.rejection_reason) {
           head.appendChild(badge(labelRejectionReason(report.rejection_reason), "warn"));
         }
-        col.appendChild(head);
+        head.appendChild(el("span", "fold-end", formatDuration(report.duration_ms)));
 
         const meta = el("div", "report-meta");
         meta.appendChild(el("span", "mono", report.real_model || t("model_not_set")));
@@ -3144,7 +3179,7 @@
           meta.appendChild(badge(t("model_unverified_badge"), "warn"));
         }
         meta.appendChild(el("span", "", report.provider + " · " + labelLocality(report.locality)));
-        meta.appendChild(el("span", "mono", formatDuration(report.duration_ms)));
+        meta.appendChild(el("span", "", report.is_mandatory ? t("mandatory_tag") : t("optional_tag")));
         meta.appendChild(el("span", "", labelTermination(report.termination_reason)));
         col.appendChild(meta);
 
@@ -3157,8 +3192,8 @@
         }
         if (hasFindings) {
           const list = el("ul", "findings-list");
-          report.findings.forEach(function (f) {
-            list.appendChild(renderFindingItem(f));
+          report.findings.forEach(function (f, index) {
+            list.appendChild(renderFindingItem(f, key + "-" + index));
           });
           col.appendChild(list);
         } else if (!report.findings_notes) {
@@ -3198,8 +3233,9 @@
       }
 
       function renderRejectedReport(report) {
-        const col = el("article", "report-col");
-        const head = el("div", "report-head");
+        const row = fold("report-row", "report-" + report.submission_id, false);
+        const col = row.details;
+        const head = row.head;
         head.appendChild(avatar(report.agent_id, "avatar-row"));
         head.appendChild(el("span", "report-agent", report.agent_id));
         head.appendChild(badge(t("attempt_label", { n: report.attempt_num }), "neutral"));
@@ -3207,8 +3243,6 @@
         if (!report.worktree_clean) {
           head.appendChild(badge(t("worktree_dirty_badge"), "danger"));
         }
-        col.appendChild(head);
-
         const meta = el("div", "report-meta");
         if (report.real_model) {
           meta.appendChild(el("span", "mono", report.real_model));
@@ -3382,20 +3416,29 @@
         frag.appendChild(header);
 
         const rounds = (task.rounds || []).slice().reverse();
-        rounds.forEach(function (round) {
-          const block = el("section", "round-block");
-
-          const rhead = el("div", "round-head");
+        const shownRounds = 5;
+        const older = rounds.length > shownRounds
+          ? fold("older-rounds", "older-" + task.task_id, false)
+          : null;
+        if (older) {
+          older.head.textContent = t("older_rounds", { n: rounds.length - shownRounds });
+        }
+        rounds.forEach(function (round, index) {
+          const row = fold("round-block", "round-" + task.task_id + "-" + round.round_num, index === 0);
+          const block = row.details;
+          const rhead = row.head;
           rhead.appendChild(el("h4", "", t("round_label", { n: round.round_num })));
           rhead.appendChild(badge(labelRoundState(round.state), toneRoundState(round.state)));
-          if (round.commit_sha) {
-            const shaEl = el("code", "mono", t("commit_label", { sha: round.commit_sha.slice(0, 10) }));
-            shaEl.title = round.commit_sha;
-            rhead.appendChild(shaEl);
+          if (!round.reports_hidden) {
+            appendSeverityCounts(rhead, round.reports || []);
           }
-          rhead.appendChild(el("span", "section-subtitle", formatTimestamp(round.opened_at)));
-          block.appendChild(rhead);
+          rhead.appendChild(el("span", "fold-end", formatTimestamp(round.opened_at)));
 
+          if (round.commit_sha) {
+            const shaEl = el("code", "mono section-subtitle", t("commit_label", { sha: round.commit_sha.slice(0, 10) }));
+            shaEl.title = round.commit_sha;
+            block.appendChild(shaEl);
+          }
           if (round.writer_summary) {
             block.appendChild(el("p", "round-summary", round.writer_summary));
           }
@@ -3419,7 +3462,7 @@
             }
 
             if (round.reports && round.reports.length > 0) {
-              const grid = el("div", "reports-grid");
+              const grid = el("div", "reports-list");
               round.reports.forEach(function (rep) {
                 grid.appendChild(renderReportColumn(rep, false));
               });
@@ -3434,7 +3477,7 @@
             if (round.late_reports && round.late_reports.length > 0) {
               const lateWrap = el("div", "sub-block");
               lateWrap.appendChild(el("h5", "sub-block-title", t("late_reports_heading")));
-              const lateGrid = el("div", "reports-grid");
+              const lateGrid = el("div", "reports-list");
               round.late_reports.forEach(function (rep) {
                 lateGrid.appendChild(renderReportColumn(rep, true));
               });
@@ -3445,7 +3488,7 @@
             if (round.rejected_reports && round.rejected_reports.length > 0) {
               const rejWrap = el("div", "sub-block");
               rejWrap.appendChild(el("h5", "sub-block-title", t("rejected_reports_heading")));
-              const rejGrid = el("div", "reports-grid");
+              const rejGrid = el("div", "reports-list");
               round.rejected_reports.forEach(function (rep) {
                 rejGrid.appendChild(renderRejectedReport(rep));
               });
@@ -3454,8 +3497,11 @@
             }
           }
 
-          frag.appendChild(block);
+          (older && index >= shownRounds ? older.details : frag).appendChild(block);
         });
+        if (older) {
+          frag.appendChild(older.details);
+        }
 
         dom.detailBody.replaceChildren(frag);
       }

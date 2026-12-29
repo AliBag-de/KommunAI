@@ -181,6 +181,26 @@ class Refresh(unittest.TestCase):
         self.settled(shown)
         self.assertEqual(calls, [True, False])
 
+    def test_rule_on_and_off_during_one_round(self):
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def slow(_):
+            started.set()
+            release.wait(10)
+            calls.append(1)
+            return providers._info([], None)
+
+        shown = Providers({"claude": slow})
+        shown.add_to(self.state())
+        started.wait(10)
+        shown.add_to(self.state(True))
+        shown.add_to(self.state())
+        release.set()
+        self.settled(shown)
+        self.settled(shown)
+        self.settled(shown)
+        self.assertEqual(len(calls), 2)
+
     def test_figures_that_are_over_are_hidden(self):
         now = [_limit_at(-60), _limit_at(600)]
         shown = Providers({"claude": lambda _: providers._info([], now)})
