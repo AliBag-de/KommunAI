@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from typing import Any, Callable, Iterable
@@ -51,6 +52,7 @@ class Step:
     new_model: bool
     new_permission: bool
     needs_check: bool
+    ends_exception: bool
 
 
 @dataclass
@@ -59,6 +61,8 @@ class Plan:
 
     rows: list[tuple[Any, ...]] | None = None
     steps: list[Step] = field(default_factory=list)
+    # Allowed agents without a known model; the others are prepared without them.
+    skipped: list[str] = field(default_factory=list)
     error: CommandResult | None = None
 
     @property
@@ -66,6 +70,13 @@ class Plan:
         return self.rows is not None and not any(
             step.new_model or step.new_permission or step.needs_check for step in self.steps
         )
+
+    @property
+    def model_missing(self) -> str | None:
+        if not self.skipped:
+            return None
+        names = ", ".join(self.skipped)
+        return f"No model is known for {names}; run 'kommunai setup --model {self.skipped[0]}=<model>' or set it in the panel."
 
 
 def _result(exit_code: int, line: str = "", error: str | None = None, data: dict[str, Any] | None = None) -> CommandResult:
@@ -119,6 +130,18 @@ def _installed(agent_id: str) -> bool:
         return False
 
 
+def _is_git_top(root: Path) -> bool:
+    if not (root / ".git").exists():
+        return False
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--git-dir"], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 # Plan -----------------------------------------------------------------
 
 
@@ -139,7 +162,7 @@ def make_plan(engine: KommunEngine, agents: list[str] | None = None, models: dic
         return Plan(error=pre)
     models = dict(models or {})
     root = engine.project_root
-    if not (root / ".git").exists():
+    if not _is_git_top(root):
         return Plan(error=_result(EXIT_NOT_FOUND, error=f"'{root}' is not the top folder of a Git project; run 'git init' there first."))
     for agent, model in models.items():
         if not _plain_model(model) or model == "unknown":
@@ -150,10 +173,12 @@ def make_plan(engine: KommunEngine, agents: list[str] | None = None, models: dic
         return Plan(error=_result(EXIT_INTERNAL, error=f"Database error in setup: {exc}"))
     current = {row[0]: row for row in rows or [(agent, "unknown", "cloud", 0, "UNVERIFIED", 0, 1, "0") for agent, _ in STANDARD_AGENTS]}
     known = {**SUGGESTED_MODELS, **remembered_models()}
+    named = {*(agents or []), *models}
     if agents is None:
         agents = [agent for agent, row in current.items() if row[3]]
         if not agents:
-            agents = [agent for agent in current if agent in (remembered_models() or SUGGESTED_MODELS) and _installed(agent)]
+            found = [agent for agent in current if agent in known and _installed(agent)]
+            agents = [agent for agent in found if agent in remembered_models()] or found
     wanted = sorted({*agents, *models})
     if not wanted:
         return Plan(error=_result(EXIT_NOT_FOUND, error="No agent program was found on this computer; name them with --agents."))
@@ -165,7 +190,10 @@ def make_plan(engine: KommunEngine, agents: list[str] | None = None, models: dic
         _, old_model, locality, allowed, write_block, override, _, require_local = current[agent]
         model = models.get(agent) or (old_model if old_model != "unknown" else known.get(agent))
         if model is None:
-            return Plan(error=_result(EXIT_USAGE, error=f"No model is known for '{agent}'; add --model {agent}=<model>."))
+            plan.skipped.append(agent)
+            if agent in named:
+                return Plan(error=_result(EXIT_USAGE, error=plan.model_missing))
+            continue
         new_model = model != old_model
         if new_model:
             driver = engine._drivers.get(agent)
@@ -175,7 +203,9 @@ def make_plan(engine: KommunEngine, agents: list[str] | None = None, models: dic
                 EXIT_PERMISSION_DENIED, error=f"This project allows local models only, but '{agent}' runs {model} in the cloud."
             ))
         verified = write_block == "VERIFIED" or (override and write_block != "BREACHED")
-        plan.steps.append(Step(agent, model, locality, new_model, not allowed, new_model or not verified))
+        plan.steps.append(Step(agent, model, locality, new_model, not allowed, new_model or not verified, bool(override and new_model)))
+    if plan.done and plan.skipped:
+        return Plan(error=_result(EXIT_USAGE, error=plan.model_missing))
     return plan
 
 
@@ -190,8 +220,12 @@ def _read_rows(engine: KommunEngine) -> list[tuple[Any, ...]] | None:
 
 
 def describe(root: Path, plan: Plan) -> str:
-    lines = [f"  {step.agent_id}: {step.model} ({step.locality})" for step in plan.steps]
-    return "\n".join([f"setup {root}: allow, set the model and check once", *lines, ""])
+    lines = [
+        f"  {step.agent_id}: {step.model} ({step.locality})"
+        + (" - its write-block exception ends" if step.ends_exception else "")
+        for step in plan.steps
+    ]
+    return "\n".join([f"setup {root}: allow these agents in this project, set their models and check each once", *lines, ""])
 
 
 # Apply ----------------------------------------------------------------
@@ -200,6 +234,8 @@ def describe(root: Path, plan: Plan) -> str:
 def store_plan(engine: KommunEngine, plan: Plan) -> CommandResult | dict[str, int]:
     """Write an approved plan if nothing changed since. Returns the settings version of each agent."""
     if plan.rows is None:
+        if engine._db_path.exists():
+            return _result(EXIT_CONFLICT, error="The project was set up by another program meanwhile; nothing was written.")
         created = engine.init_project()
         if not created.ok:
             return created
@@ -270,12 +306,14 @@ def run_setup(
             ))
     lines = [check.stdout_line for check in checks if check.stdout_line]
     failed = [(agent, check) for agent, check in zip(pending, checks) if not check.ok]
-    # A finished check can still leave the write block unproven.
-    unproven = {row[0] for row in _read_rows(engine) or [] if row[4] != "VERIFIED" and not row[5]}
-    unready = [step.agent_id for step in plan.steps if step.agent_id in unproven or step.agent_id in dict(failed)]
+    # A finished check can still leave the write block unproven, and permissions can change meanwhile.
+    ready = {row[0] for row in _read_rows(engine) or [] if row[3] and (row[4] == "VERIFIED" or row[5])}
+    unready = [step.agent_id for step in plan.steps if step.agent_id not in ready or step.agent_id in dict(failed)]
+    unready += plan.skipped
     data = {"agents": [step.agent_id for step in plan.steps], "not_ready": unready}
     if unready:
-        reasons = "; ".join(str(check.error) for _, check in failed) or "the write block could not be proven"
+        reasons = "; ".join([*(str(check.error) for _, check in failed), *([plan.model_missing] if plan.skipped else [])])
+        reasons = reasons or "not allowed any more, or the write block could not be proven"
         exit_code = failed[0][1].exit_code if failed else EXIT_PERMISSION_DENIED
         return _result(
             exit_code, "\n".join(lines), f"Not ready: {', '.join(unready)} ({reasons}). The others can work; run 'kommunai setup' again.", data

@@ -22,3 +22,4 @@
 | LOW | Paneldeki model alanına 300 karakterden uzun bir ad yapıştırılır | Fazlası sessizce kesilir; kaydedilecek ad onay penceresinde tam görünür | Onay penceresindeki adı oku | I20, 3. tur, Codex |
 | LOW | `mcp-setup dsh` dosyayı değiştirirken başka bir program aynı anda (saniyenin çok küçük bir kısmında) kaydeder | O kayıt kaybolabilir | Kurulum sırasında `dsh` ayarlarını düzenleme | I21, 1. tur, Codex |
 | LOW | `cordis.patch.yml` başka adlı bir dosyaya bağlantıdır veya içinde yorum olarak bile `mcp-kommunai` geçer | `mcp-setup dsh` kaydı eklemez, dosya değişmez | Yorumu sil veya hata iletisindeki satırı dosyaya elle ekle | I21, 2. tur, Codex |
+| LOW | İki projede `setup` aynı anda onaylanır | Bilgisayarda hatırlanan modellerden biri kaybolabilir; projelerin ayarı doğrudur | Sonraki `setup` onayında modeli kontrol et | I22, 1. tur, Codex |

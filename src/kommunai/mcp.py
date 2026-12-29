@@ -166,6 +166,7 @@ def _permission_commands(root: Path) -> list[str]:
     return [
         _user_command(root, "setup"),
         _user_command(root, "setup", "--agents", "<agents of this task that are not allowed yet, comma separated>"),
+        _user_command(root, "setup", "--model", '"<agent>=<model>"') + "  (only if setup says that no model is known)",
         _user_command(root, "agents", "list"),
     ]
 

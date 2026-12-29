@@ -47,6 +47,7 @@ class Setup(CoreContract):
         shown, = self.asked
         for agent, model in expected.items():
             self.assertIn(f"{agent}: {model} (cloud)", shown)
+        self.assertIn("allow these agents", shown)
         self.assertEqual([len(self.drivers[agent].checks) for agent in MODELS], [int(agent in expected) for agent in MODELS])
         self.assertEqual(json.loads(self.memory.read_text("utf-8")), expected)
         self.assertEqual(self.one("SELECT command, actor FROM audit_log"), ("setup", "user"))
@@ -88,6 +89,9 @@ class Setup(CoreContract):
             self.check(self.run_setup(), 6)
         (self.root / ".git").rename(self.root / "git-away")
         self.check(self.run_setup(), 4)
+        (self.root / ".git").write_text("gitdir: nowhere", encoding="utf-8")
+        self.check(self.run_setup(), 4)
+        (self.root / ".git").unlink()
         (self.root / "git-away").rename(self.root / ".git")
         self.assertFalse(self.coord.exists())
         self.check(self.engine().init_project(["claude"], require_local=True))
@@ -104,11 +108,46 @@ class Setup(CoreContract):
             self.sql("UPDATE agents SET configured_model = 'theirs' WHERE agent_id = 'gemini'")
             return True
 
+        def plain():
+            self.check(self.engine().init_project())
+            return True
+
+        self.check(self.run_setup(answer=plain), 5)
+        self.assertEqual(self.agents(), {})
+        shutil.rmtree(self.coord)
         self.check(self.run_setup(answer=initialized), 5)
         self.assertEqual(self.agents(), {"gemini": ("unknown", "UNVERIFIED")})
         self.check(self.run_setup(models={"gemini": "ours"}, answer=configured), 5)
         self.assertEqual(self.agents(), {"gemini": ("theirs", "UNVERIFIED")})
         self.assertFalse(self.memory.exists())
+
+    def test_agent_without_a_known_model(self):
+        self.check(self.engine().init_project(["claude", "gemini"]))
+        result = self.run_setup()
+        self.check(result, 6)
+        self.assertEqual(result.data["not_ready"], ["gemini"])
+        self.assertIn("--model gemini=", result.error)
+        self.assertEqual(self.agents(), {"claude": (setup.SUGGESTED_MODELS["claude"], "VERIFIED"), "gemini": ("unknown", "UNVERIFIED")})
+        self.check(self.run_setup(), 2)
+        self.check(self.run_setup(models={"gemini": "g"}))
+        self.assertEqual(self.agents()["gemini"], ("g", "VERIFIED"))
+
+    def test_remembered_agent_that_is_gone(self):
+        setup.remember_models({"agy": "old"})
+        self.check(self.run_setup())
+        self.assertEqual(set(self.agents()), {"claude", "codex", "dsh"})
+
+    def test_permission_taken_away_during_the_check(self):
+        self.drivers["codex"].check_hook = lambda _: self.check(self.engine().agents_allow(["claude"]))
+        result = self.run_setup(["claude", "codex"])
+        self.check(result, 6)
+        self.assertEqual(result.data["not_ready"], ["codex"])
+
+    def test_ended_exception_is_shown(self):
+        self.check(self.engine().init_project(["claude"]))
+        self.check(self.engine().agents_allow(["claude"], allow_unverified_write_block=True, reason="x"))
+        self.check(self.run_setup())
+        self.assertIn("exception ends", self.asked[0])
 
     def test_damaged_memory_is_ignored(self):
         for text in ("{", "[]", '{"claude": 1, "codex": "a\\nb", "x": "y", "dsh": "fine"}'):

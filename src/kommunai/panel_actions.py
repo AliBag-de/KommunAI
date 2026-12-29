@@ -31,7 +31,7 @@ TEXT = {
         "allow": "Ajan izinleri değiştirilsin mi?",
         "check": "Ajan denetlensin mi? (Ajan bir kez çalıştırılır.)",
         "resume_review": "İnceleme sürdürülsün mü? (İnceleyen ajanlar çalıştırılır.)",
-        "setup": "Ekip bu projede çalışmaya hazırlansın mı? (Her ajan bir kez çalıştırılıp denetlenir.)",
+        "setup": "Bu ajanlara projede çalışma izni verilsin mi? (Modelleri yazılır, her biri bir kez çalıştırılıp denetlenir.)",
         "project": "Proje", "task": "Görev", "round": "Tur", "commit": "Sürüm", "state": "Tur durumu",
         "reason": "Gerekçe", "agent": "Ajan", "model": "Model", "locality": "Çalıştığı yer",
         "allowed": "İzinli olacaklar", "added": "Eklenen", "removed": "Çıkarılan",
@@ -49,7 +49,7 @@ TEXT = {
         "allow": "Change which agents may work?",
         "check": "Check this agent? (The agent is run once.)",
         "resume_review": "Resume this review? (The reviewing agents are run.)",
-        "setup": "Prepare the team for this project? (Each agent is run and checked once.)",
+        "setup": "Allow these agents to work in this project? (Their models are set; each is run and checked once.)",
         "project": "Project", "task": "Task", "round": "Round", "commit": "Commit", "state": "Round state",
         "reason": "Reason", "agent": "Agent", "model": "Model", "locality": "Runs",
         "allowed": "Allowed from now on", "added": "Added", "removed": "Removed",
@@ -235,6 +235,7 @@ class PanelActions:
         text = "\n".join([
             words["setup"], "", f"{words['project']}: {self._root}",
             *(f"{step.agent_id}: {step.model} ({words[step.locality]})" for step in plan.steps),
+            *(f"{words['override']}: {step.agent_id}" for step in plan.steps if step.ends_exception),
             "", words["footer"],
         ])
         if not self._ask(words["title"], text):

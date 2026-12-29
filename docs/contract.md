@@ -105,7 +105,7 @@ Projede `coordination/` yapısını ve `state.db` veritabanını kurar.
 ### 3.1.1 `setup` (tek adımda hazırlık)
 - **Kullanım:** `kommunai setup [--agents <a1,a2,...>] [--model <ajan>=<model> ...] [--timeout <sn>]`
 - Projeyi kurar (gerekirse `init`), ajanlara izin verir, eksik modelleri yazar ve ajanları **aynı anda** denetler. Tek kullanıcı onayı ister; onay metni yazılacak her modeli ve çalıştığı yeri gösterir.
-- Ajanlar: `--agents`; yoksa projede izinli olanlar; hiçbiri yoksa bu bilgisayarda hatırlanan veya kurulu olanlar. Verilmiş izni kaldırmaz, ayarlı modeli `--model` verilmedikçe değiştirmez.
+- Ajanlar: `--agents`; yoksa projede izinli olanlar; hiçbiri yoksa bu bilgisayarda hatırlanan veya kurulu olanlar. İzinli bir ajanın modeli bilinmiyorsa diğerleri hazırlanır, o ajan "hazır değil" olarak bildirilir. Verilmiş izni kaldırmaz, ayarlı modeli `--model` verilmedikçe değiştirmez.
 - Model sırası: `--model`, projedeki ayar, bu bilgisayarda en son onaylanan model (`~/.kommunai/models.json`, `KOMMUNAI_HOME` ile değişir), KommunAI'nin önerisi. Dosya yalnız öneridir; her değer onayda görünür.
 - Yalnız Git deposunun kök klasöründe çalışır. Yalnız yerel modele izin veren projede bulut modeli reddeder. Onay beklerken ayar değiştiyse `EXIT_CONFLICT` (5) ve hiçbir şey yazılmaz.
 - Bir ajanın denetimi geçmezse diğerleri hazır kalır; komut o ajanı ve nedenini söyler, yeniden çalıştırılınca yalnız eksikleri tamamlar. `KOMMUNAI_SPAWNED=1` iken yasaktır.
@@ -352,7 +352,7 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 
 ### 3.14 Panel düğmeleri (Kullanıcı Onayı, 28.12.2026)
 
-- Panelde onay, terminal kodu yerine ayrı Windows penceresindeki **Evet** ile verilir. Yalnız paneldeki şu işlemler için geçerlidir: `close`, `reopen`, `agents configure`, `agents allow`, `check`, `setup`, duran incelemeyi sürdürme. Panel hiç kurulmamış bir projede açılırsa önce `setup` için bu pencereyi gösterir; Hayır denirse açılmaz ve hiçbir dosya oluşmaz. Komut satırında kod istenen işlemlerde kod kalır.
+- Panelde onay, terminal kodu yerine ayrı Windows penceresindeki **Evet** ile verilir. Yalnız paneldeki şu işlemler için geçerlidir: `close`, `reopen`, `agents configure`, `agents allow`, `check`, `setup`, duran incelemeyi sürdürme. Panel hiç kurulmamış bir projede açılırsa önce `setup` için bu pencereyi gösterir; Hayır denirse açılmaz ve projede hiçbir dosya oluşmaz. Komut satırında kod istenen işlemlerde kod kalır.
 - Pencere işlemi ve kaydedilecek değerleri tam gösterir. Hayır, kapatma, hata ve 120 saniye sessizlik işlem yapmaz. Onaylanan durum değiştiyse hiçbir şey yazılmaz.
 - HTTP isteği tek başına onay sayılmaz. `KOMMUNAI_SPAWNED=1` iken panel açılmaz.
 - Ayrıntı: `docs/panel-actions.md`.
