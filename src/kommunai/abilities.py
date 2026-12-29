@@ -302,7 +302,12 @@ def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
             text = text[said.end():].strip()
         if not text or re.match(r"[\s*`]*CANNOT\b", text):
             raise WorkError(EXIT_INTERNAL, f"{job['agent']} says: {text[:600] or 'nothing about the task'}")
-        skipped = [name for name, source in zip(names, job["files"]) if name not in text and Path(source).name not in text]
+        said_text, plain = text.casefold(), [Path(source).name.casefold() for source in job["files"]]
+        skipped = [
+            name for name, short in zip(names, plain)
+            # Two files of the same name can only be told apart by the number in front.
+            if name.casefold() not in said_text and (plain.count(short) > 1 or short not in said_text)
+        ]
         if job["ability"] == "hear" and len(names) > 1 and skipped:
             raise NotHeard(EXIT_INTERNAL, f"{job['agent']} said nothing about: {', '.join(skipped)}. Ask again, also for fewer files at once.")
         if job["ability"] == "make_image":

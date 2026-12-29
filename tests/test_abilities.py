@@ -88,6 +88,12 @@ class Abilities(McpBase):
         full = Listener("CHECK: rising noise\nbell.wav is warm, 02-horn.wav is loud.")
         self.assertEqual(self.work(self.ask(files=files)["job"], full)["state"], "DONE")
 
+        (self.root / "en").mkdir()
+        (self.root / "en" / "Bell.wav").write_bytes(b"RIFF-english")
+        for text, state in (("01-bell.wav is warm.", "FAILED"), ("01-bell.wav is warm, 02-bell.wav too.", "DONE")):
+            job = self.ask(files=("bell.wav", "en/Bell.wav"))["job"]
+            self.assertEqual(self.work(job, Listener("CHECK: rising noise\n" + text))["state"], state)
+
     def test_check_sounds(self):
         path = self.root / "check.wav"
         for _ in range(4):
