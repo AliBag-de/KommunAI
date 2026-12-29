@@ -26,3 +26,7 @@
 | LOW | Proje klasörünün adı bölünmez boşluk gibi görünmez bir işaretle biter | `setup` klasörü Git kökü saymaz ve hiçbir şey yazmadan durur | Klasörün adını düzelt | I22, 3. tur, Codex |
 | LOW | Ekip bölümünde bir form alanı açıkken kullanım sıfırlanır | O bölümdeki yüzde, alandan çıkana kadar eski kalır; atölyedeki doğrudur | Alandan çık veya atölyeye bak | I23, 2. tur, Codex |
 | LOW | Altıdan çok tur varken "Önceki N tur" elle kapatılmış, beşinci sıradaki turda bir bulgu okunuyor ve yeni tur geliyor | Okunan tur kapalı gruba taşınır | Grubu aç, bulgu içinde açık durur | I23, 6. tur, Codex (Codex: MEDIUM) |
+| LOW | Bilgisayarın saati görev sürerken geri alınır veya ses, görevle aynı saniyede kaydedilir | Dinlenmemiş ses denetimi o dosyayı atlar veya fazladan sorar | Sesi `ask_agent` ile dinlet | I24, 1. tur, Codex |
+| LOW | Ses dosyaları `.gitattributes` ile metin sayılır | Satır sonu farkı olan iki ses aynı içerik sayılabilir | Sesleri `binary` işaretle | I24, 1. tur, Codex |
+| LOW | Dinleme işi başlarken bilgisayar kapanır veya süreç kaydı yazılamaz | İş `FAILED` görünür, bir süreç kısa süre açık kalabilir | İşi yeniden ver | I24, 1. tur, Codex |
+| LOW | Yazar, dinleme kaydını elle uydurur | Dinlenmemiş ses denetimi kaydı gerçek sanır; denetim unutmaya karşıdır, kötü niyete karşı değil | Şüphede sesi kendin dinle | I24, 1. tur, Codex |

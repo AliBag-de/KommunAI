@@ -138,6 +138,11 @@ def _load(root: Path, job_id: str) -> Job:
         raise WorkError(EXIT_NOT_FOUND, f"There is no work '{job_id}'.") from None
 
 
+def _blob(root: Path, name: str, copy: Path) -> str:
+    """The id that Git gives this content, so that a commit can be compared with it."""
+    return _git(root, "hash-object", f"--path={name}", "--", str(copy)).strip()
+
+
 def give_work(root: Path, ability: str, instructions: str, files: list[str], agent: str | None = None, start: Any = background.start_job) -> Job:
     if ability not in ABILITIES:
         raise WorkError(EXIT_USAGE, f"Unknown ability '{ability}'; use one of: {', '.join(ABILITIES)}.")
@@ -152,12 +157,14 @@ def give_work(root: Path, ability: str, instructions: str, files: list[str], age
     }
     folder = _folder(root, job["id"])
     (folder / "in").mkdir(parents=True)
-    (folder.parent / ".gitignore").write_text("*\n", encoding="utf-8")
+    if not folder.resolve().is_relative_to(root):
+        raise WorkError(EXIT_CONFLICT, "coordination/work leads out of the project.")
+    ignore = folder.parent / ".gitignore"
+    if not ignore.is_file():
+        ignore.write_text("*\n", encoding="utf-8")
     for index, (path, name) in enumerate(zip(paths, job["files"]), 1):
-        copy = folder / "in" / f"{index:02d}-{path.name}"
-        shutil.copyfile(path, copy)
-        # The id that Git gives this content, so that a commit can be compared with it later.
-        job["blobs"].append(_git(root, "hash-object", f"--path={name}", "--", str(copy)).strip())
+        copy = Path(shutil.copyfile(path, folder / "in" / f"{index:02d}-{path.name}"))
+        job["blobs"].append(_blob(root, name, copy))
     _save(folder, job)
     start(root, _log(root, job["id"]), "work", job["id"])
     return job
@@ -166,19 +173,24 @@ def give_work(root: Path, ability: str, instructions: str, files: list[str], age
 # Do the work, in its own process --------------------------------------
 
 
-class _DrawingCodex(CodexDriver):
-    """May write, but only in the empty folder where it starts."""
+class _WorkingCodex(CodexDriver):
+    """Starts in a folder without Git. To draw it may write, but only there."""
+
+    def __init__(self, sandbox: str) -> None:
+        self.sandbox = sandbox
 
     def build_launch(self, prompts: list[str], model: str, scratch_dir: Path, repo: Path) -> Launch:
         launch = super().build_launch(prompts, model, scratch_dir, repo)
-        argv = ["workspace-write" if part == "read-only" else part for part in launch.argv]
+        argv = [self.sandbox if part == "read-only" else part for part in launch.argv]
         return Launch([*argv[:-1], "--skip-git-repo-check", argv[-1]], launch.stdin_text, launch.env)
 
 
 def _driver(agent: str, ability: str) -> CliDriver:
     from .drivers import get_default_drivers
 
-    return _DrawingCodex() if ability == "make_image" else get_default_drivers()[agent]
+    if agent == "codex":
+        return _WorkingCodex("workspace-write" if ability == "make_image" else "read-only")
+    return get_default_drivers()[agent]
 
 
 def _write_check(path: Path) -> tuple[str, str]:
@@ -231,18 +243,25 @@ def _prompt(job: Job, names: list[str], folder: Path) -> str:
 
 
 def run_work(root: Path, job_id: str, driver: CliDriver | None = None) -> Job:
-    folder, job = _folder(root, job_id), _load(root, job_id)
+    if os.environ.get("KOMMUNAI_SPAWNED") == "1":
+        raise WorkError(EXIT_PERMISSION_DENIED, "An agent started by KommunAI cannot start work.")
+    folder = _folder(root, job_id)
+    try:
+        with background.exclusive(_log(root, job_id), wait=False):
+            return _run_once(root, folder, _load(root, job_id), driver)
+    except OSError as exc:
+        raise WorkError(EXIT_CONFLICT, f"This work already runs or its folder cannot be used: {exc}") from exc
+
+
+def _run_once(root: Path, folder: Path, job: Job, driver: CliDriver | None) -> Job:
     if job["state"] != "RUNNING":
         return job
     try:
-        # The permission can have changed since the work was given.
-        if choose_agent(root, job["ability"], job["agent"])["configured_model"] != job["model"]:
-            raise WorkError(EXIT_CONFLICT, "The model of the agent changed; give the work again.")
         worker = driver or _driver(job["agent"], job["ability"])
         try:
-            _do(folder, job, worker)
+            _do(root, folder, job, worker)
         except NotHeard:  # A model that hears still fails about one check in eight.
-            _do(folder, job, worker)
+            _do(root, folder, job, worker)
         job["state"] = "DONE"
     except Exception as exc:
         job.update(state="FAILED", error=str(exc) if isinstance(exc, WorkError) else f"{type(exc).__name__}: {exc}")
@@ -251,36 +270,52 @@ def run_work(root: Path, job_id: str, driver: CliDriver | None = None) -> Job:
     return job
 
 
-def _do(folder: Path, job: Job, driver: CliDriver) -> None:
-    if driver.locality_of(job["model"]) != "local" and _policy(folder.parents[2])[1]:
-        raise WorkError(EXIT_PERMISSION_DENIED, "This project is local only.")
+def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
+    # The permission can have changed since the work was given.
+    row = choose_agent(root, job["ability"], job["agent"])
+    if row["configured_model"] != job["model"]:
+        raise WorkError(EXIT_CONFLICT, "The model of the agent changed; give the work again.")
+    if driver.locality_of(job["model"]) != row["locality"]:
+        raise WorkError(EXIT_PERMISSION_DENIED, f"{job['model']} does not run where the settings say ({row['locality']}).")
     with tempfile.TemporaryDirectory(prefix="kommunai-work-", ignore_cleanup_errors=True) as scratch:
         place = Path(scratch).resolve()
-        names = sorted(path.name for path in (folder / "in").iterdir())
-        for name in names:
-            shutil.copyfile(folder / "in" / name, place / name)
+        names = []
+        for index, (source, blob) in enumerate(zip(job["files"], job["blobs"]), 1):
+            names.append(f"{index:02d}-{Path(source).name}")
+            if _blob(root, source, Path(shutil.copyfile(folder / "in" / names[-1], place / names[-1]))) != blob:
+                raise WorkError(EXIT_CONFLICT, f"The copy of '{source}' changed; give the work again.")
         expected = _write_check(place / _CHECK_FILE) if job["ability"] == "hear" else None
         result, _ = driver._run([_prompt(job, names, place)], job["model"], place, _TIMEOUT_SEC)
         text = driver._read_answer(result).text.strip()
         if result.termination_reason != "COMPLETED" or not text:
             raise WorkError(EXIT_INTERNAL, f"{job['agent']} gave no answer ({result.termination_reason}, exit code {result.exit_code}).")
-        if re.match(r"[\s*`]*CANNOT\b", text):
-            raise WorkError(EXIT_INTERNAL, f"{job['agent']} says: {text[:600]}")
         if expected is not None:
             said = _CHECK_RE.match(text)
+            if said is None and re.match(r"[\s*`]*CANNOT\b", text):
+                raise WorkError(EXIT_INTERNAL, f"{job['agent']} says: {text[:600]}")
             if said is None or (said[1].lower(), said[2].lower()) != expected:
                 job["rejected"] = text[:600]
                 raise NotHeard(EXIT_INTERNAL, f"{job['agent']} did not hear the check sounds correctly, so its answer is not used.")
             text = text[said.end():].strip()
+        if not text or re.match(r"[\s*`]*CANNOT\b", text):
+            raise WorkError(EXIT_INTERNAL, f"{job['agent']} says: {text[:600] or 'nothing about the task'}")
         if job["ability"] == "make_image":
             job["made"] = _collect(place, set(names), folder)
         job["answer"] = text
 
 
+def _is_picture(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        start = stream.read(12)
+    return start.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8")) or start[:4] + start[8:] == b"RIFFWEBP"
+
+
 def _collect(place: Path, given: set[str], folder: Path) -> list[str]:
     made = [
         path for path in sorted(place.iterdir())
-        if path.name not in given and path.suffix.lower() in PICTURES and path.is_file() and not path.is_symlink()
+        if path.name not in given and path.suffix.lower() in PICTURES and not path.is_symlink() and _is_picture(path)
     ][:_MAX_FILES]
     if not made or sum(path.stat().st_size for path in made) > _MAX_BYTES:
         raise WorkError(EXIT_INTERNAL, "No picture was saved." if not made else "The pictures are larger than 40 MB together.")
@@ -319,7 +354,7 @@ def unheard_sounds(root: Path, task_id: str, commit: str) -> list[str]:
     for path in (root / "coordination" / "work").glob("*/job.json"):
         try:
             job = json.loads(path.read_text("utf-8"))
-            if job["ability"] == "hear" and job["state"] == "DONE":
+            if job["ability"] == "hear" and job["state"] == "DONE" and job["answer"] and job["id"] == path.parent.name:
                 heard.update(job["blobs"])
         except (OSError, ValueError, KeyError, TypeError):
             continue

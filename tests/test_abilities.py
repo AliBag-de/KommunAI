@@ -63,7 +63,8 @@ class Abilities(McpBase):
         self.assertEqual(git(self.root, "status", "--porcelain", "--", "coordination/work"), "")
 
     def test_an_agent_that_did_not_hear_is_not_believed(self):
-        for text in ("CHECK: noise rising\nWarm.", "CHECK: rising\nnoise\nWarm.", "It sounds warm.", "CANNOT: no audio", ""):
+        for text in ("CHECK: noise rising\nWarm.", "CHECK: rising\nnoise\nWarm.", "It sounds warm.", "CANNOT: no audio", "",
+                     "CHECK: rising noise", "CHECK: rising noise\nCANNOT open bell.wav"):
             with self.subTest(text):
                 job = self.ask()["job"]
                 self.assertEqual(self.work(job, Listener(text))["state"], "FAILED")
@@ -109,6 +110,31 @@ class Abilities(McpBase):
         driver = Listener("CHECK: rising noise\nWarm.")
         self.assertEqual((self.work(job, driver)["state"], driver.prompts), ("FAILED", []))
 
+    def test_permission_taken_back_before_the_second_try(self):
+        def answer(folder):
+            self.sql_write("UPDATE agents SET allowed = 0 WHERE agent_id = 'agy'")
+            return "CHECK: noise noise\nGuess."
+
+        driver = Listener(answer)
+        job = self.work(self.ask()["job"], driver)
+        self.assertEqual((job["state"], len(driver.prompts)), ("FAILED", 1))
+
+    def test_changed_copy_or_other_place_is_refused(self):
+        job = self.ask()["job"]
+        (self.root / "coordination" / "work" / job / "in" / "01-bell.wav").write_bytes(b"other")
+        driver = Listener("CHECK: rising noise\nWarm.")
+        self.assertIn("changed", self.work(job, driver)["error"])
+        elsewhere = Listener("CHECK: rising noise\nWarm.", locality="local")
+        self.assertIn("does not run", self.work(self.ask()["job"], elsewhere)["error"])
+        self.assertEqual(driver.prompts + elsewhere.prompts, [])
+
+    def test_work_runs_once_and_not_from_an_agent(self):
+        job = self.ask()["job"]
+        with background.exclusive(abilities._log(self.root, job)), self.assertRaises(abilities.WorkError):
+            self.work(job, Listener("CHECK: rising noise\nWarm."))
+        with patch.dict("os.environ", KOMMUNAI_SPAWNED="1"), self.assertRaises(abilities.WorkError):
+            self.work(job, Listener("CHECK: rising noise\nWarm."))
+
     def test_refused_files(self):
         (self.root / "secret.env").write_text("x", encoding="utf-8")
         outside = self.root.parent / "outside.wav"
@@ -126,20 +152,24 @@ class Abilities(McpBase):
         self.assertEqual(sent["agent"], "codex")
 
         def draw(folder: Path):
-            (folder / "icon.png").write_bytes(b"png")
+            (folder / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\nrest")
+            (folder / "empty.png").write_bytes(b"")
             (folder / "script.py").write_text("x", encoding="utf-8")
             return "Saved."
 
         self.work(sent["job"], Listener(draw))
         made = self.tool("wait_answer", job=sent["job"])["made"]
-        self.assertEqual([(Path(path).name, Path(path).read_bytes()) for path in made], [("icon.png", b"png")])
+        self.assertEqual([(Path(path).name, Path(path).read_bytes()) for path in made], [("icon.png", b"\x89PNG\r\n\x1a\nrest")])
         job = self.ask("make_image", files=())["job"]
         self.assertIn("No picture", self.work(job, Listener("Saved."))["error"])
 
     def test_drawing_agent_writes_only_in_its_folder(self):
         with patch("kommunai.drivers.agents.resolve_command", return_value=["codex"]):
             argv = abilities._driver("codex", "make_image").build_launch(["p"], "m", self.root, self.root).argv
+            looking = abilities._driver("codex", "see").build_launch(["p"], "m", self.root, self.root).argv
         self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+        self.assertEqual(looking[looking.index("--sandbox") + 1], "read-only")
+        self.assertIn("--skip-git-repo-check", looking)
         self.assertEqual(argv[-1], "-")
 
     def test_a_dead_work_is_reported(self):
