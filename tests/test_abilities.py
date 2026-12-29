@@ -79,6 +79,15 @@ class Abilities(McpBase):
         job = self.work(self.ask()["job"], Listener(lambda folder: next(answers)))
         self.assertEqual((job["state"], job["answer"]), ("DONE", "Warm."))
 
+    def test_a_skipped_file_was_not_heard(self):
+        (self.root / "horn.wav").write_bytes(b"RIFF-horn")
+        files = ("bell.wav", "horn.wav")
+        job = self.work(self.ask(files=files)["job"], Listener("CHECK: rising noise\nbell.wav is warm."))
+        self.assertEqual(job["state"], "FAILED")
+        self.assertIn("02-horn.wav", job["error"])
+        full = Listener("CHECK: rising noise\nbell.wav is warm, 02-horn.wav is loud.")
+        self.assertEqual(self.work(self.ask(files=files)["job"], full)["state"], "DONE")
+
     def test_check_sounds(self):
         path = self.root / "check.wav"
         for _ in range(4):
@@ -130,7 +139,7 @@ class Abilities(McpBase):
 
     def test_work_runs_once_and_not_from_an_agent(self):
         job = self.ask()["job"]
-        with background.exclusive(abilities._log(self.root, job)), self.assertRaises(abilities.WorkError):
+        with background.exclusive(self.root / "coordination" / "work" / job / "job"), self.assertRaises(abilities.WorkError):
             self.work(job, Listener("CHECK: rising noise\nWarm."))
         with patch.dict("os.environ", KOMMUNAI_SPAWNED="1"), self.assertRaises(abilities.WorkError):
             self.work(job, Listener("CHECK: rising noise\nWarm."))

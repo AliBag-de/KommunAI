@@ -50,7 +50,7 @@ class WorkError(Exception):
 
 
 class NotHeard(WorkError):
-    """The answer to the check sounds was wrong."""
+    """The check sounds were named wrongly or a file was skipped."""
 
 
 def abilities_of(agent: str, model: str) -> list[str]:
@@ -159,9 +159,7 @@ def give_work(root: Path, ability: str, instructions: str, files: list[str], age
     (folder / "in").mkdir(parents=True)
     if not folder.resolve().is_relative_to(root):
         raise WorkError(EXIT_CONFLICT, "coordination/work leads out of the project.")
-    ignore = folder.parent / ".gitignore"
-    if not ignore.is_file():
-        ignore.write_text("*\n", encoding="utf-8")
+    (folder / ".gitignore").write_text("*\n", encoding="utf-8")
     for index, (path, name) in enumerate(zip(paths, job["files"]), 1):
         copy = Path(shutil.copyfile(path, folder / "in" / f"{index:02d}-{path.name}"))
         job["blobs"].append(_blob(root, name, copy))
@@ -246,8 +244,9 @@ def run_work(root: Path, job_id: str, driver: CliDriver | None = None) -> Job:
     if os.environ.get("KOMMUNAI_SPAWNED") == "1":
         raise WorkError(EXIT_PERMISSION_DENIED, "An agent started by KommunAI cannot start work.")
     folder = _folder(root, job_id)
+    _load(root, job_id)
     try:
-        with background.exclusive(_log(root, job_id), wait=False):
+        with background.exclusive(folder / "job", wait=False):
             return _run_once(root, folder, _load(root, job_id), driver)
     except OSError as exc:
         raise WorkError(EXIT_CONFLICT, f"This work already runs or its folder cannot be used: {exc}") from exc
@@ -270,13 +269,16 @@ def _run_once(root: Path, folder: Path, job: Job, driver: CliDriver | None) -> J
     return job
 
 
-def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
-    # The permission can have changed since the work was given.
+def _check_permission(root: Path, job: Job, driver: CliDriver) -> None:
+    # The permission can have changed since the work was given, so this runs right before the start.
     row = choose_agent(root, job["ability"], job["agent"])
     if row["configured_model"] != job["model"]:
         raise WorkError(EXIT_CONFLICT, "The model of the agent changed; give the work again.")
     if driver.locality_of(job["model"]) != row["locality"]:
         raise WorkError(EXIT_PERMISSION_DENIED, f"{job['model']} does not run where the settings say ({row['locality']}).")
+
+
+def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
     with tempfile.TemporaryDirectory(prefix="kommunai-work-", ignore_cleanup_errors=True) as scratch:
         place = Path(scratch).resolve()
         names = []
@@ -285,6 +287,7 @@ def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
             if _blob(root, source, Path(shutil.copyfile(folder / "in" / names[-1], place / names[-1]))) != blob:
                 raise WorkError(EXIT_CONFLICT, f"The copy of '{source}' changed; give the work again.")
         expected = _write_check(place / _CHECK_FILE) if job["ability"] == "hear" else None
+        _check_permission(root, job, driver)
         result, _ = driver._run([_prompt(job, names, place)], job["model"], place, _TIMEOUT_SEC)
         text = driver._read_answer(result).text.strip()
         if result.termination_reason != "COMPLETED" or not text:
@@ -299,6 +302,9 @@ def _do(root: Path, folder: Path, job: Job, driver: CliDriver) -> None:
             text = text[said.end():].strip()
         if not text or re.match(r"[\s*`]*CANNOT\b", text):
             raise WorkError(EXIT_INTERNAL, f"{job['agent']} says: {text[:600] or 'nothing about the task'}")
+        skipped = [name for name, source in zip(names, job["files"]) if name not in text and Path(source).name not in text]
+        if job["ability"] == "hear" and len(names) > 1 and skipped:
+            raise NotHeard(EXIT_INTERNAL, f"{job['agent']} said nothing about: {', '.join(skipped)}. Ask again, also for fewer files at once.")
         if job["ability"] == "make_image":
             job["made"] = _collect(place, set(names), folder)
         job["answer"] = text
