@@ -135,7 +135,7 @@ class Mcp(CoreContract):
         listed = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
         self.assertEqual({tool["name"] for tool in listed},
                          {"status", "new_task", "start_writing", "submit_for_review", "wait_review", "submit_to_user",
-                          "ask_agent", "wait_answer"})
+                          "let_agent_write", "ask_agent", "wait_answer"})
         self.check(self.e.agents_allow(["codex", "claude"], allow_unverified_write_block=True, reason="fixture"))
         denied = self.tool("new_task", error=True, task_id="T", title="Test", spec="sample file.txt",
                            writer="codex", reviewers=["gemini"])

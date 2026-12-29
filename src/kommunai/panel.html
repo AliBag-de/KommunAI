@@ -653,6 +653,8 @@
       cursor: pointer;
     }
 
+    .sound-blocked { background: #fff; color: #2a1b3d; }
+
     .link-btn:hover {
       background: var(--surface-subtle);
     }
@@ -1261,6 +1263,7 @@
         <span id="header-lock"></span>
         <span id="header-policy"></span>
         <span id="header-conn" role="status" aria-live="polite"></span>
+        <button type="button" class="link-btn" id="sound-btn"></button>
       </div>
     </div>
   </header>
@@ -1466,6 +1469,31 @@
         decision_setup_error: {
           tr: "Son denemede sorun çıktı. Nedeni Ekip bölümünde yazıyor.",
           en: "The last try had a problem. The team section says why."
+        },
+        decision_writer_failed: { tr: "Yazar çalışamadı", en: "The writer could not work" },
+        decision_writer_failed_note: {
+          tr: "{agent} bu işi bitiremedi. İşi başka bir ajana verebilir veya aynı ajanla yeniden deneyebilirsiniz.",
+          en: "{agent} could not finish this work. Give it to another agent or let the same agent try again."
+        },
+        reassign_label: { tr: "Yeni yazar", en: "New writer" },
+        btn_reassign: { tr: "İşi bu ajana ver", en: "Give the task to this agent" },
+        reassign_title: { tr: "İşi başka ajana ver", en: "Give the task to another agent" },
+        reassign_reason: { tr: "Panelden verildi", en: "Given in the panel" },
+        reassign_none: {
+          tr: "Bu işi devralabilecek hazır bir ajan yok. Ekip bölümüne bakın.",
+          en: "No other agent is ready to take this task. See the team section."
+        },
+        reassign_running: { tr: "{agent} şu anda yazıyor; bitince değiştirebilirsiniz.", en: "{agent} is writing now; you can change the writer afterwards." },
+        ok_reassign: {
+          tr: "İş verildi. Şimdi işi yürüten ajanın penceresine 'devam et' yazın.",
+          en: "Done. Now write 'continue' in the window of the agent that runs this work."
+        },
+        sound_on: { tr: "Ses açık", en: "Sound on" },
+        sound_off: { tr: "Ses kapalı", en: "Sound off" },
+        sound_blocked: { tr: "Sesi açmak için tıkla", en: "Click to turn on sound" },
+        sound_hint: {
+          tr: "Sizden bir karar beklenince kısa bir ses çalar.",
+          en: "Plays a short sound when a decision is waiting for you."
         },
         btn_setup: { tr: "Ekibi hazırla", en: "Prepare the team" },
         ok_setup: {
@@ -2088,6 +2116,7 @@
         closedOpen: false,
         detailsOpenMap: Object.create(null),
         decisionDrafts: Object.create(null),
+        reassignDrafts: Object.create(null),
         openConfigure: Object.create(null),
         configureDrafts: Object.create(null),
         allowDraft: {
@@ -2127,6 +2156,7 @@
         headerLock: document.getElementById("header-lock"),
         headerPolicy: document.getElementById("header-policy"),
         headerConn: document.getElementById("header-conn"),
+        soundBtn: document.getElementById("sound-btn"),
         connBanner: document.getElementById("connection-banner"),
         sceneLine: document.getElementById("scene-line"),
         sceneSeats: document.getElementById("scene-seats"),
@@ -2595,6 +2625,95 @@
         window.setTimeout(function () { box.remove(); }, 2400);
       }
 
+      // Sound: only when a new decision waits for the user.
+      const sound = { context: null, on: true, known: null, waiting: 0 };
+      try {
+        sound.on = window.localStorage.getItem("kommunai-sound") !== "off";
+      } catch (_storageErr) {
+        // Without storage the choice lasts until the page is closed.
+      }
+
+      function renderSound() {
+        const blocked = sound.on && !(sound.context && sound.context.state === "running");
+        dom.soundBtn.textContent = t(blocked ? "sound_blocked" : (sound.on ? "sound_on" : "sound_off"));
+        dom.soundBtn.title = t("sound_hint");
+        dom.soundBtn.classList.toggle("sound-blocked", blocked);
+      }
+
+      // A browser lets a page play sound only after the first click or key.
+      function wakeSound() {
+        if (!sound.on || !window.AudioContext) {
+          return Promise.resolve();
+        }
+        if (!sound.context) {
+          sound.context = new window.AudioContext();
+          sound.context.addEventListener("statechange", renderSound);
+        }
+        return sound.context.state === "suspended" ? sound.context.resume().catch(function () {}) : Promise.resolve();
+      }
+
+      function chime(context, isProblem) {
+        // Two bell notes: upwards for a decision, downwards for a problem.
+        (isProblem ? [659.25, 493.88] : [659.25, 987.77]).forEach(function (pitch, index) {
+          [[1, 0.22, 1.1], [2, 0.07, 0.6], [3, 0.025, 0.3]].forEach(function (partial) {
+            const start = context.currentTime + 0.02 + index * 0.2;
+            const tone = context.createOscillator();
+            const level = context.createGain();
+            tone.frequency.value = pitch * partial[0];
+            level.gain.setValueAtTime(0.0001, start);
+            level.gain.exponentialRampToValueAtTime(partial[1], start + 0.012);
+            level.gain.exponentialRampToValueAtTime(0.0001, start + partial[2]);
+            tone.connect(level).connect(context.destination);
+            tone.start(start);
+            tone.stop(start + partial[2]);
+          });
+        });
+      }
+
+      function announceDecisions(data) {
+        const items = data.pending_decisions || [];
+        const keys = items.map(function (item) {
+          return [item.kind, item.task_id || item.agent_id || "", item.round_num || 0, item.job || ""].join("|");
+        });
+        const fresh = sound.known === null ? [] : items.filter(function (_item, index) {
+          return sound.known.indexOf(keys[index]) === -1;
+        });
+        sound.known = keys;
+        sound.waiting = items.length;
+        renderTitle(data);
+        if (fresh.length && sound.on && sound.context && sound.context.state === "running") {
+          chime(sound.context, fresh.some(function (item) { return item.kind !== "awaiting_user"; }));
+        }
+      }
+
+      dom.soundBtn.addEventListener("click", function () {
+        const wasBlocked = sound.on && !(sound.context && sound.context.state === "running");
+        sound.on = wasBlocked || !sound.on;
+        try {
+          window.localStorage.setItem("kommunai-sound", sound.on ? "on" : "off");
+        } catch (_storageErr) {
+          // See above.
+        }
+        wakeSound().then(function () {
+          renderSound();
+          if (sound.on && sound.context && sound.context.state === "running") {
+            chime(sound.context, false);
+          }
+        });
+      });
+      ["pointerdown", "keydown"].forEach(function (name) {
+        document.addEventListener(name, function (evt) {
+          if (evt.target !== dom.soundBtn) {
+            wakeSound();
+          }
+        });
+      });
+
+      function renderTitle(data) {
+        const name = (data.project && data.project.name) ? String(data.project.name) + " · " : "";
+        document.title = (sound.waiting ? "(" + sound.waiting + ") " : "") + name + t("app_title");
+      }
+
       function renderConnectionState() {
         if (!state.errorKind) {
           dom.connBanner.classList.add("hidden");
@@ -2635,11 +2754,9 @@
         if (projectName) {
           dom.headerProject.textContent = projectName;
           dom.headerProject.classList.remove("hidden");
-          document.title = projectName + " · " + t("app_title");
         } else {
           dom.headerProject.textContent = "";
           dom.headerProject.classList.add("hidden");
-          document.title = t("app_title");
         }
 
         if (data.lock && data.lock.held) {
@@ -2683,6 +2800,72 @@
           return t("reopen_disabled_not_awaiting");
         }
         return t("reopen_disabled_state");
+      }
+
+      function buildReassign(task, sectionName) {
+        const key = "reassign:" + task.task_id + ":" + task.current_round;
+        const fb = state.actionFeedback[key] || null;
+        const busy = Boolean(fb && fb.busy);
+        const box = el("div", "action-box");
+        const names = task.successors || [];
+        if (task.writer_runs || !names.length) {
+          box.appendChild(el("p", "decision-note", t(task.writer_runs ? "reassign_running" : "reassign_none", { agent: task.writer_id })));
+        } else {
+          if (names.indexOf(state.reassignDrafts[key]) === -1) {
+            state.reassignDrafts[key] = names[0];
+          }
+          const group = el("div", "field-group");
+          const label = el("label", "field-label", t("reassign_label"));
+          const pick = el("select", "field-select");
+          pick.id = "reassign-" + sectionName + "-" + task.task_id;
+          label.setAttribute("for", pick.id);
+          names.forEach(function (name) {
+            const option = el("option", "", name);
+            option.value = name;
+            option.selected = name === state.reassignDrafts[key];
+            pick.appendChild(option);
+          });
+          pick.disabled = busy;
+          pick.dataset.focusKey = pick.id;
+          pick.addEventListener("change", function () {
+            state.reassignDrafts[key] = pick.value;
+          });
+          group.appendChild(label);
+          group.appendChild(pick);
+          box.appendChild(group);
+          const row = el("div", "action-row");
+          const btn = el("button", "btn btn-primary" + (busy ? " is-busy" : ""), t(busy ? "waiting_windows_confirm" : "btn_reassign"));
+          btn.type = "button";
+          btn.disabled = busy;
+          btn.setAttribute("aria-busy", busy ? "true" : "false");
+          btn.dataset.focusKey = "btn-" + pick.id;
+          btn.addEventListener("click", function () {
+            sendAction(
+              key, sectionName,
+              {
+                action: "reassign", task_id: task.task_id, round: task.current_round,
+                writer_id: state.reassignDrafts[key], reason: t("reassign_reason")
+              },
+              {
+                onSuccess: function () {
+                  delete state.actionFeedback[key];
+                  if (sectionName === "decisions") {
+                    state.sectionNotice.decisions = task.task_id + ": " + t("ok_reassign");
+                  } else {
+                    state.detailNoticeByTask[task.task_id] = t("ok_reassign");
+                  }
+                }
+              }
+            );
+          });
+          row.appendChild(btn);
+          box.appendChild(row);
+        }
+        const fbNode = renderActionFeedback(fb, key);
+        if (fbNode) {
+          box.appendChild(fbNode);
+        }
+        return box;
       }
 
       function renderDecisions(data) {
@@ -2897,6 +3080,31 @@
             if (item.commands && item.commands.length > 0) {
               li.appendChild(renderCommandsDetails(item.commands, "dec-" + item.task_id));
             }
+          } else if (item.kind === "writer_failed") {
+            const failedTask = (data.tasks || []).find(function (tk) { return tk.task_id === item.task_id; });
+            li.classList.add("with-face");
+            li.id = "decision-" + item.task_id;
+            li.tabIndex = -1;
+            li.appendChild(avatar(item.agent_id, "avatar-big"));
+            head.appendChild(badge(t("decision_writer_failed"), "danger"));
+            head.appendChild(el("span", "mono", item.task_id));
+            head.appendChild(el("span", "decision-title", item.title));
+            li.appendChild(head);
+            li.appendChild(el("p", "decision-note", t("decision_writer_failed_note", { agent: item.agent_id })));
+            if (failedTask) {
+              li.appendChild(buildReassign(failedTask, "decisions"));
+            }
+            const why = el("details", "tech-details");
+            const whyKey = "writer-error-" + item.job;
+            why.open = Boolean(state.detailsOpenMap[whyKey]);
+            why.addEventListener("toggle", function () {
+              state.detailsOpenMap[whyKey] = why.open;
+            });
+            const whySum = el("summary", "tech-toggle", t("technical_detail_toggle"));
+            whySum.dataset.focusKey = whyKey;
+            why.appendChild(whySum);
+            why.appendChild(el("code", "cmd-line", item.error || "-"));
+            li.appendChild(why);
           } else if (item.kind === "setup") {
             const names = item.agents || [];
             const failed = names.some(function (name) { return agentsById[name] && agentsById[name].check_error; });
@@ -3423,6 +3631,22 @@
             stoppedBox.appendChild(resumeFbNode);
           }
           header.appendChild(stoppedBox);
+        }
+        const failedHere = (data.pending_decisions || []).some(function (item) {
+          return item.kind === "writer_failed" && item.task_id === task.task_id;
+        });
+        if (task.status === "OPEN" && task.turn_role === "WRITER" && !failedHere) {
+          const foldKey = "reassign-fold-" + task.task_id;
+          const change = el("details", "tech-details");
+          change.open = Boolean(state.detailsOpenMap[foldKey]);
+          change.addEventListener("toggle", function () {
+            state.detailsOpenMap[foldKey] = change.open;
+          });
+          const changeSum = el("summary", "tech-toggle", t("reassign_title"));
+          changeSum.dataset.focusKey = foldKey;
+          change.appendChild(changeSum);
+          change.appendChild(buildReassign(task, "detail"));
+          header.appendChild(change);
         }
         frag.appendChild(header);
 
@@ -4169,7 +4393,10 @@
           task: task,
           lockAgent: lockAgent,
           notice: taskId ? (state.detailNoticeByTask[taskId] || "") : "",
-          feedback: taskId ? feedbackSubset(["resume:" + taskId + ":"]) : null
+          feedback: taskId ? feedbackSubset(["resume:" + taskId + ":", "reassign:" + taskId + ":"]) : null,
+          decisions: (data.pending_decisions || []).filter(function (item) {
+            return item.kind === "writer_failed" && item.task_id === taskId;
+          }).length
         });
       }
 
@@ -4189,7 +4416,10 @@
             uncertain: (data.notifications && data.notifications.uncertain) || 0,
             lockHeld: Boolean(data.lock && data.lock.held),
             notice: state.sectionNotice.decisions,
-            feedback: feedbackSubset(["decision:", "check:", "setup"]),
+            feedback: feedbackSubset(["decision:", "check:", "setup", "reassign:"]),
+            takeover: (data.tasks || []).map(function (task) {
+              return [task.task_id, task.writer_runs, task.successors];
+            }),
             checkRunning: (data.agents || []).map(function (a) {
               return [a.agent_id, Boolean(a.check_running), a.configured_model, Boolean(a.check_error)];
             })
@@ -4360,6 +4590,7 @@
               state.allowDraft.clearOnNextPoll = false;
               state.allowDraft.dirty = false;
             }
+            announceDecisions(data);
             if (hasActiveTextSelection()) {
               state.renderDeferred = true;
               return;
@@ -4387,6 +4618,8 @@
       }
 
       applyStaticLabels();
+      wakeSound();
+      renderSound();
       pollState();
       window.setInterval(pollState, 5000);
     })();

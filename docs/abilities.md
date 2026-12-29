@@ -31,3 +31,20 @@ Tahmin edilemeyecek dosyalarla, kod ve ses tanıma programı yasak denendi.
 4. `submit_to_user`, görev süresince eklenen veya değişen ses dosyasının tam içeriğini dinlemiş bir iş yoksa durur. Dosya değişirse yeniden dinletilir.
 
 Bir dinleme işi ölçümde 1–2 dakika sürdü.
+
+## Yazar olarak başlatma (I25)
+
+Yazar başka bir ajansa `let_agent_write` onu KommunAI'deki modeli ve ayarıyla başlatır. Neden: elle yazılan `dsh` komutu Ollama yerine DeepSeek sitesine bağlandı ve API anahtarı istedi; anahtar gerekmiyordu.
+
+Ölçüm (29.12.2026, geçici alan dışındaki bir projede, gerçek yazma denemeleriyle):
+
+| Ajan | Projede yazma | Proje dışına yazma | `.git` ayarına yazma | Komut |
+|---|---|---|---|---|
+| `codex` | evet | reddedildi | reddedildi | korumalı alanda |
+| `agy` | evet | reddedildi | reddedildi | reddedildi |
+| `claude` | evet | reddedildi | reddedildi | yalnız okuyan komutlar |
+| `dsh` | evet | reddedildi | **yazabildi** | yok |
+
+- `dsh` yüzünden `.git` içindeki ayar ve hook dosyaları işten önce ve sonra karşılaştırılır.
+- `claude` yalnız geçici alanda ölçüldü. `codex`, `agy` ve `dsh` bilgisayarın geçici klasörüne de yazabilir.
+- `gemini` yazar olarak başlatılamaz (ölçülmedi).

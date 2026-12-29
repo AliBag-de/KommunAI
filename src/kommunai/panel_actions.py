@@ -11,6 +11,7 @@ from .core import CODE_NAMES, EXIT_CONFLICT, EXIT_INTERNAL, EXIT_NOT_FOUND, EXIT
 from .db import connect_ro
 from .setup import make_plan, remember_models, store_plan
 from .types import CommandResult
+from .writing import latest_writing
 
 FIELDS: dict[str, dict[str, type]] = {
     "close": {"task_id": str, "round": int, "reason": str},
@@ -19,6 +20,7 @@ FIELDS: dict[str, dict[str, type]] = {
     "allow": {"agents": list, "require_local": bool},
     "check": {"agent_id": str},
     "resume_review": {"task_id": str, "round": int},
+    "reassign": {"task_id": str, "round": int, "writer_id": str, "reason": str},
     "setup": {},
 }
 
@@ -31,6 +33,9 @@ TEXT = {
         "allow": "Ajan izinleri değiştirilsin mi?",
         "check": "Ajan denetlensin mi? (Ajan bir kez çalıştırılır.)",
         "resume_review": "İnceleme sürdürülsün mü? (İnceleyen ajanlar çalıştırılır.)",
+        "reassign": "İş başka ajana verilsin mi?",
+        "writer": "Yazacak", "reviewers": "İnceleyecekler",
+        "released": "Yazma kilidi kaldırılacak; eski yazar hâlâ çalışıyorsa önce onu durdur",
         "setup": "Bu ajanlara projede çalışma izni verilsin mi? (Modelleri yazılır, her biri bir kez çalıştırılıp denetlenir.)",
         "project": "Proje", "task": "Görev", "round": "Tur", "commit": "Sürüm", "state": "Tur durumu",
         "reason": "Gerekçe", "agent": "Ajan", "model": "Model", "locality": "Çalıştığı yer",
@@ -49,6 +54,9 @@ TEXT = {
         "allow": "Change which agents may work?",
         "check": "Check this agent? (The agent is run once.)",
         "resume_review": "Resume this review? (The reviewing agents are run.)",
+        "reassign": "Give this task to another agent?",
+        "writer": "Writer", "reviewers": "Reviewers",
+        "released": "The writer lock will be removed; stop the old writer first if it still works",
         "setup": "Allow these agents to work in this project? (Their models are set; each is run and checked once.)",
         "project": "Project", "task": "Task", "round": "Round", "commit": "Commit", "state": "Round state",
         "reason": "Reason", "agent": "Agent", "model": "Model", "locality": "Runs",
@@ -88,7 +96,7 @@ def argument_error(request: Any) -> str | None:
         return "Wrong type: agents."
     if request.get("locality", "cloud") not in ("cloud", "local"):
         return "locality must be cloud or local."
-    for name in {"model", "reason", "agent_id", "task_id"} & set(request):
+    for name in {"model", "reason", "agent_id", "task_id", "writer_id"} & set(request):
         # The dialog must be able to show exactly what will be stored.
         if request[name].strip() != _plain(request[name]) or len(request[name].strip()) > MAX_VALUE:
             return f"{name} must be one plain line of at most {MAX_VALUE} characters."
@@ -181,6 +189,12 @@ class PanelActions:
                 "SELECT agent_id, state, attempt_count FROM review_assignments "
                 "WHERE task_id = ? AND round_num = ? ORDER BY agent_id", (request["task_id"], request["round"]),
             ))
+        if action == "reassign":
+            queries += [
+                ("SELECT agent_id, is_mandatory FROM task_reviewers WHERE task_id = ? ORDER BY rowid", key),
+                ("SELECT agent_id, acquired_at FROM writer_lock WHERE task_id = ?", key),
+                ("SELECT agent_id, allowed, configured_model, locality, write_block_status FROM agents ORDER BY agent_id", ()),
+            ]
         approved = self._snapshot(queries)
         before = approved[0]
         if action == "allow":
@@ -189,6 +203,15 @@ class PanelActions:
             return self._reply(CODE_NAMES[EXIT_NOT_FOUND], "Not found.")
         if "task_id" in request and before[0][2] != request["round"]:
             return self._reply("CHANGED", "The task is in another round now.")
+        if action == "reassign":
+            new = request["writer_id"]
+            if new not in {row[0] for row in approved[3]}:
+                return self._reply(CODE_NAMES[EXIT_NOT_FOUND], "Not found.")
+            for name, mandatory in (("reviewers", 1), ("optional", 0)):
+                request[name] = [row[0] for row in approved[1] if row[1] == mandatory and row[0] != new]
+            request["lock_of"] = approved[2][0][0] if approved[2] else None
+            if self._writer_runs(request["task_id"]):
+                return self._reply(CODE_NAMES[EXIT_CONFLICT], "The writer still works on this task.")
         if action == "check":
             request["generation"] = before[0][2]
         if action == "check" and _plain(before[0][0]) != before[0][0]:
@@ -266,6 +289,16 @@ class PanelActions:
         ]
         return lines + ([(words["reason"], request["reason"])] if "reason" in request else [])
 
+    @classmethod
+    def _describe_reassign(cls, request: dict[str, Any], rows: list[tuple[Any, ...]], words: dict[str, str]) -> list[tuple[str, Any]]:
+        lines = cls._describe_task({"task_id": request["task_id"]}, rows, words)
+        lines += [
+            (words["writer"], f"{rows[0][5]} → {request['writer_id']}"),
+            (words["reviewers"], ", ".join(request["reviewers"] + request["optional"]) or words["none"]),
+            (words["reason"], request["reason"]),
+        ]
+        return lines + ([(words["released"], request["lock_of"])] if request["lock_of"] else [])
+
     @staticmethod
     def _describe_check(request: dict[str, Any], rows: list[tuple[Any, ...]], words: dict[str, str]) -> list[tuple[str, Any]]:
         return [(words["agent"], request["agent_id"]), (words["model"], _plain(rows[0][0]))]
@@ -304,6 +337,18 @@ class PanelActions:
 
     def _do_reopen(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
         return engine.reopen_task(request["task_id"], request["reason"])
+
+    def _writer_runs(self, task_id: str) -> bool:
+        last = latest_writing(self._root, task_id)
+        return last is not None and last["state"] == "RUNNING"
+
+    def _do_reassign(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
+        # let_agent_write takes the same lock, so no writer starts while the task changes hands.
+        with background.exclusive(background.job_log(self._root, "write")):
+            return engine.reassign_task(
+                request["task_id"], request["reason"], request["writer_id"],
+                request["reviewers"], request["optional"], release_lock=True,
+            )
 
     def _do_configure(self, request: dict[str, Any], engine: KommunEngine, _: Any) -> CommandResult:
         result = engine.agents_configure(

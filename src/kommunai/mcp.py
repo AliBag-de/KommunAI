@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, BinaryIO, Callable
 
-from . import abilities, background
+from . import abilities, background, writing
 from ._win32 import interactive_console_confirm, is_process_alive_and_matching
 from .core import (
     CODE_NAMES,
@@ -50,6 +50,10 @@ INSTRUCTIONS = (
     "If status shows an allowed agent with an unknown model or an unverified write block, ask the user to "
     "run the single command `kommunai setup` in the project, or press the setup button in the panel; it "
     "allows, configures and checks all agents with one confirmation. "
+    "Never start the program of another agent yourself to let it write: its model and settings would be wrong. "
+    "Call let_agent_write and then wait_answer; when it is DONE, look at the changes, test, commit and "
+    "submit_for_review with that agent as the writer. If it is FAILED, show the user the error and do not ask for API "
+    "keys; only the user can give the task to another writer, with the button in the panel. "
     "If two rounds end without agreement, show the user both views. "
     "No agent can do everything. Before any work with sound or pictures look at 'abilities' in status. If your own "
     "agent lacks the ability, use ask_agent and wait_answer instead of doing it yourself; tell the user who did it. "
@@ -103,7 +107,16 @@ TOOLS: tuple[dict[str, Any], ...] = (
             "core": {"type": "boolean", "description": "Require a reviewer from another model family"},
         },
     ),
-    _tool("start_writing", "Take the writer lock before changing files.", {**_TASK, **_WRITER}),
+    _tool("start_writing", "Take the writer lock before you change files yourself.", {**_TASK, **_WRITER}),
+    _tool(
+        "let_agent_write",
+        "Start the writer of the task, if that is another agent, with its own model and settings. It takes the writer lock, "
+        "changes files in the project and does not commit. Returns a job; then call wait_answer. Also for fixes after a review.",
+        {
+            **_TASK,
+            "instructions": {"type": "string", "description": "What the task document does not say; for fixes, the findings"},
+        },
+    ),
     _tool(
         "submit_for_review",
         "Release your writer lock, hand the commit to the reviewers and start the review in the background. "
@@ -138,7 +151,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
     ),
     _tool(
         "wait_answer",
-        "Wait up to 45 seconds for the answer of ask_agent. Call again while the state is RUNNING. Copy the pictures "
+        "Wait up to 45 seconds for the answer of ask_agent or let_agent_write. Call again while the state is RUNNING. Copy the pictures "
         "listed in 'made' into the project yourself.",
         {"job": {"type": "string"}},
     ),
@@ -378,13 +391,23 @@ class McpServer:
         )
         return _result(0, "ask_agent", None, {"job": job["id"], "agent": job["agent"], "model": job["model"], "state": job["state"]})
 
+    def _let_agent_write(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
+        job = writing.give_writing(root, engine, args["task_id"], args["instructions"], self._start_job)
+        return _result(0, "let_agent_write", None, {"job": job["id"], "agent": job["agent"], "model": job["model"], "state": job["state"]})
+
     def _wait_answer(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
         started = time.monotonic()
         while True:
             job = abilities.look_up(root, args["job"])
             if job["state"] != "RUNNING" or time.monotonic() - started >= self._wait_sec or self._stop.is_set():
-                kept = ("agent", "model", "ability", "files", "state", "answer", "made", "error")
-                return _result(0, "wait_answer", None, {key: job[key] for key in kept if key in job})
+                kept = ("agent", "model", "ability", "files", "state", "answer", "made", "changed", "error")
+                data = {key: job[key] for key in kept if key in job}
+                if job["ability"] == "write" and job["state"] == "FAILED":
+                    data["next"] = (
+                        "Show the user the error. Files may be half changed. Try again with let_agent_write, or the user gives "
+                        "the task to another writer in the panel; when the user says so, read status and call let_agent_write."
+                    )
+                return _result(0, "wait_answer", None, data)
             self._stop.wait(min(1.0, self._wait_sec))
 
     def _submit_for_review(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:

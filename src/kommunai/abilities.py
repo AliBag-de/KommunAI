@@ -256,6 +256,12 @@ def _run_once(root: Path, folder: Path, job: Job, driver: CliDriver | None) -> J
     if job["state"] != "RUNNING":
         return job
     try:
+        if job["ability"] == "write":
+            from . import writing
+
+            writing.write(root, job, driver)
+            job["state"] = "DONE"
+            return job
         worker = driver or _driver(job["agent"], job["ability"])
         try:
             _do(root, folder, job, worker)
@@ -264,8 +270,9 @@ def _run_once(root: Path, folder: Path, job: Job, driver: CliDriver | None) -> J
         job["state"] = "DONE"
     except Exception as exc:
         job.update(state="FAILED", error=str(exc) if isinstance(exc, WorkError) else f"{type(exc).__name__}: {exc}")
-    job["finished_at"] = _default_clock()
-    _save(folder, job)
+    finally:
+        job["finished_at"] = _default_clock()
+        _save(folder, job)
     return job
 
 

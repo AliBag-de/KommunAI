@@ -24,6 +24,7 @@ from kommunai.core import CODE_NAMES
 from kommunai.abilities import abilities_of
 from kommunai.providers import Providers
 from kommunai.setup import not_ready
+from kommunai.writing import latest_writing, successors
 from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
 
 HOST = "127.0.0.1"
@@ -703,6 +704,27 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
             }
         )
 
+        last_writing = latest_writing(root, tid) if status == "OPEN" and trow["turn_role"] == "WRITER" else None
+        tasks_list[-1]["writer_runs"] = last_writing is not None and last_writing["state"] == "RUNNING"
+        tasks_list[-1]["successors"] = (
+            successors(dict(trow), mand_reviewers, agents_list, config_map.get("require_local") == "1")
+            if status == "OPEN" and trow["turn_role"] == "WRITER" else []
+        )
+        if (
+            last_writing is not None and last_writing["state"] == "FAILED"
+            and (last_writing["agent"], last_writing["round"]) == (trow["turn_owner"], current_round)
+            # The failed start gave the lock back; a lock now means that somebody works again.
+            and not (lock_data["task_id"] == tid and "finished_at" in last_writing)
+        ):
+            pending_decisions.insert(
+                0,
+                {
+                    "kind": "writer_failed", "task_id": tid, "title": title, "round_num": current_round,
+                    "agent_id": last_writing["agent"], "job": last_writing["id"],
+                    "error": _mask_user_paths(str(last_writing.get("error") or "")),
+                    "commands": [f'python -m kommunai reassign {tid} --writer <agent> --reason "..."'],
+                },
+            )
         can_close = lock_data["task_id"] != tid and not runner_alive
         can_reopen = status == "AWAITING_USER" and current_round_state in ("REVIEWED", "INCOMPLETE")
         if status != "CLOSED":

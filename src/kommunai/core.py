@@ -5181,6 +5181,7 @@ class KommunEngine:
         writer_id: str | None = None,
         reviewers: list[str] | None = None,
         optional_reviewers: list[str] | None = None,
+        release_lock: bool = False,
     ) -> CommandResult:
         pre = self._precheck("reassign", require_initialized=True)
         if pre is not None:
@@ -5248,6 +5249,8 @@ class KommunEngine:
             conn = connect_rw(self._db_path)
             try:
                 with immediate_transaction(conn):
+                    if not self._still_approved(conn):
+                        return self._err(EXIT_CONFLICT, "reassign", "The state changed after the approval.")
                     trow = conn.execute(
                         "SELECT status, is_core, writer_id, current_round, turn_role, turn_owner FROM tasks WHERE task_id = ?",
                         (task_id,),
@@ -5265,7 +5268,7 @@ class KommunEngine:
                         "SELECT agent_id FROM writer_lock WHERE singleton_id = 1 AND task_id = ?",
                         (task_id,),
                     ).fetchone()
-                    if lock_row is not None:
+                    if lock_row is not None and not release_lock:
                         return self._err(
                             EXIT_CONFLICT,
                             "reassign",
@@ -5319,6 +5322,8 @@ class KommunEngine:
                     if perm_err is not None:
                         return perm_err
 
+                    if lock_row is not None:
+                        conn.execute("DELETE FROM writer_lock WHERE singleton_id = 1 AND task_id = ?", (task_id,))
                     new_turn_owner = eff_writer if trow["turn_role"] == "WRITER" else trow["turn_owner"]
                     now = self._now()
 
@@ -5354,6 +5359,7 @@ class KommunEngine:
                             "reviewers": eff_mand,
                             "optional_reviewers": eff_opt,
                             "turn_owner": new_turn_owner,
+                            **({"released_lock_of": lock_row["agent_id"]} if lock_row is not None else {}),
                         },
                     )
             finally:

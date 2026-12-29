@@ -95,12 +95,15 @@ kommunai mcp-setup claude   # veya codex, agy, dsh
 Programı yeniden açın ve projede ajana örneğin şunu yazın: "Bu işi KommunAI ile yap: <iş>. Yazan sensin, inceleyen <ajan>." Ajan görevi açar, inceleme ister, sonucu bekler, düzeltir ve temiz olunca size devreder. Proje önce 2. bölümdeki gibi kurulmuş olmalıdır. İzin verme ve görev kapatma MCP'de yoktur; ajan komutu yazar, siz terminalde çalıştırırsınız.
 
 - Codex her KommunAI aracı için ve `.git` klasörüne yazan `git commit` için onayınızı isteyebilir.
-- DeepSeek (`dsh`) MCP ile iş başlatamaz, inceleyen olarak çalışır.
+- DeepSeek (`dsh`) MCP ile iş başlatamaz; inceleyen veya başlatılan yazar olarak çalışır.
+- Yazar başka bir ajansa işi yürüten ajan onu KommunAI ile başlatır. DeepSeek için API anahtarı gerekmez, Ollama kullanılır.
 - Kaldırmak için: `claude mcp remove kommunai`, `codex mcp remove kommunai` veya `agy mcp remove kommunai`.
 
 ## 5. Yerel Panel
 
 Ekibin masasını gösteren yerel web sayfası. Her ajanın bir karakteri vardır; önündeki paketler elindeki işlerdir, senden karar bekleyenler posta kutuna düşer. Sayfadan görev kapatabilir veya geri gönderebilir, ajanların izinlerini ve modellerini değiştirebilir, ajanı denetleyebilir, duran incelemeyi sürdürebilirsin. Her düğme ayrı bir Windows penceresinde onay ister; "Evet" demeden hiçbir şey değişmez. Süren turun raporları tur kapanana kadar gizlidir. Her ajanın önünde ne kadar kullanım harcadığı ve ne zaman sıfırlanacağı görünür (DeepSeek bunu vermez). **Ayarla** düğmesinde modeli listeden seçersin; liste ajanın kendi programından gelir. Model değişince ekip yeniden denetlenmelidir, panel bunun için **Ekibi hazırla** düğmesini gösterir.
+
+Bir yazar işi bitiremezse panelde **Yazar çalışamadı** kartı çıkar: yeni ajanı seçip **İşi bu ajana ver** dersin. Aynı düğme görevin ayrıntısında da vardır. Sonra işi yürüten ajanın penceresine "devam et" yaz. Yeni bir karar beklenince panel kısa bir ses çalar ve sekme adında sayı görünür. Tarayıcı sesi ancak sayfaya bir kez tıkladıktan sonra açar; üstteki düğme sesi açar ve kapatır.
 
 ```powershell
 python -m kommunai.panel --root .
