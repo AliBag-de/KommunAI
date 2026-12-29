@@ -364,8 +364,7 @@ class McpServer:
         )
 
     def _start_writing(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
-        writing.free_dead_lock(root, engine)
-        return engine.lock_task(args["agent"], args["task_id"])
+        return writing.start_by_hand(root, engine, args["agent"], args["task_id"])
 
     def _submit_to_user(self, root: Path, engine: KommunEngine, args: dict[str, Any]) -> CommandResult:
         summary, reason = args["summary"], args.get("not_heard_reason", "").strip()

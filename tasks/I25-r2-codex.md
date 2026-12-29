@@ -1,0 +1,13 @@
+# I25 · 2. tur · Codex
+
+GPT-6 · OpenAI · bulut · commit `9d023d3dfeb4a493cef7528ead40991b2afd5bd9` · ağaç `ff1cc4e1f87a326d15ad33785ef0d2d75e789eef`  
+Süre yaklaşık 2 dakika · inceleme komutlarının çıkış kodu 0 · statik inceleme tamamlandı. Test çalıştırılmadı.
+
+**Sonuç — Düzeltme gerekli.** İlk turda 2 (panelde devir) ve 6 (sürücü doğrulaması sonrası izin) kapandı. 1, 3, 4 ve 5 kısmen kapandı. 7’de değişmeden kalan dosya düzeldi, yeni bir sınıflandırma hatası var. Yollar `src/kommunai/` altındadır.
+
+- **MEDIUM · 1 · writing.py:98–117,142–144 · mcp.py:367–369 · core.py:1918–1926,2015–2031.** İki açık istemciden biri boş kilidi okuduktan sonra diğeri aynı görev ve ajanla `start_writing` çağırırsa ilk istemci mevcut kilidi kendi almış sayıp ikinci yazarı başlatır. Ters sırada da elle başlatma başarı döner. Alma ve bırakmada benzersiz oturum kimliğini aynı SQLite işlemi içinde doğrulayın. Saniye çözünürlüklü `acquired_at` aynı saniyedeki iki alımı ayırmaz.
+- **LOW · 3 · abilities.py:249,350–354 · writing.py:172 · mcp.py:401–408.** PID kaydı yazılamaz ve hemen `wait_answer` çağrılırsa çocuk henüz `job.lock` almadan cevap `FAILED` olabilir. Panelin 30 saniyelik beklemesi burada uygulanmaz. İş ardından çalışırken kullanıcıya yeniden deneme önerilir. Başlangıç süresini ortak sorguda uygulayın.
+- **MEDIUM · 4 · writing.py:144,154–156.** Ölü işin `finished_at` kaydı yazıldıktan sonra SQLite geçici olarak meşgulse `unlock_task` başarısız dönebilir. Sonuç yok sayılır ve sonraki temizlikler bitiş zamanı yüzünden atlanır. Başka görev kilit alamaz. Başarısız bırakmayı kaydedip sahiplik eşleştiği sürece tekrar deneyin.
+- **LOW · 4 · writing.py:154 · mcp.py:367–368.** İlk sürümden kalan, zorla durdurulmuş işin JSON kaydında `lock` yoktur. Kilit hâlâ duruyorsa `last["lock"]` erişimi `KeyError` üretir ve başka görevin başlatılmasını da keser. Eski kaydı tanıyıp sahiplik doğrulanamıyorsa elle kilit kaldırma yolunu gösterin.
+- **MEDIUM · 5 · writing.py:271–273,155–156.** Özel hook yolu normal bitişte düzeliyor. Ancak hook değiştikten sonra iş süreci zorla kapatılırsa ilk kopya bellekle birlikte kaybolur. Temizlik kilidi bırakır ve sonraki iş değişmiş hook’u başlangıç kabul eder. İlk kopyayı çalıştırmadan önce diske yazın ve yarım kalan işi yeniden başlatmadan önce ayarları doğrulayın.
+- **MEDIUM · 7 · writing.py:275–277.** Önceden değiştirilmiş `a.py` için kullanıcı iş sırasında yalnızca `git add a.py` yaparsa durum ` M` iken `M ` olur. İçerik aynı olsa da dosya hem yeni değişiklik hem son commit’e dönmüş olarak raporlanır. Karşılaştırmayı dosya yoluyla yapın, indeks durumunu ayrı bildirin.

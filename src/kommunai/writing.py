@@ -17,6 +17,7 @@ from .abilities import Job, WorkError, _folder, _load, _log, _policy, _save, loo
 from .core import EXIT_CONFLICT, EXIT_INTERNAL, EXIT_NOT_FOUND, EXIT_PERMISSION_DENIED, EXIT_USAGE, KommunEngine, _default_clock
 from .db import connect_ro
 from .drivers.base import CliDriver, Launch, _git
+from .types import CommandResult
 
 WRITERS = ("agy", "claude", "codex", "dsh")
 _TIMEOUT_SEC = 1800.0
@@ -136,11 +137,25 @@ def give_writing(root: Path, engine: KommunEngine, task_id: str, instructions: s
         ) from exc
 
 
-def _release(root: Path, engine: KommunEngine, job: Job) -> None:
+def start_by_hand(root: Path, engine: KommunEngine, agent: str, task_id: str) -> CommandResult:
+    """The lock for an agent that writes itself; not while KommunAI runs a writer for the same task."""
+    try:
+        with background.exclusive(background.job_log(root, "write")):
+            free_dead_lock(root, engine)
+            last = latest_writing(root, task_id)
+            if last and last["state"] == "RUNNING":
+                raise WorkError(EXIT_CONFLICT, f"{last['agent']} already writes this task (job {last['id']}).")
+            return engine.lock_task(agent, task_id)
+    except OSError as exc:
+        raise WorkError(EXIT_CONFLICT, f"Not now; perhaps the user is just deciding about a task: {exc}") from exc
+
+
+def _release(root: Path, engine: KommunEngine, job: Job) -> bool:
     """Give back only the lock that this job took."""
     _, lock = _task(root, job["task_id"])
-    if lock and (lock["task_id"], lock["agent_id"], lock["acquired_at"]) == (job["task_id"], job["agent"], job["lock"]):
-        engine.unlock_task(job["agent"], job["task_id"])
+    if lock and (lock["task_id"], lock["agent_id"], lock["acquired_at"]) == (job["task_id"], job["agent"], job.get("lock")):
+        return engine.unlock_task(job["agent"], job["task_id"]).ok
+    return True
 
 
 def free_dead_lock(root: Path, engine: KommunEngine) -> None:
@@ -151,9 +166,9 @@ def free_dead_lock(root: Path, engine: KommunEngine) -> None:
     finally:
         conn.close()
     last = latest_writing(root, str(lock["task_id"])) if lock else None
-    if last and last["state"] == "FAILED" and "finished_at" not in last and last["lock"] == lock["acquired_at"]:
-        _save(_folder(root, last["id"]), {**last, "finished_at": _default_clock()})
-        _release(root, engine, last)
+    if last and last["state"] == "FAILED" and "finished_at" not in last and last.get("lock") == lock["acquired_at"]:
+        if _release(root, engine, last):  # Otherwise the next call tries again.
+            _save(_folder(root, last["id"]), {**last, "finished_at": _default_clock()})
 
 
 def latest_writing(root: Path, task_id: str) -> Job | None:
@@ -223,13 +238,13 @@ def _undo_git_settings(folder: Path, before: dict[str, bytes], after: dict[str, 
     return touched
 
 
-def _dirty(root: Path) -> dict[str, str]:
-    """Uncommitted files of the project with a hash of their content."""
+def _dirty(root: Path) -> dict[str, tuple[str, str]]:
+    """Uncommitted files of the project with their Git status and a hash of their content."""
     found = {}
     for entry in _git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all").split("\0"):
         path = root / entry[3:]
         if entry and not entry[3:].startswith("coordination/"):
-            found[entry] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+            found[entry[3:]] = entry, hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
     return found
 
 
@@ -272,9 +287,9 @@ def _write(root: Path, job: Job, driver: CliDriver) -> None:
     result, _ = driver._run([_prompt(root, task, job)], job["model"], root, _TIMEOUT_SEC)
     touched = _undo_git_settings(_folder(root, job["id"]), before, _contents(places))
     now = _dirty(root)
-    job["changed"] = [entry for entry, content in now.items() if dirty.get(entry) != content]
-    job["changed"] += [f"-- {entry[3:]} is as in the last commit again" for entry in dirty.keys() - now.keys()]
-    job["changed_before"] = [entry for entry, content in now.items() if dirty.get(entry) == content]
+    job["changed"] = [entry for name, (entry, content) in now.items() if name not in dirty or dirty[name][1] != content]
+    job["changed"] += [f"-- {name} is as in the last commit again" for name in sorted(dirty.keys() - now.keys())]
+    job["changed_before"] = [entry for name, (entry, content) in now.items() if name in dirty and dirty[name][1] == content]
     if touched:
         raise WorkError(
             EXIT_CONFLICT, f"{job['agent']} or another program changed Git settings during the work: {', '.join(touched)}. "

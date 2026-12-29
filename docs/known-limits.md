@@ -31,3 +31,6 @@
 | LOW | Dinleme işi başlarken bilgisayar kapanır veya süreç kaydı yazılamaz | İş `FAILED` görünür, bir süreç kısa süre açık kalabilir | İşi yeniden ver | I24, 1. tur, Codex |
 | LOW | Yazar, dinleme kaydını elle uydurur | Dinlenmemiş ses denetimi kaydı gerçek sanır; denetim unutmaya karşıdır, kötü niyete karşı değil | Şüphede sesi kendin dinle | I24, 1. tur, Codex |
 | LOW | `02-bell.wav` ve `bell.wav` bu sırayla dinletilir ve ajan ikinciyi atlar | İkinci ses de dinlenmiş sayılır | Ses adını numarayla başlatma | I24, 5. tur, Codex (Codex: HIGH) |
+| LOW | Aynı görevde bir istemci `let_agent_write` derken biri terminalde aynı saniyede `kommunai lock` yazar | İki yazar aynı anda çalışabilir | Yazarı MCP ile başlat, terminalde ayrıca kilit alma | I25, 2. tur, Codex (Codex: MEDIUM) |
+| LOW | `dsh` `.git` içindeki bir hook dosyasını değiştirir ve bitmeden KommunAI süreci zorla kapatılır | Değişen dosya geri konmaz, sonraki iş onu fark etmez | Zorla kapatmadan sonra `.git/config` ve `.git/hooks` dosyalarına bak | I25, 2. tur, Codex (Codex: MEDIUM) |
+| LOW | Yazar başlarken süreç numarası diske yazılamaz | İlk saniyelerde iş yanlışlıkla `FAILED` görünebilir | Birkaç saniye sonra yeniden sor | I25, 2. tur, Codex |

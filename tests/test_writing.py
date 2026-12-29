@@ -97,6 +97,7 @@ class Writing(McpBase):
         self.assertEqual((self.lock(), self.jobs), ([("T", "codex")], []))
         self.sql("DELETE FROM writer_lock")
         job = self.give()["job"]
+        self.assertIn("already writes", self.tool("start_writing", task_id="T", agent="codex", error=True)["error"])
         self.sql("UPDATE writer_lock SET acquired_at = 'another start'")
         self.assertEqual(self.work(job, Writer())["state"], "FAILED")
         self.assertEqual(self.lock(), [("T", "codex")])
@@ -104,9 +105,14 @@ class Writing(McpBase):
     def test_only_new_changes_are_reported_as_work(self):
         (self.root / "old.txt").write_text("1", encoding="utf-8")
         (self.root / "both.txt").write_text("1", encoding="utf-8")
-        done = self.work(self.give()["job"], Writer(lambda root: (root / "both.txt").write_text("2", encoding="utf-8")))
+
+        def act(root):
+            (root / "both.txt").write_text("2", encoding="utf-8")
+            git(root, "add", "old.txt")
+
+        done = self.work(self.give()["job"], Writer(act))
         self.assertEqual(done["changed"], ["?? both.txt"])
-        self.assertIn("?? old.txt", done["changed_before"])
+        self.assertIn("A  old.txt", done["changed_before"])
         again = self.work(self.give()["job"], Writer())  # The lock of the finished start may be used again.
         self.assertEqual((again["state"], again["changed"]), ("DONE", []))
 
@@ -218,7 +224,7 @@ class Writing(McpBase):
 
     def test_a_change_during_the_dialog_is_noticed(self):
         def answer():
-            self.tool("start_writing", task_id="T", agent="codex")
+            self.check(self.engine().lock_task("codex", "T"))  # As from a terminal.
             return True
 
         self.answer = answer
