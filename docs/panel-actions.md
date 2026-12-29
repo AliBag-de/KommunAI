@@ -56,7 +56,7 @@ Kaynak her programın kendi sorgusudur; model çalıştırılmaz, giriş dosyas�
 | `agy` | `agy models`, `agy usage --json` |
 | `dsh` | yerel Ollama listesi ve `ollama.com/api/tags` (kullanım bilgisi verilmez) |
 
-Panel açıkken en çok beş dakikada bir, arka planda ve en çok ikisi aynı anda sorulur. Sorgu başarısızsa eski yüzde gösterilmez. Sıfırlanma zamanı geçmiş veya on dakikadan eski yüzde de gösterilmez. "Yalnız yerel" projede yalnız yerel Ollama sorulur. Listede olmayan ad elle yazılabilir. Seçim yine Windows penceresinde onaylanır.
+Panel açıkken en çok beş dakikada bir, arka planda ve en çok ikisi aynı anda sorulur; yalnız yerel kuralı kalkınca bir kez hemen sorulur. Sorgu başarısızsa eski yüzde gösterilmez. Sıfırlanma zamanı geçmiş veya on dakikadan eski yüzde de gösterilmez. "Yalnız yerel" projede yalnız yerel Ollama sorulur. Listede olmayan ad elle yazılabilir. Seçim yine Windows penceresinde onaylanır.
 
 ## Ekran kuralları
 

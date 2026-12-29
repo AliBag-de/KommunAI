@@ -29,6 +29,12 @@ _OLLAMA_LOCAL = "http://127.0.0.1:11434/api/tags"
 _OLLAMA_CLOUD = "https://ollama.com/api/tags"
 
 Info = dict[str, Any]
+# Whether the project allows local models only; a function, because it can change during a query.
+Rule = Callable[[], bool]
+
+
+def _anywhere() -> bool:
+    return False
 
 
 def _info(models: list[Info], usage: list[Info] | None) -> Info:
@@ -100,7 +106,10 @@ def _converse(argv: list[str], requests: list[Info], answered: Callable[[Info], 
         process.stdin.flush()
         while wanted - set(answers):
             try:
-                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                left = deadline - time.monotonic()
+                if left <= 0:  # Also when a talkative program keeps the queue full.
+                    raise queue.Empty
+                line = lines.get(timeout=left)
             except queue.Empty:
                 raise TimeoutError("no answer in time") from None
             if not line:
@@ -139,7 +148,7 @@ def _end(process: subprocess.Popen[bytes]) -> None:
         process.kill()
 
 
-def ask_claude(_local_only: bool = False) -> Info:
+def ask_claude(_local_only: Rule = _anywhere) -> Info:
     requests = [
         {"type": "control_request", "request_id": name, "request": {"subtype": name}} for name in ("initialize", "get_usage")
     ]
@@ -168,7 +177,7 @@ def parse_claude(start: Info, usage: Info) -> Info:
     return _info(models, found or None)
 
 
-def ask_codex(_local_only: bool = False) -> Info:
+def ask_codex(_local_only: Rule = _anywhere) -> Info:
     answers = _converse(
         [*_command("codex"), "app-server"],
         [
@@ -193,7 +202,7 @@ def parse_codex(models: Info, limits: Info) -> Info:
     return _info([_model(item.get("id"), item.get("displayName")) for item in listed if not item.get("hidden")], found or None)
 
 
-def ask_agy(_local_only: bool = False) -> Info:
+def ask_agy(_local_only: Rule = _anywhere) -> Info:
     command = _command("agy")
     return parse_agy(_run([*command, "models"]), _run([*command, "usage", "--json"]))
 
@@ -211,7 +220,7 @@ def parse_agy(models: str, usage: str) -> Info:
     return _info(listed, sorted(found, key=lambda item: item["window_minutes"]) or None)
 
 
-def ask_dsh(local_only: bool = False) -> Info:
+def ask_dsh(local_only: Rule = _anywhere) -> Info:
     def read(url: str) -> list[Info]:
         request = urllib.request.Request(url, headers={"User-Agent": "KommunAI"})
         with urllib.request.urlopen(request, timeout=10) as response:
@@ -219,7 +228,7 @@ def ask_dsh(local_only: bool = False) -> Info:
 
     installed = read(_OLLAMA_LOCAL)
     try:
-        offered = [] if local_only else read(_OLLAMA_CLOUD)
+        offered = [] if local_only() else read(_OLLAMA_CLOUD)
     except (OSError, ValueError, KeyError):
         offered = []  # Without the internet the installed models are still useful.
     return parse_dsh(installed, offered)
@@ -232,7 +241,7 @@ def parse_dsh(installed: list[Info], offered: list[Info]) -> Info:
     return _info(models, None)
 
 
-SOURCES: dict[str, Callable[[bool], Info]] = {"claude": ask_claude, "codex": ask_codex, "agy": ask_agy, "dsh": ask_dsh}
+SOURCES: dict[str, Callable[[Rule], Info]] = {"claude": ask_claude, "codex": ask_codex, "agy": ask_agy, "dsh": ask_dsh}
 # Asked in a project that allows local models only.
 LOCAL_SOURCES = {"dsh"}
 
@@ -256,7 +265,7 @@ def limits_for(model: str, usage: list[Info] | None) -> list[Info] | None:
 class Providers:
     """Asks in the background, at most every five minutes and only while somebody looks at the panel."""
 
-    def __init__(self, sources: dict[str, Callable[[bool], Info]] | None = None, max_age_sec: float = MAX_AGE_SEC) -> None:
+    def __init__(self, sources: dict[str, Callable[[Rule], Info]] | None = None, max_age_sec: float = MAX_AGE_SEC) -> None:
         self._sources = SOURCES if sources is None else sources
         self._max_age = max_age_sec
         self._lock = threading.Lock()
@@ -311,12 +320,11 @@ class Providers:
     def _ask_all(self) -> None:
         def ask(name: str) -> None:
             # Read here and not at the start: the rule can change while other programs are asked.
-            local_only = self._local_only
-            if local_only and name not in LOCAL_SOURCES:
+            if self._local_only and name not in LOCAL_SOURCES:
                 self._asked_local_only = True
                 return
             try:
-                info = self._sources[name](local_only)
+                info = self._sources[name](lambda: self._local_only)
             except Exception as exc:  # A program that changed its answer must not hurt the panel.
                 old = self._known.get(name)
                 # The list stays useful, an old usage figure would mislead.

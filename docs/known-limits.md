@@ -24,3 +24,4 @@
 | LOW | `cordis.patch.yml` başka adlı bir dosyaya bağlantıdır veya içinde yorum olarak bile `mcp-kommunai` geçer | `mcp-setup dsh` kaydı eklemez, dosya değişmez | Yorumu sil veya hata iletisindeki satırı dosyaya elle ekle | I21, 2. tur, Codex |
 | LOW | İki projede `setup` aynı anda onaylanır | Bilgisayarda hatırlanan modellerden biri kaybolabilir; projelerin ayarı doğrudur | Sonraki `setup` onayında modeli kontrol et | I22, 1. tur, Codex |
 | LOW | Proje klasörünün adı bölünmez boşluk gibi görünmez bir işaretle biter | `setup` klasörü Git kökü saymaz ve hiçbir şey yazmadan durur | Klasörün adını düzelt | I22, 3. tur, Codex |
+| LOW | Ekip bölümünde bir form alanı açıkken kullanım sıfırlanır | O bölümdeki yüzde, alandan çıkana kadar eski kalır; atölyedeki doğrudur | Alandan çık veya atölyeye bak | I23, 2. tur, Codex |

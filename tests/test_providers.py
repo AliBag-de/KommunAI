@@ -76,6 +76,8 @@ class Converse(unittest.TestCase):
         started = time.monotonic()
         with patch.object(providers, "_TIMEOUT_SEC", 1.0), self.assertRaises(TimeoutError):
             self.ask("import time; time.sleep(60)")
+        with patch.object(providers, "_TIMEOUT_SEC", 1.0), self.assertRaises(TimeoutError):
+            self.ask("while True: print('{}', flush=True)")
         self.assertLess(time.monotonic() - started, 20)
         with self.assertRaises((ValueError, OSError)):
             self.ask("pass")
@@ -115,7 +117,7 @@ class Refresh(unittest.TestCase):
             [providers._model("m"), providers._model("own", locality="local")], [providers._limit(300, 5, None)])
 
         def slow(local_only):
-            calls.append(local_only)
+            calls.append(local_only())
             release.wait(10)
             return good
 
@@ -148,7 +150,7 @@ class Refresh(unittest.TestCase):
             return providers._info([], None)
 
         def note(name):
-            return lambda local_only: calls.append((name, local_only)) or providers._info([], None)
+            return lambda local_only: calls.append((name, local_only())) or providers._info([], None)
 
         shown = Providers({"claude": slow, "codex": slow, "agy": note("agy"), "dsh": note("dsh")})
         shown.add_to(self.state())
@@ -188,8 +190,11 @@ class Refresh(unittest.TestCase):
     def test_local_project_does_not_ask_the_internet(self):
         with patch.object(providers.urllib.request, "urlopen") as urlopen:
             urlopen.return_value.__enter__.return_value.read.return_value = b'{"models": [{"name": "own"}]}'
-            self.assertEqual(names(providers.ask_dsh(True)), ["own"])
-        self.assertEqual([call.args[0].full_url for call in urlopen.call_args_list], [providers._OLLAMA_LOCAL])
+            # The rule is switched on while the local list is being read.
+            self.assertEqual(names(providers.ask_dsh(lambda: urlopen.called)), ["own"])
+            self.assertEqual([call.args[0].full_url for call in urlopen.call_args_list], [providers._OLLAMA_LOCAL])
+            providers.ask_dsh()
+        self.assertEqual(urlopen.call_args.args[0].full_url, providers._OLLAMA_CLOUD)
 
 
 if __name__ == "__main__":
