@@ -11,8 +11,8 @@ Roles belong to each task, not to a model: **never assume a fixed default writer
 ## Project Setup (once)
 
 1. Never overwrite existing `coordination/RULES.md`, `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md` text (`kommunai init` preserves existing text and appends a short pointer to `coordination/RULES.md`).
-2. If `coordination/state.db` is missing, run `kommunai init` (if a legacy v1 `coordination/` exists without `state.db`, ask the user before `kommunai init --migrate-v1`).
-3. After `kommunai init`, ask the user before committing `coordination/`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` (`coordination/.gitignore` excludes the local database and `worktrees/` automatically; review reports enter Git history, so review them before pushing to a public repository).
+2. If `coordination/state.db` is missing, ask the user to run `kommunai setup` (step 5); do not run `kommunai init` first (if a legacy v1 `coordination/` exists without `state.db`, ask the user before `kommunai init --migrate-v1`).
+3. After the setup, ask the user before committing `coordination/`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` (`coordination/.gitignore` excludes the local database and `worktrees/` automatically; review reports enter Git history, so review them before pushing to a public repository).
 4. Keep `coordination/state.db` on a local disk, not in cloud-synced folders. Never hand-edit generated Markdown under `coordination/tasks/` or `coordination/reviews/`.
 5. If the project is not set up, an agent's model is `unknown`, or its write block is not `VERIFIED` (`kommunai agents list`), ask the user to run the single command `kommunai setup` in the project (or press the setup button in the panel). It initializes, allows, configures, and checks all agents with one confirmation. Do not list `agents configure` commands one by one.
 

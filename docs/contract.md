@@ -105,7 +105,7 @@ Projede `coordination/` yapısını ve `state.db` veritabanını kurar.
 ### 3.1.1 `setup` (tek adımda hazırlık)
 - **Kullanım:** `kommunai setup [--agents <a1,a2,...>] [--model <ajan>=<model> ...] [--timeout <sn>]`
 - Projeyi kurar (gerekirse `init`), ajanlara izin verir, eksik modelleri yazar ve ajanları **aynı anda** denetler. Tek kullanıcı onayı ister; onay metni yazılacak her modeli ve çalıştığı yeri gösterir.
-- Ajanlar: `--agents`; yoksa projede izinli olanlar; hiçbiri yoksa bu bilgisayarda hatırlanan veya kurulu olanlar. İzinli bir ajanın modeli bilinmiyorsa diğerleri hazırlanır, o ajan "hazır değil" olarak bildirilir. Verilmiş izni kaldırmaz, ayarlı modeli `--model` verilmedikçe değiştirmez.
+- Ajanlar: `--agents`; yoksa projede izinli olanlar; hiçbiri yoksa bu bilgisayarda hatırlanan veya kurulu olanlar. İzinli bir ajanın modeli bilinmiyorsa diğerleri hazırlanır, o ajan "hazır değil" olarak bildirilir; `--agents` ile adı verilmişse komut hiçbir şey yazmadan modelini ister. Verilmiş izni kaldırmaz, ayarlı modeli `--model` verilmedikçe değiştirmez.
 - Model sırası: `--model`, projedeki ayar, bu bilgisayarda en son onaylanan model (`~/.kommunai/models.json`, `KOMMUNAI_HOME` ile değişir), KommunAI'nin önerisi. Dosya yalnız öneridir; her değer onayda görünür.
 - Yalnız Git deposunun kök klasöründe çalışır. Yalnız yerel modele izin veren projede bulut modeli reddeder. Onay beklerken ayar değiştiyse `EXIT_CONFLICT` (5) ve hiçbir şey yazılmaz.
 - Bir ajanın denetimi geçmezse diğerleri hazır kalır; komut o ajanı ve nedenini söyler, yeniden çalıştırılınca yalnız eksikleri tamamlar. `KOMMUNAI_SPAWNED=1` iken yasaktır.

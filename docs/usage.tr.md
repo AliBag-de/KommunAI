@@ -34,7 +34,7 @@ Terminal yerine paneli kullanmak isterseniz proje klasöründe `python -m kommun
 kommunai setup --agents claude,codex --model codex=<model adı>
 ```
 
-Tek tek ayar için `agents configure`, `agents allow` ve `check` komutları da vardır. Yalnız yerel modellere izin vermek için önce `kommunai agents allow <ajan> --require-local` çalıştırın.
+Tek tek ayar için `agents configure`, `agents allow` ve `check` komutları da vardır. Projede yalnız yerel modellere izin vermek için ilk kurulumdan önce `kommunai init --require-local` çalıştırın.
 
 - Kurulumdan sonra `coordination/`, `AGENTS.md`, `CLAUDE.md` ve `GEMINI.md` commit'lenir; `coordination/.gitignore` yerel veritabanını ve geçici `worktrees/` klasörünü kendiliğinden dışarıda tutar. Raporlar Git geçmişine girer; herkese açık depoya göndermeden önce okunmalıdır.
 - `kommunai check --all` kayıtlı beş ajanın tamamını dener; izinli olmayan ajan varsa `6` koduyla biter. İzinli ajanları tek tek denemek önerilir.

@@ -93,6 +93,9 @@ class Setup(CoreContract):
         self.check(self.run_setup(), 4)
         (self.root / ".git").unlink()
         (self.root / "git-away").rename(self.root / ".git")
+        inside = self.root / "inside"
+        (inside / ".git").mkdir(parents=True)
+        self.check(setup.run_setup(KommunEngine(inside, drivers=self.drivers, confirm_fn=self.fail)), 4)
         self.assertFalse(self.coord.exists())
         self.check(self.engine().init_project(["claude"], require_local=True))
         self.check(self.run_setup(), 6)
@@ -140,6 +143,10 @@ class Setup(CoreContract):
     def test_permission_taken_away_during_the_check(self):
         self.drivers["codex"].check_hook = lambda _: self.check(self.engine().agents_allow(["claude"]))
         result = self.run_setup(["claude", "codex"])
+        self.check(result, 6)
+        self.assertEqual(result.data["not_ready"], ["codex"])
+        self.drivers["codex"].check_hook = lambda _: self.check(self.engine().agents_allow(["codex"], require_local=True))
+        result = self.run_setup(["codex"], {"codex": "again"})
         self.check(result, 6)
         self.assertEqual(result.data["not_ready"], ["codex"])
 

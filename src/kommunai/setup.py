@@ -131,13 +131,12 @@ def _installed(agent_id: str) -> bool:
 
 
 def _is_git_top(root: Path) -> bool:
-    if not (root / ".git").exists():
-        return False
     try:
-        return subprocess.run(
-            ["git", "rev-parse", "--git-dir"], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).returncode == 0
+        found = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+            text=True, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return found.returncode == 0 and os.path.samefile(found.stdout.strip(), root)
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -307,7 +306,10 @@ def run_setup(
     lines = [check.stdout_line for check in checks if check.stdout_line]
     failed = [(agent, check) for agent, check in zip(pending, checks) if not check.ok]
     # A finished check can still leave the write block unproven, and permissions can change meanwhile.
-    ready = {row[0] for row in _read_rows(engine) or [] if row[3] and (row[4] == "VERIFIED" or row[5])}
+    ready = {
+        row[0] for row in _read_rows(engine) or []
+        if row[3] and (row[4] == "VERIFIED" or row[5]) and (row[7] != "1" or row[2] == "local")
+    }
     unready = [step.agent_id for step in plan.steps if step.agent_id not in ready or step.agent_id in dict(failed)]
     unready += plan.skipped
     data = {"agents": [step.agent_id for step in plan.steps], "not_ready": unready}
