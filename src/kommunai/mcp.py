@@ -518,7 +518,10 @@ def _setup_dsh(
     from .drivers.base import resolve_command
 
     command = resolve_command("dsh")
-    path = (Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh") / "cordis.patch.yml").resolve()
+    home = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
+    if not home.is_absolute():
+        return _result(EXIT_USAGE, "mcp-setup", "DSH_HOME is not a full path; dsh would read another file in every folder.")
+    path = (home / "cordis.patch.yml").resolve()
     before = path.read_bytes() if path.exists() else None
     try:
         text = (before or b"").decode("utf-8")
@@ -532,47 +535,38 @@ def _setup_dsh(
         "config": {"serverName": "kommunai", "transport": "stdio", "command": server[0], "args": server[1:]},
     }
     # JSON is valid YAML, so no quoting rules are needed for the path.
-    block = f"- insert: [{json.dumps(entry)}]\n"
-    used = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    line = f"- insert: [{json.dumps(entry)}]"
+    end = "\r\n" if "\r\n" in text else "\n"
+    used = [row for row in text.splitlines() if row.strip() and not row.lstrip().startswith("#")]
     if used == ["[]"]:
-        text = "".join(line for line in text.splitlines(keepends=True) if line.rstrip() != "[]")
-    elif used and not used[0].startswith("- "):
-        return _result(EXIT_CONFLICT, "mcp-setup", f"{path} is not a plain list; nothing was changed. Add this line yourself: {block.strip()}")
-    after = (text + ("\n" if text and not text.endswith("\n") else "") + block).encode("utf-8")
-    if not confirm_fn(f"mcp-setup: add to {path}: {block.strip()}"):
+        text = "".join(row for row in text.splitlines(keepends=True) if row.rstrip() != "[]")
+    after = (text + (end if text and not text.endswith("\n") else "") + line + end).encode("utf-8")
+    # dsh skips an entry it does not understand, so its composed settings are checked on a copy first.
+    with tempfile.TemporaryDirectory(prefix="kommunai-dsh-", ignore_cleanup_errors=True) as scratch:
+        (Path(scratch) / path.name).write_bytes(after)
+        checked = {**options, "env": {**options["env"], "DSH_HOME": scratch}}
+        done = run([*command, "headless", "--dump-config"], **checked)
+    if done.returncode != 0 or f"- id: {DSH_ENTRY_ID}" not in done.stdout.splitlines():
+        detail = " ".join((done.stderr or "").split())[-300:]
+        return _result(
+            EXIT_CONFLICT, "mcp-setup", f"dsh does not accept the entry in {path}; nothing was changed. Entry: {line} Reason: {detail}"
+        )
+    if not confirm_fn(f"mcp-setup: add to {path}: {line}"):
         return _result(EXIT_PERMISSION_DENIED, "mcp-setup", "Interactive user confirmation failed or timed out.")
-    if (path.read_bytes() if path.exists() else None) != before:
-        return _result(EXIT_CONFLICT, "mcp-setup", f"{path} changed while waiting for the confirmation; run the command again.")
-    _replace_file(path, after)
-    accepted = False
-    try:
-        # dsh skips an entry it does not understand; its composed settings show the truth.
-        done = run([*command, "headless", "--dump-config"], **options)
-        accepted = done.returncode == 0 and f"- id: {DSH_ENTRY_ID}" in done.stdout.splitlines()
-    finally:
-        if not accepted and path.exists() and path.read_bytes() == after:
-            if before is None:
-                path.unlink()
-            else:
-                _replace_file(path, before)
-    if not accepted:
-        detail = " ".join((done.stderr or "").split())[-500:]
-        return _result(EXIT_INTERNAL, "mcp-setup", f"dsh did not accept the entry, {path} was restored: {detail}")
-    return CommandResult(
-        True, 0, CODE_NAMES[0], "mcp-setup", "MCP_ADDED client=dsh name=kommunai", None, {"client": "dsh", "file": str(path)}
-    )
-
-
-def _replace_file(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(prefix=path.name, dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as out:
-            out.write(data)
-        os.replace(name, path)
-    except BaseException:
-        os.unlink(name)
-        raise
+            out.write(after)
+        if (path.read_bytes() if path.exists() else None) != before:
+            return _result(EXIT_CONFLICT, "mcp-setup", f"{path} changed in the meantime; run the command again.")
+        # On Windows rename refuses to replace a file that appeared just now.
+        (os.rename if before is None else os.replace)(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    return CommandResult(
+        True, 0, CODE_NAMES[0], "mcp-setup", "MCP_ADDED client=dsh name=kommunai", None, {"client": "dsh", "file": str(path)}
+    )
 
 
 def main() -> int:

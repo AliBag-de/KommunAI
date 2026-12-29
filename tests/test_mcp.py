@@ -239,44 +239,57 @@ class Mcp(CoreContract):
         accept = True
 
         def run(argv, **options):
-            shown = path.read_text(encoding="utf-8") if "--dump-config" in argv and accept else ""
-            return SimpleNamespace(returncode=0, stdout="- id: mcp-kommunai\n" if "mcp-kommunai" in shown else "", stderr="")
+            if "--dump-config" not in argv:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            copy = Path(options["env"]["DSH_HOME"])
+            self.assertNotEqual(copy, home)
+            self.assertIn(b"mcp-kommunai", (copy / path.name).read_bytes())
+            return SimpleNamespace(returncode=0, stdout="- id: mcp-kommunai\n" if accept else "", stderr="not found")
 
         def setup(confirm=lambda _: True):
             return setup_client("dsh", confirm, run)
 
         def change_file(_):
-            path.write_text("- id: other\n", encoding="utf-8")
+            path.write_bytes(b"- id: other\n")
             return True
+
+        def never(_):
+            self.fail("asked")
 
         self.enterContext(patch("kommunai.drivers.base.resolve_command", lambda name: [name + ".exe"]))
         self.enterContext(patch.dict(os.environ, DSH_HOME=str(home)))
         self.check(setup(lambda _: False), 6)
         accept = False
-        self.check(setup(), 10)
-        self.assertEqual(list(home.iterdir()), [])
+        self.check(setup(never), 5)
         accept = True
+        self.assertEqual(list(home.iterdir()), [])
         entry = {"id": "mcp-kommunai", "name": "@deepseek-ai/dsh-mcp-client", "config": {
             "serverName": "kommunai", "transport": "stdio", "command": sys.executable, "args": ["-P", "-m", "kommunai.mcp"]}}
-        for before, kept in ((None, ""), ("# note\n[]\n", "# note\n"), ("- id: a\n  config: {}", "- id: a\n  config: {}\n")):
+        for before, kept, end in (
+            (None, b"", b"\n"),
+            (b"# note\n[]\n", b"# note\n", b"\n"),
+            (b"- id: a\r\n  config: {}", b"- id: a\r\n  config: {}\r\n", b"\r\n"),
+        ):
             path.unlink(missing_ok=True)
             if before:
-                path.write_text(before, encoding="utf-8")
-            self.check(setup())
-            text = path.read_text(encoding="utf-8")
-            self.assertTrue(text.startswith(kept + "- insert: ["))
-            self.assertEqual(json.loads(text[len(kept) + len("- insert: "):]), [entry])
-        self.check(setup(lambda _: self.fail("asked")), 5)
-        for refused in ("{a: 1}\n", "[{id: a}]\n"):
-            path.write_text(refused, encoding="utf-8")
-            self.check(setup(lambda _: self.fail("asked")), 5)
-            self.assertEqual(path.read_text(encoding="utf-8"), refused)
-        path.unlink()
-        self.check(setup(change_file), 5)
-        self.assertEqual(path.read_text(encoding="utf-8"), "- id: other\n")
-        accept = False
-        self.check(setup(), 10)
-        self.assertEqual(path.read_text(encoding="utf-8"), "- id: other\n")
+                path.write_bytes(before)
+            asked = []
+            self.check(setup(lambda text: asked.append(text) or path.exists() == bool(before)))
+            self.assertIn(str(path.resolve()), asked[0])
+            data = path.read_bytes()
+            head = kept + b"- insert: "
+            self.assertEqual((data[:len(head)], data[-len(end):]), (head, end))
+            self.assertEqual(json.loads(data[len(head):]), [entry])
+        self.check(setup(never), 5)
+        for before in (None, b"- id: a\n"):
+            path.unlink()
+            if before:
+                path.write_bytes(before)
+            self.check(setup(change_file), 5)
+            self.assertEqual(path.read_bytes(), b"- id: other\n")
+        self.assertEqual(list(home.iterdir()), [path])
+        with patch.dict(os.environ, DSH_HOME="relative"):
+            self.check(setup(never), 2)
 
 
 for _name in dir(CoreContract):
