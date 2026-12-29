@@ -30,6 +30,7 @@ I09, I04'ün içindedir. Yazarları kullanıcı onayladı. İnceleyenler modelle
 | [I21](../tasks/I21.md) | `mcp-setup dsh` | Claude | Codex | - | I18 |
 | [I22](../tasks/I22.md) | Tek adımda proje hazırlığı | Claude | Codex | - | I18, I19, I20 |
 | [I23](../tasks/I23.md) | Panelde model listesi ve kullanım | Claude | Codex | - | I20, I22 |
+| [I24](../tasks/I24.md) | İşi yapabilen ajana verme | Claude | Codex | - | I18, I22 |
 
 Gemini CLI 28.12.2026'da kullanıcı kararıyla şimdilik devre dışı. I14'ün kalanını DeepSeek yazıyor.
 

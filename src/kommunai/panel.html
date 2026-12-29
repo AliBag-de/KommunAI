@@ -1564,6 +1564,10 @@
         configure_pick_model: { tr: "Model seç", en: "Pick a model" },
         configure_other_label: { tr: "Model adı", en: "Model name" },
         configure_reason_default: { tr: "Panelden değiştirildi", en: "Changed in the panel" },
+        abilities_label: { tr: "Yapabildiği: {list}", en: "Can: {list}" },
+        ability_hear: { tr: "ses dinleme", en: "listen to sounds" },
+        ability_see: { tr: "resme bakma", en: "look at pictures" },
+        ability_make_image: { tr: "resim üretme", en: "make pictures" },
         usage_5h: { tr: "5 saat", en: "5 hours" },
         usage_week: { tr: "Hafta", en: "Week" },
         usage_hours: { tr: "{n} saat", en: "{n} hours" },
@@ -3755,6 +3759,10 @@
           const modelLabel = modelUnknown ? t("model_not_set") : ag.configured_model;
           tdModel.appendChild(el("div", "mono", modelLabel));
           tdModel.appendChild(el("div", "section-subtitle", ag.effective_family));
+          if (ag.abilities && ag.abilities.length) {
+            const can = ag.abilities.map(function (name) { return t("ability_" + name); }).join(", ");
+            tdModel.appendChild(el("div", "section-subtitle", t("abilities_label", { list: can })));
+          }
           if (ag.usage && ag.usage.length) {
             tdModel.appendChild(buildUsage(ag.usage));
           } else if (ag.allowed && ag.usage_state && ag.usage_state !== "ok") {

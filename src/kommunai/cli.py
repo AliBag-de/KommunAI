@@ -194,6 +194,9 @@ def _build_parser() -> _ContractArgumentParser:
     p_mcp.add_argument("client", choices=SETUP_CLIENTS)
 
     # 3.5 lock
+    p_work = sub.add_parser("work", command_label="work")  # Started by ask_agent.
+    p_work.add_argument("job_id")
+
     p_lock = sub.add_parser("lock", command_label="lock")
     p_lock.add_argument("agent_id")
     p_lock.add_argument("task_id")
@@ -421,6 +424,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif cmd == "mcp-setup":
             res = setup_client(str(ns.client))
+        elif cmd == "work":
+            from .abilities import run_work
+
+            job = run_work(engine.project_root, str(ns.job_id))
+            done = job["state"] == "DONE"
+            code = 0 if done else EXIT_INTERNAL
+            res = CommandResult(done, code, CODE_NAMES[code], "work", f"WORK {job['id']} {job['state']}", job.get("error"), {})
         elif cmd == "lock":
             res = engine.lock_task(agent_id=str(ns.agent_id), task_id=str(ns.task_id))
         elif cmd == "unlock":

@@ -21,6 +21,7 @@ import webbrowser
 from kommunai import background, db, reports
 from kommunai._win32 import is_process_alive_and_matching
 from kommunai.core import CODE_NAMES
+from kommunai.abilities import abilities_of
 from kommunai.providers import Providers
 from kommunai.setup import not_ready
 from kommunai.panel_actions import PanelActions, argument_error, check_log, review_alive, review_log
@@ -434,6 +435,7 @@ def read_panel_state(db_path: Path) -> dict[str, Any]:
                 "agent_id": str(row["agent_id"]),
                 "configured_model": str(row["configured_model"]),
                 "effective_family": str(row["effective_family"]),
+                "abilities": abilities_of(str(row["agent_id"]), str(row["configured_model"])),
                 "provider": str(row["provider"]),
                 "locality": str(row["locality"]),
                 "allowed": bool(int(row["allowed"]) == 1),

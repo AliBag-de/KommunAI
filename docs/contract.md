@@ -341,9 +341,12 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 | `start_writing` | `lock` |
 | `submit_for_review` | varsa kendi kilidini bırakır, `pass --to-review`, sonra incelemeyi arka planda başlatır; hemen döner |
 | `wait_review` | en çok 45 saniye bekler; tur kapandıysa raporların tamamını, kapanmadıysa `RUNNING` döner; rapor sızdırmaz |
-| `submit_to_user` | `pass --to-user` |
+| `submit_to_user` | `pass --to-user`; görevdeki bir ses dosyasını kimse dinlemediyse durur (`not_heard_reason` ile geçilir, nedeni kullanıcı görür) |
+| `ask_agent` | Yapamadığı işi (ses dinleme, resme bakma, resim üretme) yapabilen izinli ajana verir; hemen döner |
+| `wait_answer` | O işin cevabını en çok 45 saniye bekler |
 
 - **Arka plan incelemesi:** ayrı süreçte `python -m kommunai --root <proje> review <görev>`; girdisi ve çıktısı MCP akışından ayrıdır. İstemci kapanırken onu da kapatabilir; bu yüzden garanti "hep sürer" değil, "kayıt kaybolmaz ve yeniden başlatılabilir"dir. İnceleme başlamadıysa veya yürüten süreç öldüyse `wait_review` `RUNNING` yerine `NOT_RUNNING` ve nedenini döner; `submit_for_review` aynı tur ve commit ile yeniden çağrılınca pass'i yinelemeden yalnız incelemeyi başlatır.
+- **Başka ajana iş verme:** ajan projeyi değil, yalnız verilen dosyaların kopyalarını boş bir klasörde görür. Projeye yazamaz; ürettiği resmi yazar kendisi kopyalar. İzin, yazma engeli denetimi ve "yalnız yerel" kuralı burada da geçerlidir. Ayrıntı: `docs/abilities.md`.
 - **Kullanıcı onayı isteyen işler MCP'de yoktur:** `init`, `agents allow/configure/bind`, `close`, `reopen`, `reassign`, `unlock --force-by-user`. Gerekince araç, kullanıcının kendi terminalinde çalıştıracağı tam komutu döner.
 - **Kurulum (bilgisayara bir kez):** `kommunai mcp-setup <claude|codex|agy>` ilgili programın kendi `mcp add` komutunu çalıştırır; önce komutu gösterir ve kullanıcı onayı ister. DeepSeek Harness'te böyle bir komut yoktur: `mcp-setup dsh` ortak ayar dosyasına (`~/.dsh/cordis.patch.yml` veya `$DSH_HOME`) tek kayıt ekler. Kayıt önce bir kopyada `dsh --dump-config` ile denetlenir, sonra kullanıcı onayı istenir, gerçek dosya en son tek adımda değişir. Diğer satırlar korunur.
 - **Önceki bulgular:** 2. turdan itibaren inceleme isteği, inceleyenin bir önceki turdaki kendi raporunu içerir ("bunlar kapandı mı, yeni hata var mı"). Başkasının raporunu içermez.

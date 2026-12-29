@@ -90,6 +90,7 @@ _SPAWNED_FORBIDDEN_COMMANDS: frozenset[str] = frozenset(
         "setup",
         "agents",
         "check",
+        "work",
         "new",
         "lock",
         "unlock",
