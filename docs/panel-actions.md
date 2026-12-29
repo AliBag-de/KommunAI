@@ -11,7 +11,7 @@ Kullanıcı kararı modellere bıraktı (28.12.2026). Öneriler: `tasks/I19-prop
 5. **Duran incelemeyi sürdür.**
 6. **Ekibi hazırla:** izin, model ve denetim tek onayla (kullanıcı kararı, 29.12.2026). Karar kutusunda ekip hazır değilken görünür; panel kurulmamış projede açılınca aynı pencere çıkar.
 
-Olmayacak: yeni görev formu (ajan MCP ile açar), zorla kilit açma, yazma engeli istisnası, otomatik onay, `setup` dışında toplu onay, silme, birleştirme, uzak erişim.
+Olmayacak: yeni görev formu (ajan MCP ile açar), tek başına zorla kilit açma (yalnız `reassign` ile, pencerede yazılarak), yazma engeli istisnası, otomatik onay, `setup` dışında toplu onay, silme, birleştirme, uzak erişim.
 
 ## Onay
 
@@ -30,6 +30,7 @@ Panel düğmesi yalnız istektir. Yerel kabuğu olan bir ajan da istek göndereb
 | `allow` | `agents` (izinli olacakların tam listesi), `require_local` (true/false) |
 | `check` | `agent_id` |
 | `resume_review` | `task_id`, `round` |
+| `reassign` | `task_id`, `round`, `writer_id`, `reason`; yeni yazar inceleyenlerden çıkar, açık kilit kalkar |
 | `setup` | yok; ajanları ve modelleri sunucu belirler, pencere hepsini gösterir |
 
 Her istekte `lang`: `tr` veya `en` (pencerenin dili). Metin alanları tek satır ve en çok 300 karakterdir; pencerede tam gösterilemeyen değer reddedilir. Onaylanan durum yazma işleminin içinde yeniden karşılaştırılır.
