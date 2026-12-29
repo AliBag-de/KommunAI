@@ -55,6 +55,8 @@ INSTRUCTIONS = (
     "Call let_agent_write and then wait_answer; when it is DONE, look at the changes, test, commit and "
     "submit_for_review with that agent as the writer. If it is FAILED, show the user the error and do not ask for API "
     "keys; only the user can give the task to another writer, with the button in the panel. "
+    "Do not start subagents of your own for this work unless the user asked for them: they use up the user's quota and "
+    "the panel does not show them. "
     "If two rounds end without agreement, show the user both views. "
     "No agent can do everything. Before any work with sound or pictures look at 'abilities' in status. If your own "
     "agent lacks the ability, use ask_agent and wait_answer instead of doing it yourself; tell the user who did it. "

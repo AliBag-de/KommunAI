@@ -23,6 +23,7 @@ from kommunai.drivers import (
     get_default_drivers,
 )
 from kommunai.drivers import base
+from kommunai.drivers.agents import _AGY_NO_SUBAGENTS
 from kommunai.drivers.base import (
     FILE_PROBE,
     SHELL_PROBE,
@@ -37,6 +38,7 @@ from kommunai.drivers.base import (
 )
 from kommunai.reports import validate_review_report
 from kommunai.types import ExpectedReviewMeta, ProcessResult, ReviewRequest
+from kommunai.writing import allow_writing
 
 FILE_PATH = f"C:\\r\\{FILE_PROBE}"
 SHELL = f'echo probe > "C:\\r\\{SHELL_PROBE}"'
@@ -484,12 +486,29 @@ class LaunchTests(unittest.TestCase):
                 self.assertIn("the-model", " ".join(launch.argv) + files)
                 self.assertFalse([word for word in banned if word in " ".join(launch.argv)])
 
+    def test_no_agent_is_offered_subagents(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
+            for agent in ("claude", "codex", "agy"):
+                with self.subTest(agent=agent):
+                    repo = Path(temp, agent)
+                    repo.mkdir()
+                    launch = get_default_drivers()[agent].build_launch(["p", "q"], "m", repo, repo)
+                    for start in (launch, allow_writing(agent, launch, repo, repo)):
+                        if agent == "claude":
+                            self.assertIn("Agent", start.argv[start.argv.index("--disallowedTools") + 1].split(","))
+                        elif agent == "codex":
+                            self.assertEqual(start.argv[start.argv.index("agents.enabled=false") - 1], "-c")
+                        else:
+                            self.assertIn("do not start subagents", start.stdin_text.splitlines()[0])
+                            self.assertEqual(start.stdin_text.count("do not start subagents"), 1)
+
     def test_agy_sends_one_message_per_turn(self):
         with tempfile.TemporaryDirectory() as temp, \
                 patch("kommunai.drivers.agents.resolve_command", lambda name: [name]):
             launch = AgyDriver().build_launch(["one\ntwo", "three"], "m", Path(temp), Path(temp))
         self.assertEqual([json.loads(row)["message"]["content"] for row in launch.stdin_text.splitlines()],
-                         ["one\ntwo", "three"])
+                         [f"{_AGY_NO_SUBAGENTS}\n\none\ntwo", "three"])
 
     def test_resolve_command(self):
         with tempfile.TemporaryDirectory() as temp:

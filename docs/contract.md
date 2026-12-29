@@ -333,6 +333,7 @@ Bu üç komut **yalnızca etkileşimli kullanıcı konsol onayıyla (120 sn zama
 
 - **Süreç:** `python -m kommunai.mcp`, MCP stdio (satır başına bir JSON-RPC iletisi), yalnız standart kütüphane. Onu açan programla açılır ve kapanır. `KOMMUNAI_SPAWNED=1` iken hemen kapanır.
 - **Proje:** her araç zorunlu `project` alır: `state.db` bulunan bir deponun tam yolu. Sunucu proje saklamaz, tahmin etmez.
+- **Alt ajan yok:** KommunAI'ın başlattığı ajan (inceleyen, yazar, yetenek işi) alt ajan açmaz. `claude`, `codex`, `gemini` ve `dsh` ayarla engellenir; `agy` için ayar olmadığından yalnız talimatla. Kullanıcının konuştuğu ajan yalnız kullanıcı isterse alt ajan açar; bu MCP talimatıdır, zorlanamaz.
 - **Araçlar:** hepsi aynı çekirdeği çağırır, kuralları değiştirmez; sonuçta çıkış kodu ve komutun verisi vardır.
 
 | Araç | İş |

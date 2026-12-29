@@ -60,6 +60,13 @@ priority = 1
 _DENIED_RE = re.compile(r"Access to the path '([^']*)' is denied")
 _NO_FILE_APPROVAL = "file change approval is not supported in exec mode"
 
+# Tools of Claude that start another agent, here or in the cloud, now or later.
+_CLAUDE_NO_SUBAGENTS = "Agent,Task,Workflow,SendMessage,RemoteTrigger,CronCreate,ScheduleWakeup"
+# agy has no setting for this and ignores deny rules for these tools (measured with 1.6.5).
+_AGY_NO_SUBAGENTS = (
+    "Work alone: do not start subagents, swarms, workflows or other agents, even if a tool offers it."
+)
+
 _OLLAMA_URL = "http://127.0.0.1:11434"
 
 
@@ -155,6 +162,8 @@ class ClaudeDriver(CliDriver):
             "",
             "--strict-mcp-config",
             "--no-session-persistence",
+            "--disallowedTools",
+            _CLAUDE_NO_SUBAGENTS,
             "--model",
             model,
         ]
@@ -202,6 +211,9 @@ class CodexDriver(CliDriver):
             "--ignore-user-config",
             "-c",
             'windows.sandbox="unelevated"',
+            # The feature flag multi_agent does not switch it off (measured with 0.180.0).
+            "-c",
+            "agents.enabled=false",
             # No approval_policy: exec rejects every approval request by itself, and
             # with "never" a refused file change is missing from the event log.
             "--sandbox",
@@ -335,8 +347,10 @@ class AgyDriver(CliDriver):
             "--print",
             "",
         ]
+        first, *more = prompts
         messages = (
-            {"event": "user", "message": {"role": "user", "content": prompt}} for prompt in prompts
+            {"event": "user", "message": {"role": "user", "content": prompt}}
+            for prompt in [f"{_AGY_NO_SUBAGENTS}\n\n{first}", *more]
         )
         stdin_text = "".join(json.dumps(message) + "\n" for message in messages)
         return Launch(argv, stdin_text, outside_repo=True)

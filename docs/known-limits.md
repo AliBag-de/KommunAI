@@ -35,3 +35,4 @@
 | LOW | `dsh` `.git` içindeki bir hook dosyasını değiştirir ve bitmeden KommunAI süreci zorla kapatılır | Değişen dosya geri konmaz, sonraki iş onu fark etmez | Zorla kapatmadan sonra `.git/config` ve `.git/hooks` dosyalarına bak | I25, 2. tur, Codex (Codex: MEDIUM) |
 | LOW | Yazar başlarken süreç numarası diske yazılamaz | İlk saniyelerde iş yanlışlıkla `FAILED` görünebilir | Birkaç saniye sonra yeniden sor | I25, 2. tur, Codex |
 | LOW | Başlatılan yazar bitmiş, sonra bir istemci aynı görevde `start_writing` ile elle yazıyor ve başka bir istemci `let_agent_write` diyor | İki yazar aynı anda çalışabilir | Bir görevi tek ajan penceresinden yürüt | I25, 3. tur, Codex (Codex: MEDIUM) |
+| LOW | `agy` talimata uymayıp alt ajan açar (1.6.5 sürümünde kapatma ayarı yok) | Kota daha hızlı biter; yazma yasağı alt ajan için de geçerlidir | `agy` yerine başka inceleyen seç | I27, ölçüm |
