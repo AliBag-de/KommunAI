@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
+import queue
 import re
 import subprocess
 import tempfile
@@ -16,6 +18,9 @@ import threading
 import time
 from typing import Any, Callable
 import urllib.request
+
+from .process import run_process
+from .types import ProcessSpec
 
 MAX_AGE_SEC = 300.0
 _TIMEOUT_SEC = 45.0
@@ -58,10 +63,6 @@ def _utc(value: Any) -> str | None:
 # Asking the programs --------------------------------------------------
 
 
-def _environment() -> dict[str, str]:
-    return {**os.environ, "NO_COLOR": "1"}
-
-
 def _command(name: str) -> list[str]:
     from .drivers.base import resolve_command
 
@@ -69,12 +70,9 @@ def _command(name: str) -> list[str]:
 
 
 def _run(argv: list[str]) -> str:
-    done = subprocess.run(
-        argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=_TIMEOUT_SEC, cwd=tempfile.gettempdir(), env=_environment(), creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    if done.returncode != 0:
-        raise ValueError(f"exit code {done.returncode}")
+    done = run_process(ProcessSpec(argv, Path(tempfile.gettempdir()), {"NO_COLOR": "1"}, _TIMEOUT_SEC, ""))
+    if done.termination_reason != "COMPLETED":
+        raise ValueError(f"{done.termination_reason}, exit code {done.exit_code}")
     return done.stdout
 
 
@@ -82,25 +80,29 @@ def _converse(argv: list[str], requests: list[Info], answered: Callable[[Info], 
     """Send JSON lines and read until every wanted answer arrived. The program ends when its input closes."""
     process = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        cwd=tempfile.gettempdir(), env=_environment(), creationflags=subprocess.CREATE_NO_WINDOW,
+        cwd=tempfile.gettempdir(), env={**os.environ, "NO_COLOR": "1"}, creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    lines: queue.Queue[bytes] = queue.Queue()
 
-    def stop() -> None:
-        # The program may be a node script with a child of its own.
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(process.pid)], stdin=subprocess.DEVNULL,
-            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+    def read() -> None:
+        # In its own thread: a read cannot be given a time limit, waiting for the queue can.
+        with process.stdout as stream:  # type: ignore[union-attr]
+            for line in stream:
+                lines.put(line)
+        lines.put(b"")
 
-    timer = threading.Timer(_TIMEOUT_SEC, stop)
-    timer.start()
+    threading.Thread(target=read, daemon=True).start()
+    deadline = time.monotonic() + _TIMEOUT_SEC
     answers: dict[Any, Info] = {}
     try:
-        assert process.stdin is not None and process.stdout is not None
+        assert process.stdin is not None
         process.stdin.write("".join(json.dumps(item) + "\n" for item in requests).encode())
         process.stdin.flush()
         while wanted - set(answers):
-            line = process.stdout.readline()
+            try:
+                line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError("no answer in time") from None
             if not line:
                 raise ValueError("the program ended without an answer")
             try:
@@ -110,22 +112,31 @@ def _converse(argv: list[str], requests: list[Info], answered: Callable[[Info], 
             key = answered(message) if isinstance(message, dict) else None
             if key in wanted:
                 answers[key] = message
-        process.stdin.close()
-        try:
-            process.wait(5)
-        except subprocess.TimeoutExpired:
-            stop()
         return answers
     finally:
-        timer.cancel()
-        if process.poll() is None:
-            stop()
-        for stream in (process.stdin, process.stdout):
-            try:
-                stream.close()  # type: ignore[union-attr]
-            except OSError:
-                pass
-        process.wait(10)
+        _end(process)
+
+
+def _end(process: subprocess.Popen[bytes]) -> None:
+    try:
+        process.stdin.close()  # type: ignore[union-attr]
+    except OSError:
+        pass
+    try:
+        process.wait(5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        # The program may be a node script with a child of its own.
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if process.poll() is None:
+        process.kill()
 
 
 def ask_claude(_local_only: bool = False) -> Info:
@@ -222,13 +233,15 @@ def parse_dsh(installed: list[Info], offered: list[Info]) -> Info:
 
 
 SOURCES: dict[str, Callable[[bool], Info]] = {"claude": ask_claude, "codex": ask_codex, "agy": ask_agy, "dsh": ask_dsh}
+# Asked in a project that allows local models only.
+LOCAL_SOURCES = {"dsh"}
 
 
 # What the panel shows -------------------------------------------------
 
 
 def limits_for(model: str, usage: list[Info] | None) -> list[Info] | None:
-    """Only the limits that count for this model; all of them if none matches."""
+    """Only the limits that count for this model; empty if the program lists none for it."""
     if usage is None:
         return None
     base = re.sub(r"\s*\([^()]*\)$", "", model).casefold()
@@ -237,8 +250,7 @@ def limits_for(model: str, usage: list[Info] | None) -> list[Info] | None:
         covers = item["covers"]
         return covers is None or covers.casefold() in base or (base not in ("", "unknown") and base in covers.casefold())
 
-    chosen = [item for item in usage if counts(item)] or usage
-    return [{key: value for key, value in item.items() if key != "covers"} for item in chosen]
+    return [{key: value for key, value in item.items() if key != "covers"} for item in usage if counts(item)]
 
 
 class Providers:
@@ -250,7 +262,8 @@ class Providers:
         self._lock = threading.Lock()
         self._known: dict[str, Info] = {}
         self._asked_at: float | None = None
-        self._asked_local_only: bool | None = None
+        self._asked_local_only = False
+        self._local_only = False
         self._running = False
 
     def add_to(self, state: Info) -> None:
@@ -260,40 +273,56 @@ class Providers:
         with self._lock:
             known = dict(self._known)
         for agent in state["agents"]:
-            info = known.get(agent["agent_id"])
+            name = agent["agent_id"]
+            info = known.get(name)
             agent["models"] = [
                 item for item in (info or {}).get("models", []) if not local_only or item["locality"] == "local"
             ]
-            agent["usage"] = limits_for(agent["configured_model"], info["usage"]) if info else None
-            if agent["agent_id"] not in self._sources:
-                agent["usage_state"] = "not_offered"
-            elif info is None:
-                agent["usage_state"] = "loading"
-            elif info["error"]:
-                agent["usage_state"] = "failed"
-            else:
-                agent["usage_state"] = "ok" if info["usage"] else "not_offered"
+            agent["usage"], agent["usage_state"] = None, self._usage_state(name, info, local_only)
+            if agent["usage_state"] == "ok":
+                limits = limits_for(agent["configured_model"], info["usage"]) or []
+                agent["usage"] = [item for item in limits if not _passed(item["resets_at"])]
+                if not agent["usage"]:
+                    agent["usage_state"] = "loading" if limits else "unmatched"
+
+    def _usage_state(self, name: str, info: Info | None, local_only: bool) -> str:
+        if name not in self._sources:
+            return "not_offered"
+        if local_only and name not in LOCAL_SOURCES:
+            return "local_only"
+        # After a long pause of the panel the last figures would mislead.
+        if info is None or time.monotonic() - info["at"] > 2 * self._max_age:
+            return "loading"
+        if info["error"]:
+            return "failed"
+        return "ok" if info["usage"] else "not_offered"
 
     def _refresh(self, local_only: bool) -> None:
         now = time.monotonic()
         with self._lock:
-            fresh = self._asked_at is not None and now - self._asked_at < self._max_age and self._asked_local_only == local_only
-            if self._running or fresh:
+            self._local_only = local_only
+            fresh = self._asked_at is not None and now - self._asked_at < self._max_age
+            # A project that was local only has not asked the cloud programs yet.
+            if self._running or (fresh and (local_only or not self._asked_local_only)):
                 return
             self._running, self._asked_at, self._asked_local_only = True, now, local_only
-        threading.Thread(target=self._ask_all, args=(local_only,), daemon=True).start()
+        threading.Thread(target=self._ask_all, daemon=True).start()
 
-    def _ask_all(self, local_only: bool) -> None:
-        def ask(agent: str) -> None:
+    def _ask_all(self) -> None:
+        def ask(name: str) -> None:
+            # Read here and not at the start: the rule can change while other programs are asked.
+            local_only = self._local_only
+            if local_only and name not in LOCAL_SOURCES:
+                self._asked_local_only = True
+                return
             try:
-                info = self._sources[agent](local_only)
+                info = self._sources[name](local_only)
             except Exception as exc:  # A program that changed its answer must not hurt the panel.
-                with self._lock:
-                    old = self._known.get(agent)
+                old = self._known.get(name)
                 # The list stays useful, an old usage figure would mislead.
                 info = {"models": old["models"] if old else [], "usage": None, "error": type(exc).__name__}
             with self._lock:
-                self._known[agent] = info
+                self._known[name] = {**info, "at": time.monotonic()}
 
         try:
             # Two at a time: each program needs memory for a moment.
@@ -302,3 +331,7 @@ class Providers:
         finally:
             with self._lock:
                 self._running = False
+
+
+def _passed(moment: str | None) -> bool:
+    return moment is not None and datetime.fromisoformat(moment.replace("Z", "+00:00")) <= datetime.now(timezone.utc)

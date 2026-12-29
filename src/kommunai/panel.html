@@ -1562,6 +1562,8 @@
         usage_reset: { tr: "Sıfırlanma: {when}", en: "Resets {when}" },
         usage_loading: { tr: "Kullanım soruluyor...", en: "Asking for usage..." },
         usage_failed: { tr: "Kullanım bilgisi şu an alınamadı.", en: "Usage is not available right now." },
+        usage_unmatched: { tr: "Bu model için kullanım bilgisi yok.", en: "No usage figures for this model." },
+        usage_local_only: { tr: "Yalnız yerel projede kullanım sorulmaz.", en: "Usage is not asked in a local-only project." },
         usage_not_offered: { tr: "Bu program kullanım bilgisi vermiyor.", en: "This program does not report usage." },
         err_model_required: { tr: "Model adını yazın.", en: "Enter a model name." },
         err_reason_required: { tr: "Gerekçe alanını doldurun.", en: "Enter a reason." },
@@ -3902,6 +3904,8 @@
             modelInp.dataset.focusKey = modelId;
             modelInp.addEventListener("input", function () {
               draft.model = modelInp.value;
+              // Keeps the field open when the model list arrives later.
+              draft.typed = true;
             });
             if (offered.length === 0) {
               modelGrp.appendChild(modelLbl);

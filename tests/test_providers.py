@@ -53,7 +53,8 @@ class Parse(unittest.TestCase):
         self.assertEqual([(item["window_minutes"], item["used_percent"]) for item in limits_for("Gemini Neon (High)", info["usage"])],
                          [(300, 75), (10080, 10)])
         self.assertEqual([item["used_percent"] for item in limits_for("Claude Opus 5.5 (Low)", info["usage"])], [0])
-        self.assertEqual(len(limits_for("unknown", info["usage"])), 3)
+        self.assertEqual(limits_for("unknown", info["usage"]), [])
+        self.assertEqual(limits_for("my own", info["usage"]), [])
 
     def test_dsh(self):
         info = providers.parse_dsh(
@@ -73,11 +74,23 @@ class Converse(unittest.TestCase):
 
     def test_silent_program_is_stopped(self):
         started = time.monotonic()
-        with patch.object(providers, "_TIMEOUT_SEC", 1.0), self.assertRaises(ValueError):
+        with patch.object(providers, "_TIMEOUT_SEC", 1.0), self.assertRaises(TimeoutError):
             self.ask("import time; time.sleep(60)")
         self.assertLess(time.monotonic() - started, 20)
         with self.assertRaises((ValueError, OSError)):
             self.ask("pass")
+
+    def test_child_that_keeps_the_output_open(self):
+        code = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])"
+        started = time.monotonic()
+        with patch.object(providers, "_TIMEOUT_SEC", 2.0), self.assertRaises((TimeoutError, OSError)):
+            self.ask(code)
+        providers._run([sys.executable, "-c", code])
+        self.assertLess(time.monotonic() - started, 20)
+
+
+def _limit_at(seconds):
+    return providers._limit(300, 5, providers._utc(time.time() + seconds))
 
 
 class Refresh(unittest.TestCase):
@@ -122,8 +135,40 @@ class Refresh(unittest.TestCase):
         self.assertEqual(agents["claude"]["usage"], [{"window_minutes": 300, "used_percent": 5, "resets_at": None}])
         self.assertEqual(len(agents["claude"]["models"]), 2)
         local = self.settled(shown, True)
-        self.assertEqual(calls, [False, True])
+        self.assertEqual(calls, [False])
         self.assertEqual([item["name"] for item in local["claude"]["models"]], ["own"])
+        self.assertEqual((local["claude"]["usage"], local["claude"]["usage_state"]), (None, "local_only"))
+
+    def test_local_only_reaches_a_running_round(self):
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def slow(_):
+            started.set()
+            release.wait(10)
+            return providers._info([], None)
+
+        def note(name):
+            return lambda local_only: calls.append((name, local_only)) or providers._info([], None)
+
+        shown = Providers({"claude": slow, "codex": slow, "agy": note("agy"), "dsh": note("dsh")})
+        shown.add_to(self.state())
+        started.wait(10)
+        shown.add_to(self.state(True))
+        release.set()
+        self.settled(shown, True)
+        self.assertEqual(calls, [("dsh", True)])
+        self.settled(shown)
+        self.assertEqual(calls[1:], [("agy", False), ("dsh", False)])
+
+    def test_figures_that_are_over_are_hidden(self):
+        now = [_limit_at(-60), _limit_at(600)]
+        shown = Providers({"claude": lambda _: providers._info([], now)})
+        agent = self.settled(shown)["claude"]
+        self.assertEqual([item["resets_at"] for item in agent["usage"]], [now[1]["resets_at"]])
+        shown._known["claude"]["at"] -= 700
+        state = self.state()
+        shown.add_to(state)
+        self.assertEqual((state["agents"][0]["usage"], state["agents"][0]["usage_state"]), (None, "loading"))
 
     def test_old_usage_is_not_shown_after_a_failure(self):
         answers = iter([providers._info([providers._model("m")], [providers._limit(300, 5, None)])])
